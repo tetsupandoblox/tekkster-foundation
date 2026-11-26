@@ -1,0 +1,36 @@
+# The foundation's database half — a copy-paste phrasebook
+
+**What it is:** the foundation keeps its own tables and functions in the database, in a schema (a named area) called `foundation`. Its changes live in `db/migrations/`. Each app runs them with one command.
+
+**Golden rules:**
+- The database is **shared** by every app on it. Running the command from one app is enough.
+- Within one major version, a foundation change **only adds**. An app on an older 0.x keeps working on a newer database.
+- Commands that start with `!` are typed into the Claude Code chat box, `!` included.
+
+## Rehearse first, on the scratch database
+
+The scratch database is a free test project holding only made-up data (see [`scratch-database.md`](scratch-database.md)). An app's rehearsal builds that app's whole database there, adds the foundation's changes, runs every check, and then **undoes everything**. Nothing is ever saved on the scratch database.
+
+```
+! cd ~/tetsuapps/<app> && npm run rehearse
+```
+
+*Expected:* `REHEARSAL PASS` and `rolled back: nothing was saved on the scratch database`.
+
+## Apply to the live database
+
+```
+! cd ~/tetsuapps/<app> && npm run db:foundation
+```
+
+*Expected:* `✅ applied` for each new file, then `Database foundation version: 0.x.y`.
+
+*What this does:* applies the foundation changes this installed version contains, each one completely or not at all. It refuses to start unless the app's two addresses (`SUPABASE_DB_URL` and `NEXT_PUBLIC_SUPABASE_URL`) name the same Supabase project. Running it twice is safe, because applied changes are skipped.
+
+Then run the app's preflight. Its "foundation database version" line turns ✅.
+
+## If something says no
+
+- `nothing applied: … different projects` → one of the two addresses in `.env.local` was pasted from another project. Fix it, and never share the file.
+- `foundation fence: …` → a foundation change tried to touch something outside `foundation`. That's a bug in the foundation; nothing was applied.
+- `… failed and was rolled back` → that change was undone in full. The database is as it was before the command.

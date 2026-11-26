@@ -1,0 +1,81 @@
+// The fence around the foundation's own database migrations (spec §15.2): they may touch only schema
+// foundation, plus five named public wrappers that keep today's apps working.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { foundationFence } from '../src/db/fence.ts';
+
+function dir(files: Record<string, string>): string {
+  const d = mkdtempSync(join(tmpdir(), 'tf-fence-'));
+  for (const [f, body] of Object.entries(files)) writeFileSync(join(d, f), body);
+  return d;
+}
+
+test('allows objects in schema foundation', () => {
+  const r = foundationFence(dir({ '0001_a.sql': 'create table foundation.x (id int);\ncreate or replace function foundation.f() returns int language sql set search_path = \'\' as $$ select 1 $$;' }));
+  assert.equal(r.checked, 1);
+  assert.deepEqual(r.failures, []);
+});
+
+test('allows the five named public wrappers', () => {
+  const r = foundationFence(dir({ '0001_a.sql': [
+    'alter table public.members set schema foundation;',
+    'create or replace view public.members with (security_invoker = true) as select 1;',
+    'create or replace function public.current_email() returns text language sql set search_path = \'\' as $$ select foundation.current_email() $$;',
+    'drop function public.my_member();',
+    'create function public.my_member() returns int language sql as $$ select 1 $$;',
+    'create or replace function public.member_directory() returns int language sql as $$ select 1 $$;',
+    'create or replace function public.hook_before_user_created(event jsonb) returns jsonb language sql as $$ select event $$;',
+    'grant select on public.members to authenticated;',
+  ].join('\n') }));
+  assert.deepEqual(r.failures, []);
+});
+
+test('refuses any other public object', () => {
+  const r = foundationFence(dir({ '0001_a.sql': 'create function public.oops() returns int language sql as $$ select 1 $$;' }));
+  assert.equal(r.failures.length, 1);
+  assert.match(r.failures[0], /public\.oops/);
+});
+
+test("refuses a search_path other than ''", () => {
+  const r = foundationFence(dir({ '0001_a.sql': 'create function foundation.f() returns int language sql set search_path = public as $$ select 1 $$;' }));
+  assert.equal(r.failures.length, 1);
+  assert.match(r.failures[0], /search_path/);
+});
+
+test('refuses default privileges outside foundation', () => {
+  const r = foundationFence(dir({ '0001_a.sql': 'alter default privileges in schema public revoke all on tables from anon;' }));
+  assert.equal(r.failures.length, 1);
+  assert.match(r.failures[0], /default privileges/);
+});
+
+test('an empty folder is a failure', () => {
+  const r = foundationFence(dir({}));
+  assert.equal(r.checked, 0);
+  assert.ok(r.failures.some((f) => /no foundation migrations found/.test(f)));
+});
+
+test('comments do not count', () => {
+  const r = foundationFence(dir({ '0001_a.sql': '-- create function public.oops() would be refused\ncreate table foundation.x (id int);' }));
+  assert.deepEqual(r.failures, []);
+});
+
+test('a function body saying "on conflict" is not mistaken for a target', () => {
+  const r = foundationFence(dir({ '0001_a.sql': "create or replace function foundation.f() returns int language plpgsql set search_path = '' as $$ begin insert into foundation.x values (1) on conflict do nothing; return 1; end $$;" }));
+  assert.deepEqual(r.failures, []);
+});
+
+test('an index or trigger on a public table is refused', () => {
+  const r = foundationFence(dir({ '0001_a.sql': 'create index foundation_i on public.vehicles (id);' }));
+  assert.ok(r.failures.length >= 1);
+});
+
+test('versions compare as numbers, part by part (the runner never downgrades)', async () => {
+  const { newerVersion } = await import('../src/db/migrate.ts');
+  assert.equal(newerVersion('0.10.0', '0.9.3'), true);
+  assert.equal(newerVersion('0.2.0', '0.2.0'), false);
+  assert.equal(newerVersion('0.1.9', '0.2.0'), false);
+  assert.equal(newerVersion('1.0.0', '0.99.99'), true);
+});

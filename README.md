@@ -20,7 +20,7 @@ The full design, including what comes next (identity, access, classification, th
 In the app's `package.json`:
 
 ```json
-"tekkster-foundation": "github:tetsupandoblox/tekkster-foundation#v0.1.2"
+"tekkster-foundation": "github:tetsupandoblox/tekkster-foundation#v0.2.0"
 ```
 
 In the app's `next.config.ts`, so Next compiles the foundation's TypeScript:
@@ -30,6 +30,8 @@ transpilePackages: ['tekkster-foundation'],
 ```
 
 The app needs `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`. Nothing secret is needed to install: the repository is public.
+
+The foundation also has a database half: its own migrations, applied with `npm run db:foundation` from the app. See [`docs/database.md`](docs/database.md).
 
 ## Upgrade
 
@@ -44,4 +46,4 @@ The app needs `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_K
 3. Tag `vX.Y.Z`.
 4. Push, with the owner's OK.
 
-**Version numbers:** a change to the first number means upgrading needs work in each app. A change to the second number means it's safe, nothing to do. A third number is for fixes. There's one version for the whole foundation, so every release is a set that was tested together.
+**Version numbers:** a change to the first number means upgrading needs work in each app. A change to the second number only adds: it's safe, though its Upgrading line may ask for one command (such as `npm run db:foundation`). A third number is for fixes. There's one version for the whole foundation, so every release is a set that was tested together.
