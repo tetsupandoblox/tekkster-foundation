@@ -1,0 +1,47 @@
+# tekkster-foundation
+
+The reusable floor for small, invite-only apps built on **Next.js** and **Supabase**.
+
+Every app built on it gets the same tested building blocks:
+
+| Module | Import | What it gives you |
+|---|---|---|
+| Shared sign-in cookie | `tekkster-foundation/cookie` | One sign-in for every app on the workshop domain |
+| Email | `tekkster-foundation/email` | The one email shape every comparison uses |
+| Member lookup | `tekkster-foundation/member` | "Who is signed in, and are they on the guest list?", decided by the database |
+| Supabase clients | `tekkster-foundation/supabase/server`, `/supabase/browser` | Sign-in-aware database connections |
+| Gate helpers | `tekkster-foundation/proxy` | Public paths, the session, and redirects that carry refreshed cookies |
+| Checks | `tekkster-foundation/checks` | The checks every app's preflight runs |
+
+The full design, including what comes next (identity, access, classification, the security baseline and compliance readiness), is in [`docs/design.md`](docs/design.md).
+
+## Install
+
+In the app's `package.json`:
+
+```json
+"tekkster-foundation": "github:tetsupandoblox/tekkster-foundation#v0.1.0"
+```
+
+In the app's `next.config.ts`, so Next compiles the foundation's TypeScript:
+
+```ts
+transpilePackages: ['tekkster-foundation'],
+```
+
+The app needs `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`. Nothing secret is needed to install: the repository is public.
+
+## Upgrade
+
+1. Read the new version's entry in [`CHANGELOG.md`](CHANGELOG.md). If the first number changed, read `docs/upgrading.md` too.
+2. Change the tag in `package.json`, then run `npm install`.
+3. Run the app's preflight.
+
+## Release ritual
+
+1. `npm test` passes.
+2. `npm run release:check` passes. It covers the tests, nothing personal in the repository, a clean working tree, and a changelog entry for this version.
+3. Tag `vX.Y.Z`.
+4. Push, with the owner's OK.
+
+**Version numbers:** a change to the first number means upgrading needs work in each app. A change to the second number means it's safe, nothing to do. A third number is for fixes. There's one version for the whole foundation, so every release is a set that was tested together.

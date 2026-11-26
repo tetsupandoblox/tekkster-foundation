@@ -1,0 +1,43 @@
+{
+  "name": "tekkster-foundation",
+  "version": "0.1.0",
+  "description": "The reusable floor for small invite-only Next.js + Supabase apps: shared sign-in, member lookup, the gate's helpers, and the checks every app runs.",
+  "type": "module",
+  "private": false,
+  "exports": {
+    "./cookie": "./src/cookie.ts",
+    "./email": "./src/email.ts",
+    "./member": "./src/member.ts",
+    "./supabase/server": "./src/supabase/server.ts",
+    "./supabase/browser": "./src/supabase/browser.ts",
+    "./proxy": "./src/proxy.ts",
+    "./checks": "./src/checks/index.ts",
+    "./package.json": "./package.json"
+  },
+  "files": ["src", "docs", "README.md", "CHANGELOG.md"],
+  "scripts": {
+    "test": "tsx --test test/*.test.ts",
+    "typecheck": "tsc --noEmit",
+    "release:check": "tsx scripts/release-check.ts",
+    "scratch:ping": "tsx scripts/scratch-ping.ts"
+  },
+  "peerDependencies": {
+    "@supabase/ssr": "0.12.7",
+    "@supabase/supabase-js": "^2.119.2",
+    "next": "16.4.6",
+    "server-only": "0.0.1"
+  },
+  "devDependencies": {
+    "@supabase/ssr": "0.12.7",
+    "@supabase/supabase-js": "2.119.2",
+    "@types/node": "^20",
+    "@types/pg": "^8.23.1",
+    "next": "16.4.6",
+    "pg": "^8.23.1",
+    "react": "19.3.0",
+    "react-dom": "19.3.0",
+    "server-only": "0.0.1",
+    "tsx": "^4.23.15",
+    "typescript": "^5"
+  }
+}
