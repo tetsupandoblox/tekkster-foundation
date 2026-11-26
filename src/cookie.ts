@@ -6,7 +6,7 @@
 // family (tekkster.works and every *.tekkster.works), so signing in once signs you in everywhere.
 // Anywhere else (the laptop, a vercel.app address) the cookie stays with its own address.
 //
-// ⚠️ Every *.tekkster.works address receives this cookie. So ONLY Tetsu's own apps may ever live under
+// ⚠️ Every *.tekkster.works address receives this cookie. So ONLY the owner's own apps may ever live under
 // tekkster.works: no experiments, nobody else's code.
 // It reaches addresses a browser has never visited, so it is HTTPS-only (secure): it must never travel
 // unencrypted, even if someone tricks a browser into asking for http://something.tekkster.works.
