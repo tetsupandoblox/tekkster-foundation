@@ -39,7 +39,7 @@ async function main() {
       await db.query('rollback to savepoint guest').catch(() => {});
       expect(`a made-up owner signed in and on the guest list (${(e as Error).message})`, false);
     }
-    for (const r of [await checkFoundationDatabase(db, VERSION), await checkFoundationIdentity(db, { userId, email: OWNER })]) {
+    for (const r of [await checkFoundationDatabase(db, VERSION), await checkFoundationIdentity(db, { userId, email: OWNER }, { appVersion: VERSION })]) {
       report(r);
       ok &&= r.ok;
     }

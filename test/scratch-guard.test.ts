@@ -45,3 +45,15 @@ test('the live runner refuses when its two addresses name different projects', a
   assert.match(liveTargetProblem(pooler('zzzzzzzzzz'), 'https://abcdefghij.supabase.co') ?? '', /different projects/);
   assert.match(liveTargetProblem('postgresql://somewhere-else/db', 'https://abcdefghij.supabase.co') ?? '', /can't tell/);
 });
+
+test('connection errors are described without the database address', async () => {
+  const { describeDbError } = await import('../src/db/connect.ts');
+  const host = 'aws-0-us-west-1.pooler.supabase.com';
+  const e1 = Object.assign(new Error(`getaddrinfo ENOTFOUND ${host}`), { code: 'ENOTFOUND' });
+  assert.ok(!describeDbError(e1).includes(host));
+  assert.match(describeDbError(e1), /ENOTFOUND/);
+  const e2 = new Error(`connect ECONNREFUSED 10.0.0.1:5432 at ${pooler('abcdefghij')}`);
+  const d2 = describeDbError(e2);
+  assert.ok(!d2.includes('abcdefghij') && !d2.includes('10.0.0.1') && !d2.includes('supabase.com'), d2);
+  assert.equal(describeDbError(new Error('SUPABASE_DB_URL is empty in .env.local')), 'SUPABASE_DB_URL is empty in .env.local');
+});

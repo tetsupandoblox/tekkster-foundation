@@ -4,7 +4,7 @@
 
 **Golden rules:**
 - The database is **shared** by every app on it. Running the command from one app is enough.
-- Within one major version, a foundation change **only adds**. An app on an older 0.x keeps working on a newer database.
+- Within one major version, a foundation change **only adds**. An app on an older 0.x keeps working on a newer database: its code does, and its preflight checks relax where a newer foundation may have added things, but may still ask for an upgrade.
 - Commands that start with `!` are typed into the Claude Code chat box, `!` included.
 
 ## Rehearse first, on the scratch database
@@ -33,4 +33,4 @@ Then run the app's preflight. Its "foundation database version" line turns ✅.
 
 - `nothing applied: … different projects` → one of the two addresses in `.env.local` was pasted from another project. Fix it, and never share the file.
 - `foundation fence: …` → a foundation change tried to touch something outside `foundation`. That's a bug in the foundation; nothing was applied.
-- `… failed and was rolled back` → that change was undone in full. The database is as it was before the command.
+- `… failed and was rolled back` → that change was undone in full. Changes applied earlier in the same run stay, and the installed version is not updated; fix the problem and run the command again.

@@ -1,6 +1,6 @@
 {
   "name": "tekkster-foundation",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "The reusable floor for small invite-only Next.js + Supabase apps: shared sign-in, member lookup, the gate's helpers, and the checks every app runs.",
   "type": "module",
   "private": false,

@@ -87,7 +87,7 @@ Throughout this document, each part is marked one of three ways:
 
 | Constraint | Source |
 |---|---|
-| Both apps share ONE Supabase project (named "vehiclecomparo"), ONE guest list (`public.members`), ONE sign-in cookie (`sb-tekkster-auth`). | Online plan, 2026-11-24/25 |
+| Both apps share ONE Supabase project (named "vehiclecomparo"), ONE guest list (`foundation.members` since foundation 0.2, seen by apps through the `public.members` view), ONE sign-in cookie (`sb-tekkster-auth`). | Online plan, 2026-11-24/25 |
 | Only the owner's own apps may ever live on a `*.tekkster.works` address: the shared cookie reaches all of them. | `lib/shared-cookie.ts` |
 | Palimpath's live code and server hold no master keys. In Vercel, only the two `NEXT_PUBLIC_SUPABASE_*` values. Never use the Vercel–Supabase integration. | Protection 1 |
 | The owner runs every change to the live database himself, with the `!` command. Nothing changes the live database on its own. | Standing rule |
@@ -196,8 +196,8 @@ tekkster-foundation/
 
 ## 7. Block 1 — Identity: who are you?
 
-### Today
-- One guest list, `public.members`. Its key is the email.
+### Today (at design time, 2026-11-25)
+- One guest list, `public.members`. Its key is the email. (Since foundation 0.2 it lives in `foundation.members`, with a `public.members` view.)
 - People are stamped by email in 11 columns.
 - `current_email()` picks the provider-verified address from `auth.identities`. It's in use by both apps and battle-tested.
 - The sign-up hook blocks strangers before an account is created.

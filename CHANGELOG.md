@@ -2,11 +2,19 @@
 
 One entry per release, one line per module, every time.
 
+## 0.2.1 — 2026-11-26
+  Identity:        migration 0002: the server role (service_role) may again read and change the guest list through public.members, as before the move; signed-out visitors hold no privilege on the guest list, table or view. The identity check now also proves an impostor (the member's email in an edited token) is nobody, that row-level security is on, the server's reach, and no visitor privilege of any kind elsewhere in foundation; on a newer database its exact-shape items relax instead of blocking an older app
+  Access:          unchanged (not yet in the foundation)
+  Classification:  not yet
+  Security:        the fence now also reads grants and revokes, data changes, quoted names and every object kind, refuses cascade and dropping a wrapper table or view, and no longer mistakes '--' inside a string for a comment; a test runs it over the real migrations. The public-history release check now scans commit messages too. Database errors are printed without addresses
+  Compliance:      not yet
+  Upgrading:       change the pin to #v0.2.1, run npm install (if npm keeps the old copy, npm install "github:tetsupandoblox/tekkster-foundation#v0.2.1"), then npm run db:foundation once, from either app. Pass { appVersion } to checkFoundationIdentity (optional; without it the checks stay exact)
+
 ## 0.2.0 — 2026-11-26
   Identity:        every guest has a member ID (a random UUID); the guest list moves into the foundation's own database schema, with a see-through view under its old name so apps keep working; a names-only member directory; "who am I" returns the member ID; the sign-up bouncer has a foundation home. Emails are still readable by members until the stamps move to member IDs (next release)
   Access:          unchanged (not yet in the foundation)
   Classification:  not yet
-  Security:        the foundation's own migration runner, with a fence (only schema foundation plus five named public wrappers), a ledger and an installed-version record; one scratch guard that also refuses the live project by its ID; database checks for identity and for the installed version
+  Security:        the foundation's own migration runner, with a fence on create/alter/drop and public names (only schema foundation plus five named public wrappers; hardened in 0.2.1), a ledger and an installed-version record; one scratch guard that also refuses the live project by its ID; database checks for identity and for the installed version
   Compliance:      not yet
   Upgrading:       change the pin to #v0.2.0, run npm install, add "db:foundation": "tsx node_modules/tekkster-foundation/src/db/cli.ts" to the app's scripts, and run npm run db:foundation once (from either app: the database is shared). The app needs pg installed. Then point Supabase → Authentication → Hooks → Before User Created at foundation.hook_before_user_created (the public one keeps working until then)
 

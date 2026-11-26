@@ -79,3 +79,53 @@ test('versions compare as numbers, part by part (the runner never downgrades)', 
   assert.equal(newerVersion('0.1.9', '0.2.0'), false);
   assert.equal(newerVersion('1.0.0', '0.99.99'), true);
 });
+
+// The reviewer's bypasses (final review of step 2a), each now a test.
+const refused = (sql: string) => foundationFence(dir({ '0001_a.sql': sql })).failures;
+test('bypass: a quoted "public" schema is refused', () => {
+  assert.ok(refused('create function "public".oops() returns int language sql as $$ select 1 $$;').length >= 1);
+  assert.ok(refused('create table "public"."oops" (id int);').length >= 1);
+});
+test('bypass: grants and revokes outside foundation are refused', () => {
+  assert.ok(refused('grant select on auth.identities to authenticated;').length >= 1);
+  assert.ok(refused('revoke all on schema public from anon;').length >= 1);
+  assert.ok(refused('grant usage on schema storage to anon;').length >= 1);
+});
+test('bypass: data changes outside foundation are refused', () => {
+  assert.ok(refused('delete from auth.users;').length >= 1);
+  assert.ok(refused('insert into storage.buckets (id) values (1);').length >= 1);
+  assert.ok(refused('update auth.users set email = null;').length >= 1);
+  assert.ok(refused('truncate auth.users;').length >= 1);
+});
+test('bypass: procedures, materialized views, domains, event triggers and extensions are fenced', () => {
+  assert.ok(refused("create procedure auth.p() language sql as $$ select 1 $$;").length >= 1);
+  assert.ok(refused('create materialized view storage.mv as select 1;').length >= 1);
+  assert.ok(refused('create domain public.d as int;').length >= 1);
+  assert.ok(refused('create event trigger et on ddl_command_start execute function foundation.f();').length >= 1);
+  assert.ok(refused('create extension pg_cron;').length >= 1);
+});
+test('bypass: dropping a wrapper table or view, or anything with cascade, is refused', () => {
+  assert.ok(refused('drop view public.members;').length >= 1);
+  assert.ok(refused('drop table public.members cascade;').length >= 1);
+  assert.ok(refused('drop function foundation.f() cascade;').length >= 1);
+});
+test("bypass: '--' inside a string does not hide the rest of the line", () => {
+  assert.ok(refused("select '--'; create function public.oops() returns int language sql as $$ select 1 $$;").length >= 1);
+});
+test('allowed: what 0001 really does stays allowed', () => {
+  assert.deepEqual(refused([
+    "grant usage on schema foundation to authenticated, service_role, supabase_auth_admin;",
+    "grant select on foundation.members to supabase_auth_admin;",
+    "revoke all on public.members from public, anon;",
+    "grant select, insert, update, delete on public.members to authenticated;",
+    "revoke execute on function foundation.current_email(), foundation.is_member() from public, anon, authenticated;",
+    "create or replace function foundation.f() returns int language plpgsql set search_path = '' as $$ begin insert into foundation.x values (1) on conflict (only_row) do update set v = 1; update foundation.x set v = 2; return 1; end $$;",
+    "drop function if exists public.my_member();",
+  ].join('\n')), []);
+});
+test("the foundation's real migrations pass their own fence", async () => {
+  const { FOUNDATION_DIR } = await import('../src/db/connect.ts');
+  const r = foundationFence(FOUNDATION_DIR);
+  assert.ok(r.checked >= 1);
+  assert.deepEqual(r.failures, []);
+});

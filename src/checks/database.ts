@@ -43,7 +43,12 @@ export async function checkFoundationDatabase(db: pg.Client, appVersion: string)
 
 // Member IDs, the guest list in foundation, the names-only directory, who-am-I, and both bouncers (§7, §15.4).
 // `member` is a real (or, on scratch, made-up) signed-in guest: their sign-in user ID and verified email.
-export async function checkFoundationIdentity(db: pg.Client, member: { userId: string; email: string }): Promise<CheckResult> {
+//
+// Forward compatible (§6.3 rules 2 and 4): pass opts.appVersion, the foundation version the app installed.
+// When the DATABASE is newer than that, a newer foundation may legitimately have added things, so the items
+// that demand an exact shape relax: the directory must still hold id and name and never an email-like column,
+// and "nothing else is open" is left to the newer app's own preflight (and says so).
+export async function checkFoundationIdentity(db: pg.Client, member: { userId: string; email: string }, opts: { appVersion?: string } = {}): Promise<CheckResult> {
   const c = lineCollector();
   const name = 'identity (member IDs, directory, who am I)';
   const one = async (sql: string, params: unknown[] = []) => (await db.query(sql, params)).rows[0] ?? {};
@@ -51,6 +56,12 @@ export async function checkFoundationIdentity(db: pg.Client, member: { userId: s
   const me: Visitor = { role: 'authenticated', claims: { sub: member.userId, email } };
   const stranger: Visitor = { role: 'authenticated', claims: { sub: '00000000-0000-4000-8000-00000000dead', email: 'stranger@example.com' } };
   const anon: Visitor = { role: 'anon', claims: {} };
+  // Someone who edited their sign-in token's email to the member's: identity must come from the provider-verified
+  // address, never from the token.
+  const impostor: Visitor = { role: 'authenticated', claims: { sub: '00000000-0000-4000-8000-00000000dead', email } };
+  const installed = (await one("select to_regclass('foundation.installed') is not null as ok")).ok
+    ? ((await one('select version from foundation.installed')).version as string | undefined) : undefined;
+  const dbIsNewer = !!(opts.appVersion && installed && newerVersion(installed, opts.appVersion));
 
   // 1. The guest list is a table in foundation, and every guest has a member ID.
   const t = await one(`select c.relkind from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'foundation' and c.relname = 'members'`);
@@ -63,11 +74,12 @@ export async function checkFoundationIdentity(db: pg.Client, member: { userId: s
   c.expect(`foundation.members has a member ID column (uuid, never empty, unique): ${col.data_type ?? 'missing'}, ${col.is_nullable === 'NO' ? 'not null' : 'nullable'}, ${unique ? 'unique' : 'not unique'}`, col.data_type === 'uuid' && col.is_nullable === 'NO' && unique === true);
   c.expect(`${n} guest(s) on the list, ${n - missing} with a member ID`, n >= 1 && missing === 0);
 
-  // 2. public.members is now a see-through view that respects the table's row rules.
+  // 2. public.members is now a see-through view, and the table under it has row-level security on.
   const v = await one(`select c.relkind, coalesce('security_invoker=true' = any(c.reloptions), false) as invoker from pg_class c
     where c.oid = to_regclass('public.members')`);
+  const rls = (await one("select relrowsecurity as on from pg_class where oid = 'foundation.members'::regclass")).on;
   const viewN = v.relkind ? Number((await one('select count(*) as n from public.members')).n) : -1;
-  c.expect(`public.members is a view that keeps the row rules (security_invoker), showing the same ${n} guest(s)`, v.relkind === 'v' && v.invoker === true && viewN === n);
+  c.expect(`public.members is a security_invoker view showing the same ${n} guest(s), and foundation.members has row-level security on`, v.relkind === 'v' && v.invoker === true && viewN === n && rls === true);
 
   // 3. Old calls still answer, exactly as today's deployed apps make them.
   const fid = (await one('select id from foundation.members where email = $1', [email])).id as string | undefined;
@@ -81,10 +93,13 @@ export async function checkFoundationIdentity(db: pg.Client, member: { userId: s
   if (hasIsMember) c.expect("who am I: the apps' is_member() is true for the member", im?.[0]?.ok === true);
   else c.expect("who am I: no app's is_member() in this database (nothing to keep working)", true);
 
-  // 4. A stranger is nobody.
+  // 4. A stranger is nobody, and so is an impostor carrying the member's email in an edited token.
   const smm = rowsOf(await as(db, stranger, 'select * from public.my_member()'));
   const sdir = rowsOf(await as(db, stranger, 'select * from public.member_directory()'));
   c.expect('a stranger gets no row from my_member() and none from the directory', smm?.length === 0 && sdir?.length === 0);
+  const ice = rowsOf(await as(db, impostor, 'select public.current_email() as e'));
+  const imm = rowsOf(await as(db, impostor, 'select * from public.my_member()'));
+  c.expect("an impostor with the member's email in an edited token is nobody (current_email() empty, no my_member() row)", ice?.length === 1 && ice[0].e === null && imm?.length === 0);
 
   // 5. Signed-out visitors can't even ask, and can't use schema foundation.
   const amm = await as(db, anon, 'select * from public.my_member()');
@@ -92,14 +107,29 @@ export async function checkFoundationIdentity(db: pg.Client, member: { userId: s
   const anonUsage = (await one("select has_schema_privilege('anon', 'foundation', 'usage') as ok")).ok;
   c.expect('a signed-out visitor is refused by my_member() and the directory, and has no use of schema foundation', 'err' in amm && 'err' in adir && anonUsage === false);
 
-  // 6. The directory shows names only.
+  // 6. The directory shows names only. Exactly id, name — or, on a newer database, at least those and never
+  //    anything email-like.
   const shape = (await one(`select pg_get_function_result('public.member_directory()'::regprocedure) as r`)).r as string | undefined;
   const dir = rowsOf(await as(db, me, 'select * from public.member_directory()'));
-  c.expect(`the directory's columns are exactly id, name (${shape ?? 'missing'}), and a member sees all ${n}`, shape === 'TABLE(id uuid, name text)' && dir?.length === n);
+  const shapeOk = dbIsNewer
+    ? !!shape && shape.startsWith('TABLE(id uuid, name text') && !/mail|phone|contact/i.test(shape)
+    : shape === 'TABLE(id uuid, name text)';
+  c.expect(`the directory's columns are ${dbIsNewer ? 'at least id, name, and nothing email-like' : 'exactly id, name'} (${shape ?? 'missing'}), and a member sees all ${n}`, shapeOk && dir?.length === n);
 
-  // 7. A guest added through the view gets a member ID (the admin page adds guests this way).
+  // 7. A guest added through the view gets a member ID from the table's default. (Run as the table owner, so
+  //    outside the row rules: the admin page's own path through RLS and the guard is the app's rules check.)
   const added = rowsOf(await as(db, null, `insert into public.members (email, name) values ('id-check@example.com', 'x') returning id`));
-  c.expect('a guest added through public.members gets a member ID', !!added?.[0]?.id);
+  c.expect('a guest added through public.members gets a member ID from the table default', !!added?.[0]?.id);
+
+  // 7b. Who may reach the guest list by privilege: the server (service_role) through the view, as before the
+  //     move; signed-out visitors (anon) nowhere, on the view or the table.
+  const PRIVS = ['SELECT', 'INSERT', 'UPDATE', 'DELETE'];
+  const server = await Promise.all(PRIVS.map(async (p) => (await one(`select has_table_privilege('service_role', 'public.members', '${p}') as ok`)).ok === true));
+  c.expect(`the server (service_role) may read and change the guest list through public.members (${PRIVS.filter((_, i) => server[i]).length}/4)`, server.every(Boolean));
+  const ALL = ['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER'];
+  const anonHas = (await db.query(`select p from unnest($1::text[]) p
+    where has_table_privilege('anon', 'foundation.members', p) or has_table_privilege('anon', 'public.members', p)`, [ALL])).rows.map((r) => r.p);
+  c.expect(`signed-out visitors hold no privilege on the guest list, table or view${anonHas.length ? `: they hold ${anonHas.join(', ')}` : ''}`, anonHas.length === 0);
 
   // 8. Both bouncers admit a guest and refuse a stranger; the sign-in system may run the foundation one.
   for (const fn of ['public.hook_before_user_created', 'foundation.hook_before_user_created']) {
@@ -112,14 +142,17 @@ export async function checkFoundationIdentity(db: pg.Client, member: { userId: s
     has_function_privilege('supabase_auth_admin', 'foundation.hook_before_user_created(jsonb)', 'execute') as x`);
   c.expect('the sign-in system may run the foundation bouncer (usage, read the list, execute)', auth.u === true && auth.s === true && auth.x === true);
 
-  // 9. Nothing else in foundation is open to visitors.
-  const openTables = (await db.query(`select c.relname from pg_class c join pg_namespace n on n.oid = c.relnamespace
-    where n.nspname = 'foundation' and c.relkind in ('r', 'v') and c.relname <> 'members'
-      and (has_table_privilege('authenticated', c.oid, 'select') or has_table_privilege('anon', c.oid, 'select'))`)).rows.map((r) => r.relname);
+  // 9. Nothing else in foundation is open to visitors: no privilege of any kind.
+  const openTables = dbIsNewer ? [] : (await db.query(`select distinct c.relname from pg_class c join pg_namespace n on n.oid = c.relnamespace
+    cross join unnest($1::text[]) p
+    where n.nspname = 'foundation' and c.relkind in ('r', 'v', 'm', 'p') and c.relname <> 'members'
+      and (has_table_privilege('authenticated', c.oid, p) or has_table_privilege('anon', c.oid, p))`, [ALL])).rows.map((r) => r.relname);
   const openFns = (await db.query(`select p.proname from pg_proc p join pg_namespace n on n.oid = p.pronamespace
     where n.nspname = 'foundation' and (has_function_privilege('anon', p.oid, 'execute') or has_function_privilege('authenticated', p.oid, 'execute'))`)).rows.map((r) => r.proname);
-  const total = Number((await one(`select count(*) as n from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'foundation' and c.relkind in ('r', 'v')`)).n);
-  c.expect(`nothing else in foundation is open to visitors (${total} tables checked)${openTables.length ? `: open: ${openTables.join(', ')}` : ''}`, openTables.length === 0);
+  const others = Number((await one(`select count(*) as n from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'foundation' and c.relkind in ('r', 'v', 'm', 'p') and c.relname <> 'members'`)).n);
+  c.expect(dbIsNewer
+    ? `nothing else in foundation is open to visitors: not judged here (the database's foundation ${installed} is newer than this app's ${opts.appVersion}; the newer app's preflight checks it)`
+    : `nothing else in foundation is open to visitors (${others} other tables checked, every privilege)${openTables.length ? `: open: ${openTables.join(', ')}` : ''}`, openTables.length === 0);
   c.expect(`no foundation function runs for visitors directly${openFns.length ? `: open: ${openFns.join(', ')}` : ''}`, openFns.length === 0);
   return c.result(name);
 }

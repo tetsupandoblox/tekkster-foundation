@@ -5,7 +5,8 @@
 //
 // mode 'commit' (the default): each file in its own transaction — applies completely or not at all.
 // mode 'caller': the caller already holds a transaction it will roll back (the rehearsal, the scratch
-// tests); each file runs in a savepoint and nothing is committed here.
+// tests); each file runs in a savepoint and nothing is committed here. In 'caller' mode the empty search_path
+// stays set for the rest of the caller's transaction.
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type pg from 'pg';

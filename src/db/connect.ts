@@ -25,3 +25,14 @@ export async function connectTo(url: string): Promise<pg.Client> {
 export async function connectFromEnv(name: string): Promise<pg.Client> {
   return connectTo(envValue(name));
 }
+
+// An error, described without any database address: connection errors from pg can carry the host (which
+// names the project), an IP address or a whole connection string. Used wherever an error is printed.
+export function describeDbError(e: unknown): string {
+  const code = (e as { code?: string })?.code;
+  if (code && /^E[A-Z]+$/.test(code)) return `couldn't reach the database (${code})`;
+  return String((e as Error)?.message ?? e)
+    .replace(/postgres(?:ql)?:\/\/\S+/gi, '<address>')
+    .replace(/\b[\w.-]+\.supabase\.(?:co|com)\b/gi, '<host>')
+    .replace(/\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b/g, '<ip>');
+}

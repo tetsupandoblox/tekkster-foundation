@@ -2,10 +2,11 @@
 //   npm run db:foundation   →   tsx node_modules/tekkster-foundation/src/db/cli.ts
 // Reads SUPABASE_DB_URL and NEXT_PUBLIC_SUPABASE_URL from the app's git-ignored .env.local, refuses unless
 // both name the same Supabase project, then applies whatever this installed version contains, each file in
-// its own transaction. Never prints an address. Safe to run twice: applied files are skipped.
+// its own transaction. Never prints an address: every error goes through describeDbError. Safe to run twice:
+// applied files are skipped.
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { connectTo, envValue } from './connect';
+import { connectTo, describeDbError, envValue } from './connect';
 import { applyFoundationMigrations } from './migrate';
 import { liveTargetProblem } from './scratch';
 
@@ -22,11 +23,8 @@ async function main() {
     for (const f of r.applied) console.log(`✅ applied          ${f}`);
     const installed = (await db.query('select version from foundation.installed')).rows[0]?.version;
     console.log(`Done: ${r.applied.length} applied now, ${r.already.length} already there. Database foundation version: ${installed}.`);
-  } catch (e) {
-    console.error(`❌ ${(e as Error).message}`);
-    process.exitCode = 1;
   } finally {
     await db.end();
   }
 }
-main();
+main().catch((e) => { console.error(`❌ ${describeDbError(e)}`); process.exitCode = 1; });

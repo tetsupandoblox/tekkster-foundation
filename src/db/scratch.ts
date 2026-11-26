@@ -1,8 +1,10 @@
 // The scratch guard (spec §15.8; docs/scratch-database.md). Everything that writes to "the scratch
 // database" opens it through openScratch, which refuses — throws — when the database looks LIVE, by
 // either of two independent signs:
-//   1. its contents: the guest list, or any app's (or the foundation's) migration ledger;
-//   2. its project: the same Supabase project ID as the app's live address, even if it looks empty.
+//   1. its contents: the guest list, or VehicleComparo's (ops), Palimpath's (palimpath_ops) or the
+//      foundation's migration ledger;
+//   2. its project: the same Supabase project ID as the app's live address, even if it looks empty. (This
+//      rule applies only when both addresses are in a shape projectRefOf can read; rule 1 always applies.)
 // Never prints the address.
 import type pg from 'pg';
 import { connectTo, envValue } from './connect';
@@ -13,7 +15,7 @@ export type ScratchFacts = { hasGuestList: boolean; hasAppLedger: boolean; proje
 export function looksLive(f: ScratchFacts): string | null {
   if (f.projectRef && f.liveProjectRef && f.projectRef === f.liveProjectRef) return 'this address belongs to the live project';
   if (f.hasGuestList) return 'this database has the guest list';
-  if (f.hasAppLedger) return "this database has a migration ledger (an app's or the foundation's)";
+  if (f.hasAppLedger) return "this database has a migration ledger (VehicleComparo's, Palimpath's or the foundation's)";
   return null;
 }
 

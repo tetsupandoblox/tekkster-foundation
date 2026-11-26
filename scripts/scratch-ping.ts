@@ -2,6 +2,7 @@
 // Reads SCRATCH_DATABASE_URL (from the environment, else this repo's git-ignored .env.local) and opens it
 // through the one scratch guard (src/db/scratch.ts), which refuses — exit 1 — anything that looks LIVE.
 // Never prints the address.
+import { describeDbError } from '../src/db/connect';
 import { openScratch } from '../src/db/scratch';
 
 async function main() {
@@ -13,7 +14,7 @@ async function main() {
     if (/SCRATCH_DATABASE_URL is empty/.test(msg)) console.error('❌ SCRATCH_DATABASE_URL is empty — see docs/scratch-database.md, step 3');
     else if (/LIVE/.test(msg)) console.error(`❌ ${msg}`);
     else {
-      console.error(`❌ couldn't connect to the scratch database: ${msg}`);
+      console.error(`❌ couldn't connect to the scratch database: ${describeDbError(e)}`);
       console.error('   Is the project paused? Supabase dashboard → tekkster-scratch → Restore.');
     }
     process.exit(1);

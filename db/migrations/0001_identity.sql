@@ -5,20 +5,23 @@
 -- Two databases, one file (§6.3 rule 6):
 --   • the shared tekkster.works database: the existing public.members TABLE moves here, with its rows,
 --     triggers, policies and grants. A see-through view named public.members stays behind, so every
---     function, policy and app query that uses public.members keeps working untouched.
+--     function, policy and signed-in app query that uses public.members keeps working untouched. (The
+--     server role's reach through the view was missed here; 0002 restores it.)
 --   • an empty database (a future app's own project): foundation.members is created fresh, with row rules
 --     on and none written yet — nobody reads it until step 2b adds the rules.
 --
 -- Within major version 0, nothing an app calls today is removed or changes meaning (§6.3 rule 2).
--- Schema-level default privileges can't take back Postgres's built-in "anyone may run a function", so every
--- function below revokes it explicitly.
+-- Schema-level default privileges can't take back Postgres's built-in grants, or any global default, so the
+-- two "alter default privileges" lines below change nothing today: every table and function below revokes
+-- explicitly instead. (Note added after the final review; this file's SQL is unchanged.)
 
 -- ── The schema ────────────────────────────────────────────────────────────────────────────────────────
 create schema if not exists foundation;
 revoke all on schema foundation from public, anon;
 -- The view below keeps the caller's own rights (security_invoker), so signed-in callers need to reach the
--- table; its row rules still decide which rows. The sign-in system needs it for the bouncer; the server
--- role keeps the reach it had when the table lived in public.
+-- table; its row rules still decide which rows. The sign-in system needs it for the bouncer. The server role
+-- may use the schema too, but through the API it reaches the guest list only via public.members, which must
+-- grant it explicitly: that grant was missed here and is restored by 0002.
 grant usage on schema foundation to authenticated, service_role, supabase_auth_admin;
 alter default privileges in schema foundation revoke all on tables from public, anon, authenticated;
 alter default privileges in schema foundation revoke execute on functions from public, anon, authenticated;
