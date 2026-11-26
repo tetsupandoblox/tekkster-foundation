@@ -4,6 +4,8 @@
 
 **Golden rule:** it only ever holds **made-up** test data. Never copy real guests into it.
 
+**Commands that start with `!`** are typed into the Claude Code chat box, `!` included. The `!` runs the rest of the line on your Mac, and its result lands in the conversation.
+
 ## Create it (once, about 5 minutes)
 
 **1. Make the project.**
@@ -11,7 +13,8 @@ Supabase dashboard → **New project** → name `tekkster-scratch` → **Free** 
 *What this does:* creates an empty database, with nobody's data in it.
 
 **2. Copy its address.**
-In the new project: **Connect** (top bar) → **Session pooler** → copy the connection string. Replace `[YOUR-PASSWORD]` with the password from step 1.
+In the new project: **Connect** (top bar) → **Session pooler** → copy the connection string. Replace `[YOUR-PASSWORD]` with the password from step 1, **square brackets included**. The brackets only mark the spot.
+*Right:* `postgres.abcd…:MyPassw0rd@aws-…` · *Wrong:* `postgres.abcd…:[MyPassw0rd]@aws-…`
 *What this does:* gives you the one line that lets scripts on your Mac reach the scratch database.
 
 **3. Save the address on your Mac, and only there.**
@@ -20,7 +23,7 @@ In the new project: **Connect** (top bar) → **Session pooler** → copy the co
 ! touch ~/tetsuapps/tekkster-foundation/.env.local && open -a TextEdit ~/tetsuapps/tekkster-foundation/.env.local
 ```
 
-In TextEdit, type `SCRATCH_DATABASE_URL=` and paste the address straight after it, all on one line. Save and close.
+In TextEdit, type `SCRATCH_DATABASE_URL=` and paste the address straight after it, all on one line. Press ⌘S, then close. If TextEdit offers to add `.txt`, decline: the name must stay exactly `.env.local`.
 *What this does:* keeps the address in a file git never uploads. The name is different from the live database's on purpose, so no command can mix them up.
 
 **4. Check it.**
@@ -30,6 +33,10 @@ In TextEdit, type `SCRATCH_DATABASE_URL=` and paste the address straight after i
 ```
 
 *Expected:* `✅ scratch database reached: Postgres …, 0 tables in public`.
+
+*If it says something else:*
+- `SCRATCH_DATABASE_URL is empty` → the file wasn't saved. Go back to TextEdit and press ⌘S.
+- `password authentication failed` → the password in the address is wrong. Check for leftover brackets first. Otherwise reset the database password in the dashboard (Project Settings → Database), and paste that exact password into the file.
 
 ## Good to know
 
