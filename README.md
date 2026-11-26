@@ -20,7 +20,7 @@ The full design, including what comes next (identity, access, classification, th
 In the app's `package.json`:
 
 ```json
-"tekkster-foundation": "github:tetsupandoblox/tekkster-foundation#v0.1.0"
+"tekkster-foundation": "github:tetsupandoblox/tekkster-foundation#v0.1.2"
 ```
 
 In the app's `next.config.ts`, so Next compiles the foundation's TypeScript:
@@ -33,7 +33,7 @@ The app needs `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_K
 
 ## Upgrade
 
-1. Read the new version's entry in [`CHANGELOG.md`](CHANGELOG.md). If the first number changed, read `docs/upgrading.md` too.
+1. Read the new version's entry in [`CHANGELOG.md`](CHANGELOG.md). Its **Upgrading** line lists every step; when the first number changes, it says so loudly.
 2. Change the tag in `package.json`, then run `npm install`.
 3. Run the app's preflight.
 

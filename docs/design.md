@@ -32,9 +32,8 @@ Each app has needed the same foundations: who someone is, what they may do, who 
 
 Both apps are small. Fixing the shape now costs days. Fixing it after itineraries, groups and real data exist costs weeks, plus risk to people's data.
 
-There is also a live problem today:
-- Every VehicleComparo guest who calls the database API directly can read every other guest's email.
-- Emails are also used as each person's ID, stamped in 11 columns across 9 tables.
+There is also a privacy gap to close today:
+- Emails are used as each person's ID, stamped in many columns. A person's email should be visible only to themselves and to the app's stewards (owner and admins), never to other members, in any app. Step 2 makes that the rule everywhere.
 
 The apps show names on screen, so this is invisible in use. But it is exactly the kind of basic flaw an outside scanner finds.
 

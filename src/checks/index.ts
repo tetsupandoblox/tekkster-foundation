@@ -2,3 +2,4 @@
 export type { CheckResult } from './types';
 export { checkFoundationInstall } from './install';
 export { checkNothingPersonal } from './personal';
+export { checkPublicHistory } from './history';
