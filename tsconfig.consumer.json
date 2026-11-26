@@ -1,0 +1,15 @@
+{
+  "//": "An ordinary app's settings: NO allowImportingTsExtensions. src/ must compile under these, because apps compile the foundation's source with their own settings (VehicleComparo, 2026-11-26).",
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "isolatedModules": true,
+    "types": ["node"]
+  },
+  "include": ["src"]
+}

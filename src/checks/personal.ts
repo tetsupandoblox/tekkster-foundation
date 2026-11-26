@@ -3,8 +3,8 @@
 // The words to keep out (friends' names, private projects) live in a git-ignored .private-words file,
 // so the list itself never goes public. A missing list is a failure, so a release can't skip it.
 import { join } from 'node:path';
-import { type CheckResult, lineCollector } from './types.ts';
-import { readText } from './files.ts';
+import { type CheckResult, lineCollector } from './types';
+import { readText } from './files';
 
 const ALLOWED_EMAIL_DOMAINS = ['users.noreply.github.com', 'example.com', 'anthropic.com'];
 const EMAIL = /[A-Za-z0-9._%+-]+@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,})/g;

@@ -2,6 +2,14 @@
 
 One entry per release, one line per module, every time.
 
+## 0.1.1 — 2026-11-26
+  Identity:        unchanged in behavior; internal imports drop their .ts endings, so the source compiles under any app's settings
+  Access:          unchanged (not yet in the foundation)
+  Classification:  not yet
+  Security:        unchanged
+  Compliance:      not yet
+  Upgrading:       change the pin to #v0.1.1 and run npm install; nothing else (0.1.0 only compiled in apps that allow .ts-ending imports)
+
 ## 0.1.0 — 2026-11-25
   Identity:        shared sign-in cookie, Supabase clients and member lookup moved in from the apps; behavior unchanged
   Access:          unchanged (not yet in the foundation)

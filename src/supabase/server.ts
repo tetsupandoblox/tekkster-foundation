@@ -1,7 +1,7 @@
 import 'server-only';
 import { createServerClient } from '@supabase/ssr';
 import { cookies, headers } from 'next/headers';
-import { sharedCookieOptions } from '../cookie.ts';
+import { sharedCookieOptions } from '../cookie';
 
 // Talks to Supabase AS THE SIGNED-IN PERSON (their cookie), so the database's row rules apply.
 // Create a fresh client in every function that needs one — never share one.

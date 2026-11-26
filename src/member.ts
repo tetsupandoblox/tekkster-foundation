@@ -11,7 +11,7 @@
 //
 // Generic over the app's own Member type: each app still says what a guest-list row looks like.
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { normalizeEmail } from './email.ts';
+import { normalizeEmail } from './email';
 
 export type MemberLookup<M> = { signedIn: boolean; email: string | null; member: M | null };
 

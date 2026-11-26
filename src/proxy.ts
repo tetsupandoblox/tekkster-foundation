@@ -4,7 +4,7 @@
 // A convenience, not the lock: pages and actions re-check, and the database's row rules are the real lock.
 import { createServerClient, type CookieOptions } from '@supabase/ssr';
 import { NextResponse, type NextRequest } from 'next/server';
-import { sharedCookieOptions } from './cookie.ts';
+import { sharedCookieOptions } from './cookie';
 
 type CookieToSet = { name: string; value: string; options?: CookieOptions };
 

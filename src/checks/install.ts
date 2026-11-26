@@ -2,8 +2,8 @@
 // Code-only: needs no secrets, so it can run anywhere (spec §15.1, build tier).
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { type CheckResult, lineCollector } from './types.ts';
-import { appCodeFiles, readText } from './files.ts';
+import { type CheckResult, lineCollector } from './types';
+import { appCodeFiles, readText } from './files';
 
 const PIN = /^github:tetsupandoblox\/tekkster-foundation#v(\d+\.\d+\.\d+)$/;
 const DIRECT_SSR = /from\s+['"]@supabase\/ssr['"]|import\(\s*['"]@supabase\/ssr['"]\s*\)/;
