@@ -51,6 +51,52 @@ async function main() {
       await db.query('rollback to savepoint guest').catch(() => {});
       expect(`a made-up owner signed in and on the guest list (${(e as Error).message})`, false);
     }
+    // Former guests (0.3.0). As the table owner: an empty database has no app rules deciding who may leave whom.
+    await db.query('savepoint leaving');
+    try {
+      const LEAVER = 'leaver@scratch-test.example.com';
+      const leaverUser = await addMadeUpSignIn(db, LEAVER);
+      const before = (await db.query(`insert into public.members (email, name) values ($1, 'Made-up leaver') returning id`, [LEAVER])).rows[0].id as string;
+      const left = (await db.query('select public.leave_guest_list($1) as ok', [before])).rows[0].ok;
+      const row = (await db.query('select email, name, left_at from foundation.members where id = $1', [before])).rows[0];
+      expect("a guest who leaves becomes a former guest: same ID, no email, name 'Former guest'",
+        left === true && row?.email === null && row?.name === 'Former guest' && row?.left_at !== null);
+      const asVisitor = async (sub: string, email: string, sql: string, params: unknown[] = []) => {
+        await db.query('savepoint v');
+        try {
+          await db.query('set local role authenticated');
+          await db.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify({ sub, email })]);
+          return (await db.query(sql, params)).rows;
+        } finally { await db.query('rollback to savepoint v'); }
+      };
+      const inView = Number((await db.query('select count(*) as n from public.members where id = $1', [before])).rows[0].n);
+      const inDir = (await asVisitor(userId, OWNER, 'select id from public.member_directory()')).some((r) => r.id === before);
+      const hook = (await db.query('select public.hook_before_user_created($1::jsonb) as v', [JSON.stringify({ user: { email: LEAVER } })])).rows[0].v;
+      expect('a former guest is gone from public.members, the directory and the bouncer', inView === 0 && !inDir && hook?.error?.http_code === 403);
+      const signIns = Number((await db.query('select (select count(*) from auth.users where id = $1) + (select count(*) from auth.identities where user_id = $1) as n', [leaverUser])).rows[0].n);
+      expect('leaving deletes their sign-in record (auth.users and auth.identities)', signIns === 0);
+      const again = (await db.query(`insert into public.members (email, name) values ($1, 'Back again') returning id`, [LEAVER])).rows[0].id as string;
+      expect('re-inviting the same email gives a NEW member ID', again !== before);
+      let frozen = '';
+      await db.query('savepoint frozen');
+      try { await db.query(`update foundation.members set name = 'revived', email = 'revived@scratch-test.example.com', left_at = null where id = $1`, [before]); }
+      catch (e) { frozen = (e as Error).message; }
+      await db.query('rollback to savepoint frozen');
+      expect("a former guest can't be changed or brought back", /can't be changed/.test(frozen));
+      const ghost = (await db.query('select foundation.add_former_guest() as id')).rows[0].id as string;
+      const g = (await db.query('select email, left_at from foundation.members where id = $1', [ghost])).rows[0];
+      expect('a former guest can be created for history only (add_former_guest), with no email', !!ghost && g?.email === null && g?.left_at !== null);
+      const key = (await db.query(`select
+          (select string_agg(a.attname, ',') from pg_index i join pg_attribute a on a.attrelid = i.indrelid and a.attnum = any(i.indkey)
+            where i.indrelid = 'foundation.members'::regclass and i.indisprimary) as pk,
+          exists (select 1 from pg_constraint where conrelid = 'foundation.members'::regclass and conname = 'members_email_key' and contype = 'u') as email_unique`)).rows[0];
+      expect(`the guest list's key is the member ID; email stays unique (key: ${key.pk})`, key.pk === 'id' && key.email_unique === true);
+    } catch (e) {
+      expect(`former guests (${(e as Error).message})`, false);
+    } finally {
+      await db.query('rollback to savepoint leaving');
+    }
+
     for (const r of [await checkFoundationDatabase(db, VERSION), await checkFoundationIdentity(db, { userId, email: OWNER }, { appVersion: VERSION })]) {
       report(r);
       ok &&= r.ok;

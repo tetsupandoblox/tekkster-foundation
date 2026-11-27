@@ -129,3 +129,21 @@ test("the foundation's real migrations pass their own fence", async () => {
   assert.ok(r.checked >= 1);
   assert.deepEqual(r.failures, []);
 });
+
+// foundation 0.3.0: trigger timing ("before update on t") is not a data change; leaving may delete sign-in
+// records (auth.users), and nothing else outside foundation.
+test('trigger events are not data changes', () => {
+  assert.deepEqual(refused('create trigger t before insert or update or delete on foundation.members for each row execute function foundation.f();'), []);
+  assert.deepEqual(refused('create trigger t after update on foundation.members for each row execute function foundation.f();'), []);
+});
+test('leaving may delete sign-in records, and only delete them', () => {
+  assert.deepEqual(refused('create function foundation.f() returns void language sql as $$ delete from auth.users where id = null $$;'), []);
+  assert.ok(refused('create function foundation.f() returns void language sql as $$ update auth.users set email = null $$;').length >= 1);
+  assert.ok(refused('create function foundation.f() returns void language sql as $$ insert into auth.users (id) values (null) $$;').length >= 1);
+  assert.ok(refused('create function foundation.f() returns void language sql as $$ delete from auth.identities $$;').length >= 1);
+  assert.ok(refused('create function foundation.f() returns void language sql as $$ delete from public.vehicles $$;').length >= 1);
+});
+test('a sign-in deletion outside a function body, or without a where clause, is refused', () => {
+  assert.ok(refused('delete from auth.users where id = null;').length >= 1);
+  assert.ok(refused('create function foundation.f() returns void language sql as $$ delete from auth.users $$;').length >= 1);
+});
