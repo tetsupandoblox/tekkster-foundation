@@ -2,6 +2,14 @@
 
 One entry per release, one line per module, every time.
 
+## 0.3.0 — 2026-11-27
+  Identity:        former guests. The guest list's key is now the member ID; a guest who leaves (leave_guest_list) keeps their member ID as a "former guest", with no email, and their sign-in record is deleted; re-inviting the same email gives a new member ID; former guests can't be changed or brought back, and are hidden from public.members and the directory. add_former_guest() makes a history-only former guest for an app's own migrations. The identity check proves all of it and counts current guests only
+  Access:          unchanged (not yet in the foundation). Who may make whom leave is still each app's own update rule
+  Classification:  not yet
+  Security:        the fence allows one data change outside foundation, deleting sign-in records, only inside a function body and only with a where clause; trigger timing words are no longer mistaken for data changes. "No foundation function runs for visitors" now means functions with their owner's rights (security definer)
+  Compliance:      not yet
+  Upgrading:       change the pin to #v0.3.0, run npm install, then npm run db:foundation once. Deleting a guest still works in 0.3.0, but an app should move to supabase.rpc('leave_guest_list', { member }) so the person's history stays truthful. An app whose guest-list guard compares emails with <> must make that comparison null-safe first (is distinct from), or leaving slips past it: VehicleComparo's 0016 does
+
 ## 0.2.2 — 2026-11-27
   Identity:        the identity check counts a signed-out visitor as refused only on "permission denied" (42501), not on any error; the server-reach item asks its four questions in one query (no more pg "already executing a query" warning); a major-version mismatch says which upgrade to run
   Access:          unchanged (not yet in the foundation)

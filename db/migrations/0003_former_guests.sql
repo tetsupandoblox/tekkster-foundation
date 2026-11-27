@@ -70,9 +70,67 @@ returns uuid language sql security definer set search_path = '' as $$
 $$;
 revoke execute on function foundation.add_former_guest() from public, anon, authenticated;
 
+-- ── One former guest per departed person (§15.5) ─────────────────────────────────────────────────────
+-- A stamp naming an email no longer on the list points at a former guest. The same departed person may appear
+-- in several stamps, here and in an app's own tables (converted by the app's migration later), so the first
+-- lookup makes the former guest and remembers it. 0.4.0 deletes this table, and the emails with it.
+create table foundation.orphan_emails (
+  email     text primary key,
+  member_id uuid not null references foundation.members (id)
+);
+revoke all on foundation.orphan_emails from public, anon, authenticated;
+
+create or replace function foundation.former_guest_for(orphan text)
+returns uuid language plpgsql security definer set search_path = '' as $$
+declare
+  found uuid;
+begin
+  select o.member_id into found from foundation.orphan_emails o where o.email = lower(trim(orphan));
+  if found is null then
+    found := foundation.add_former_guest();
+    insert into foundation.orphan_emails (email, member_id) values (lower(trim(orphan)), found);
+  end if;
+  return found;
+end $$;
+revoke execute on function foundation.former_guest_for(text) from public, anon, authenticated;
+
+-- ── Who invited whom, by member ID (the guest list's own stamp, §7.1) ───────────────────────────────
+alter table foundation.members add column added_by_member uuid references foundation.members (id);
+update foundation.members m
+   set added_by_member = coalesce((select g.id from foundation.members g where g.email = lower(trim(m.added_by)) and g.left_at is null),
+                                  foundation.former_guest_for(m.added_by))
+ where m.added_by is not null and m.added_by_member is null;
+
+-- Kept in step with the email stamp until 0.4.0 drops it, so apps reading either one see the inviter.
+-- Named to fire after an app's own "members_stamp" trigger (Postgres fires same-kind triggers by name).
+create or replace function foundation.stamp_added_by_member()
+returns trigger language plpgsql security definer set search_path = '' as $$
+declare
+  me uuid;
+begin
+  if tg_op = 'UPDATE' then
+    new.added_by_member := old.added_by_member; -- who invited someone never changes
+    return new;
+  end if;
+  select m.id into me from foundation.members m where m.email = foundation.current_email() and m.left_at is null;
+  if me is not null then
+    new.added_by_member := me; -- a signed-in guest is always recorded as themselves, whatever was sent
+  elsif new.added_by_member is null and new.added_by is not null then
+    new.added_by_member := coalesce((select g.id from foundation.members g where g.email = lower(trim(new.added_by)) and g.left_at is null),
+                                    foundation.former_guest_for(new.added_by));
+  end if;
+  if new.added_by is null and new.added_by_member is not null then
+    new.added_by := (select g.email from foundation.members g where g.id = new.added_by_member);
+  end if;
+  return new;
+end $$;
+revoke execute on function foundation.stamp_added_by_member() from public, anon, authenticated;
+create trigger members_stamp_member before insert or update on foundation.members
+  for each row execute function foundation.stamp_added_by_member();
+
 -- ── Current guests only, in the view and the directory ───────────────────────────────────────────────
 create or replace view public.members with (security_invoker = true) as
-  select email, name, role, added_by, created_at, id from foundation.members where left_at is null;
+  select email, name, role, added_by, created_at, id, added_by_member from foundation.members where left_at is null;
 
 create or replace function foundation.directory()
 returns table (id uuid, name text)

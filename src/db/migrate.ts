@@ -32,7 +32,7 @@ export { newerVersion };
 
 export async function applyFoundationMigrations(
   db: pg.Client,
-  opts: { version: string; dir?: string; mode?: 'commit' | 'caller' },
+  opts: { version: string; dir?: string; mode?: 'commit' | 'caller'; upTo?: string },
 ): Promise<{ applied: string[]; already: string[] }> {
   const dir = opts.dir ?? FOUNDATION_DIR;
   const caller = opts.mode === 'caller';
@@ -60,7 +60,13 @@ export async function applyFoundationMigrations(
   await step(async () => { await db.query(LEDGER); });
   const done = new Set((await db.query('select filename from foundation.applied_migrations')).rows.map((r) => r.filename as string));
   const applied: string[] = [], already: string[] = [];
-  for (const file of readdirSync(dir).filter((f) => f.endsWith('.sql')).sort()) {
+  const files = readdirSync(dir).filter((f) => f.endsWith('.sql')).sort();
+  // upTo (rehearsals): apply only the files up to and including this one, so app and foundation migrations can
+  // be interleaved exactly as on live. A partial run never records the version: the database isn't on it yet.
+  if (opts.upTo && !files.includes(opts.upTo)) throw new Error(`upTo names no foundation migration: ${opts.upTo}`);
+  const partial = !!opts.upTo && opts.upTo !== files[files.length - 1];
+  for (const file of files) {
+    if (opts.upTo && file > opts.upTo) break;
     if (done.has(file)) { already.push(file); continue; }
     try {
       await step(async () => {
@@ -72,7 +78,7 @@ export async function applyFoundationMigrations(
     }
     applied.push(file);
   }
-  await step(async () => {
+  if (!partial) await step(async () => {
     const cur = (await db.query('select version from foundation.installed')).rows[0]?.version as string | undefined;
     if (!cur || newerVersion(opts.version, cur))
       await db.query(`insert into foundation.installed (only_row, version) values (true, $1)

@@ -28,6 +28,15 @@ async function main() {
     } catch (e) {
       expect("'commit' mode refuses to run inside an open transaction", /open transaction/.test((e as Error).message));
     }
+    // upTo: a rehearsal interleaves app and foundation migrations exactly as live (apply up to one file).
+    await db.query('savepoint upto');
+    try {
+      const part = await applyFoundationMigrations(db, { version: VERSION, mode: 'caller', upTo: '0002_server_reach_and_anon.sql' });
+      expect(`upTo applies only the files up to the one named (${part.applied.join(', ')})`, part.applied.join(',') === '0001_identity.sql,0002_server_reach_and_anon.sql');
+    } catch (e) {
+      expect(`upTo applies only the files up to the one named (${(e as Error).message})`, false);
+    }
+    await db.query('rollback to savepoint upto');
     try {
       await db.query("set local search_path = 'public, extensions'");
       const before = (await db.query('show search_path')).rows[0].search_path;
@@ -91,12 +100,23 @@ async function main() {
             where i.indrelid = 'foundation.members'::regclass and i.indisprimary) as pk,
           exists (select 1 from pg_constraint where conrelid = 'foundation.members'::regclass and conname = 'members_email_key' and contype = 'u') as email_unique`)).rows[0];
       expect(`the guest list's key is the member ID; email stays unique (key: ${key.pk})`, key.pk === 'id' && key.email_unique === true);
+      // Who invited whom, by member ID (scripts: an empty database has no app rules for signed-in writers).
+      const ownerId = (await db.query('select id from foundation.members where email = $1', [OWNER])).rows[0].id as string;
+      const byEmail = (await db.query(`insert into public.members (email, name, added_by) values ('inv1@scratch-test.example.com', 'x', $1) returning added_by_member`, [OWNER])).rows[0].added_by_member;
+      const byId = (await db.query(`insert into foundation.members (email, name, added_by_member) values ('inv2@scratch-test.example.com', 'x', $1) returning added_by`, [ownerId])).rows[0].added_by;
+      expect("who invited whom is kept in step: an email stamp gets its member ID, a member ID gets its email", byEmail === ownerId && byId === OWNER);
+      const o1 = (await db.query(`insert into public.members (email, name, added_by) values ('inv3@scratch-test.example.com', 'x', 'gone@scratch-test.example.com') returning added_by_member`)).rows[0].added_by_member;
+      const o2 = (await db.query(`insert into public.members (email, name, added_by) values ('inv4@scratch-test.example.com', 'x', 'gone@scratch-test.example.com') returning added_by_member`)).rows[0].added_by_member;
+      const o = (await db.query('select email, left_at from foundation.members where id = $1', [o1])).rows[0];
+      expect('an inviter no longer on the list becomes ONE former guest, reused', !!o1 && o1 === o2 && o?.email === null && o?.left_at !== null);
     } catch (e) {
       expect(`former guests (${(e as Error).message})`, false);
     } finally {
       await db.query('rollback to savepoint leaving');
     }
 
+    // One former guest stays in place while the checks run, as on any database where someone has left.
+    await db.query('select foundation.add_former_guest()');
     for (const r of [await checkFoundationDatabase(db, VERSION), await checkFoundationIdentity(db, { userId, email: OWNER }, { appVersion: VERSION })]) {
       report(r);
       ok &&= r.ok;

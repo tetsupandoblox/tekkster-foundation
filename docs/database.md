@@ -29,8 +29,17 @@ The scratch database is a free test project holding only made-up data (see [`scr
 
 Then run the app's preflight. Its "foundation database version" line turns ✅.
 
+## Former guests (0.3.0)
+
+**What it is:** when someone leaves the guest list, their row stays under the same member ID, so every "who did this" stamp still points somewhere true. Their name becomes "Former guest", their email is removed, and their sign-in record is deleted. Someone re-invited later gets a **new** member ID.
+
+**How an app makes someone leave:** `supabase.rpc('leave_guest_list', { member: <member ID> })`. It runs with the signed-in person's own rights, so the app's own rules (who may remove whom) still decide.
+
+**What can't happen:** a former guest can't be changed or brought back. Invite them again instead.
+
 ## If something says no
 
 - `nothing applied: … different projects` → one of the two addresses in `.env.local` was pasted from another project. Fix it, and never share the file.
 - `foundation fence: …` → a foundation change tried to touch something outside `foundation`. That's a bug in the foundation; nothing was applied.
+- `A former guest can't be changed or brought back` → invite them again; they get a new member ID.
 - `… failed and was rolled back` → that change was undone in full. Changes applied earlier in the same run stay, and the installed version is not updated; fix the problem and run the command again.

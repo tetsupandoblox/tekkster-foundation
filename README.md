@@ -20,7 +20,7 @@ The full design, including what comes next (identity, access, classification, th
 In the app's `package.json`:
 
 ```json
-"tekkster-foundation": "github:tetsupandoblox/tekkster-foundation#v0.2.2"
+"tekkster-foundation": "github:tetsupandoblox/tekkster-foundation#v0.3.0"
 ```
 
 In the app's `next.config.ts`, so Next compiles the foundation's TypeScript:

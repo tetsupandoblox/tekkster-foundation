@@ -72,10 +72,38 @@ export async function checkFoundationIdentity(db: pg.Client, member: { userId: s
   const col = await one(`select data_type, is_nullable from information_schema.columns where table_schema = 'foundation' and table_name = 'members' and column_name = 'id'`);
   const unique = (await one(`select exists (select 1 from pg_index i join pg_attribute a on a.attrelid = i.indrelid and a.attnum = i.indkey[0]
     where i.indrelid = 'foundation.members'::regclass and i.indisunique and i.indnkeyatts = 1 and a.attname = 'id') as ok`)).ok;
-  const n = Number((await one('select count(*) as n from foundation.members')).n);
+  // Former guests (0.3.0) have no email and are hidden from the view and the directory: count current guests.
+  const hasLeft = (await one(`select exists (select 1 from information_schema.columns where table_schema = 'foundation' and table_name = 'members' and column_name = 'left_at') as ok`)).ok === true;
+  const n = Number((await one(`select count(*) as n from foundation.members${hasLeft ? ' where left_at is null' : ''}`)).n);
   const missing = Number((await one('select count(*) filter (where id is null) as m from foundation.members')).m);
   c.expect(`foundation.members has a member ID column (uuid, never empty, unique): ${col.data_type ?? 'missing'}, ${col.is_nullable === 'NO' ? 'not null' : 'nullable'}, ${unique ? 'unique' : 'not unique'}`, col.data_type === 'uuid' && col.is_nullable === 'NO' && unique === true);
-  c.expect(`${n} guest(s) on the list, ${n - missing} with a member ID`, n >= 1 && missing === 0);
+  c.expect(`${n} guest(s) on the list, every row with a member ID (${missing} missing)`, n >= 1 && missing === 0);
+
+  // 1b. Former guests (0.3.0): the member ID is the key, and a former guest has no email.
+  if (!hasLeft) c.expect('the guest list knows former guests (none yet: run npm run db:foundation)', false);
+  else {
+    const key = (await one(`select string_agg(a.attname, ',') as pk from pg_index i join pg_attribute a on a.attrelid = i.indrelid and a.attnum = any(i.indkey)
+      where i.indrelid = 'foundation.members'::regclass and i.indisprimary`)).pk;
+    c.expect(`the guest list's key is the member ID (${key ?? 'none'})`, key === 'id');
+    const f = await one(`select count(*) filter (where left_at is not null) as former,
+      count(*) filter (where left_at is not null and email is not null) as with_email from foundation.members`);
+    c.expect(`former guests have no email and are hidden from the guest list view and the directory (${Number(f.former)} former guest(s))`, Number(f.with_email) === 0);
+    const inv = await one(`select count(*) filter (where added_by is not null) as invited,
+      count(*) filter (where added_by is not null and added_by_member is null) as missing from foundation.members`);
+    c.expect(`who invited each guest is recorded by member ID (${Number(inv.invited) - Number(inv.missing)}/${Number(inv.invited)})`, Number(inv.missing) === 0);
+    // Three steps in a savepoint that is always undone: one statement couldn't see its own new guest.
+    let leftOk = false;
+    await db.query('savepoint fleave');
+    try {
+      const id = (await db.query(`insert into public.members (email, name) values ('leave-check@example.com', 'x') returning id`)).rows[0].id;
+      const ok = (await db.query('select public.leave_guest_list($1) as ok', [id])).rows[0].ok;
+      const after = (await db.query(`select (select count(*) from public.members where id = $1)::int as listed,
+        (select count(*) from foundation.members where id = $1 and email is null and left_at is not null)::int as former`, [id])).rows[0];
+      leftOk = ok === true && after.listed === 0 && after.former === 1;
+    } catch { leftOk = false; }
+    await db.query('rollback to savepoint fleave');
+    c.expect('leaving works through public.leave_guest_list (a made-up guest: kept as a former guest, gone from the list)', leftOk);
+  }
 
   // 2. public.members is now a see-through view, and the table under it has row-level security on.
   const v = await one(`select c.relkind, coalesce('security_invoker=true' = any(c.reloptions), false) as invoker from pg_class c
@@ -153,11 +181,13 @@ export async function checkFoundationIdentity(db: pg.Client, member: { userId: s
     where n.nspname = 'foundation' and c.relkind in ('r', 'v', 'm', 'p') and c.relname <> 'members'
       and (has_table_privilege('authenticated', c.oid, p) or has_table_privilege('anon', c.oid, p))`, [ALL])).rows.map((r) => r.relname);
   const openFns = (await db.query(`select p.proname from pg_proc p join pg_namespace n on n.oid = p.pronamespace
-    where n.nspname = 'foundation' and (has_function_privilege('anon', p.oid, 'execute') or has_function_privilege('authenticated', p.oid, 'execute'))`)).rows.map((r) => r.proname);
+    where n.nspname = 'foundation' and p.prosecdef
+      and (has_function_privilege('anon', p.oid, 'execute') or has_function_privilege('authenticated', p.oid, 'execute'))`)).rows.map((r) => r.proname);
   const others = Number((await one(`select count(*) as n from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'foundation' and c.relkind in ('r', 'v', 'm', 'p') and c.relname <> 'members'`)).n);
   c.expect(dbIsNewer
     ? `nothing else in foundation is open to visitors: not judged here (the database's foundation ${installed} is newer than this app's ${opts.appVersion}; the newer app's preflight checks it)`
     : `nothing else in foundation is open to visitors (${others} other tables checked, every privilege)${openTables.length ? `: open: ${openTables.join(', ')}` : ''}`, openTables.length === 0);
-  c.expect(`no foundation function runs for visitors directly${openFns.length ? `: open: ${openFns.join(', ')}` : ''}`, openFns.length === 0);
+  // Only functions that run with their OWNER's rights (security definer) can give a visitor more than they have.
+  c.expect(`no foundation function with its owner's rights runs for visitors directly${openFns.length ? `: open: ${openFns.join(', ')}` : ''}`, openFns.length === 0);
   return c.result(name);
 }
