@@ -19,6 +19,7 @@ function folder(files: Record<string, string>): string {
 
 const goodApp: Record<string, string> = {
   'package.json': JSON.stringify({ dependencies: { 'tekkster-foundation': 'github:tetsupandoblox/tekkster-foundation#v0.1.0' } }),
+  'package-lock.json': JSON.stringify({ packages: { 'node_modules/tekkster-foundation': { version: '0.1.0', resolved: 'git+ssh://git' + '@' + 'github.com/tetsupandoblox/tekkster-foundation.git#' + 'a'.repeat(40) } } }),
   'node_modules/tekkster-foundation/package.json': JSON.stringify({ version: '0.1.0' }),
   'next.config.ts': "const c = { transpilePackages: ['tekkster-foundation'] }; export default c;",
   'proxy.ts': "import { proxySession } from 'tekkster-foundation/proxy';\nimport { sharedCookieOptions } from 'tekkster-foundation/cookie';",
@@ -33,10 +34,10 @@ const sabotage: Record<string, Record<string, string>> = {
   'a leftover lib/shared-cookie.ts': { 'lib/shared-cookie.ts': '// old' },
 };
 
-test('install: a good app passes all 6', () => {
+test('install: a good app passes all 7', () => {
   const r = checkFoundationInstall(folder(goodApp));
   assert.ok(r.ok, r.lines.join('\n'));
-  assert.equal(r.lines.filter((l) => l.startsWith('✅')).length, 6);
+  assert.equal(r.lines.filter((l) => l.startsWith('✅')).length, 7);
 });
 for (const [name, change] of Object.entries(sabotage))
   test(`install: sabotage "${name}" gives exactly one ❌`, () => {

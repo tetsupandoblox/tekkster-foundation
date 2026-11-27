@@ -21,6 +21,14 @@ export function checkFoundationInstall(appRoot: string): CheckResult {
   // With no pin, item 1 already failed; this item then only asks that some foundation is installed (one cause, one ❌).
   c.expect(`the installed foundation is that version (installed: ${installed ?? 'none'})`, installed !== null && (pinned === null || installed === pinned));
 
+  // Vercel installs from the lockfile, not from node_modules: a lockfile left on an older version builds that
+  // older version even when this Mac's copy is right. (Whether the tag still points at the commit the lockfile
+  // names would need the network; release tags are never moved, so that is left to the release ritual.)
+  const locked = json('package-lock.json')?.packages?.['node_modules/tekkster-foundation'] as { version?: string; resolved?: string } | undefined;
+  const lockCommit = /#([0-9a-f]{40})$/.exec(locked?.resolved ?? '')?.[1];
+  c.expect(`the lockfile (what Vercel builds from) holds that version too (locked: ${locked?.version ?? 'none'}${lockCommit ? ` at ${lockCommit.slice(0, 7)}` : ''})`,
+    !!locked?.version && !!lockCommit && (pinned === null || locked.version === pinned));
+
   c.expect('next.config.ts lists tekkster-foundation in transpilePackages',
     /transpilePackages\s*:\s*\[[^\]]*['"]tekkster-foundation['"]/.test(readText(join(appRoot, 'next.config.ts'))));
 

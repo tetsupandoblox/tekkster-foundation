@@ -20,9 +20,21 @@ async function main() {
   const expect = (label: string, pass: boolean) => { ok &&= pass; console.log(`${pass ? '✅' : '❌'} ${label}`); };
   try {
     await db.query('begin');
+    // 'commit' mode inside this open transaction must refuse before it touches anything: its commit would
+    // otherwise save this transaction, and the scratch database would stop being empty.
     try {
+      await applyFoundationMigrations(db, { version: VERSION });
+      expect("'commit' mode refuses to run inside an open transaction", false);
+    } catch (e) {
+      expect("'commit' mode refuses to run inside an open transaction", /open transaction/.test((e as Error).message));
+    }
+    try {
+      await db.query("set local search_path = 'public, extensions'");
+      const before = (await db.query('show search_path')).rows[0].search_path;
       const first = await applyFoundationMigrations(db, { version: VERSION, mode: 'caller' });
       expect(`foundation migrations applied: ${first.applied.join(', ') || 'none'}`, first.applied.length > 0);
+      const after = (await db.query('show search_path')).rows[0].search_path;
+      expect(`'caller' mode puts the caller's search_path back (${after})`, after === before);
       const again = await applyFoundationMigrations(db, { version: VERSION, mode: 'caller' });
       expect('a second run applies nothing', again.applied.length === 0 && again.already.length === first.applied.length);
     } catch (e) {

@@ -10,7 +10,9 @@ import { readText } from './files';
 const ALLOWED_EMAIL_DOMAINS = ['users.noreply.github.com', 'example.com', 'anthropic.com'];
 const EMAIL = /[A-Za-z0-9._%+-]+@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,})/g;
 // Assembled from parts so this file never matches itself.
-const SECRET = new RegExp(['sb_' + 'secret_', 'eyJ[A-Za-z0-9_-]{10,}\\.', '-----BEGIN [A-Z ]*' + 'PRIVATE KEY'].join('|'));
+// Supabase secret keys, sign-in tokens (JWTs), private keys, Anthropic API keys, GitHub tokens.
+const SECRET = new RegExp(['sb_' + 'secret_', 'eyJ[A-Za-z0-9_-]{10,}\\.', '-----BEGIN [A-Z ]*' + 'PRIVATE KEY',
+  'sk-' + 'ant-', 'gh' + 'p_[A-Za-z0-9]{30,}', 'github' + '_pat_'].join('|'));
 
 export function isAllowedEmail(address: string): boolean {
   const domain = (address.split('@').pop() ?? '').toLowerCase();
@@ -26,10 +28,13 @@ export function hasSecret(line: string): boolean {
 }
 
 // The private-words list as one case-insensitive whole-word matcher; re is null when the list is missing or empty.
+// A line starting with # is a note, not a word. "Whole word" counts every alphabet's letters, so "Zoë" is found in
+// "thanks, Zoë!" but never inside "Zoëlle" (plain \b treats ë as a word's end).
 export function privateWordMatcher(root: string): { count: number; re: RegExp | null } {
-  const words = readText(join(root, '.private-words')).split('\n').map((w) => w.trim()).filter(Boolean);
+  const words = readText(join(root, '.private-words')).split('\n').map((w) => w.trim()).filter((w) => w && !w.startsWith('#'));
   const escape = (w: string) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return { count: words.length, re: words.length ? new RegExp(`\\b(?:${words.map(escape).join('|')})\\b`, 'i') : null };
+  const edge = '[\\p{L}\\p{N}\\p{M}_]';
+  return { count: words.length, re: words.length ? new RegExp(`(?<!${edge})(?:${words.map(escape).join('|')})(?!${edge})`, 'iu') : null };
 }
 
 export function checkNothingPersonal(root: string, files: string[]): CheckResult {

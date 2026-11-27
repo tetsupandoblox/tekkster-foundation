@@ -20,7 +20,7 @@ The full design, including what comes next (identity, access, classification, th
 In the app's `package.json`:
 
 ```json
-"tekkster-foundation": "github:tetsupandoblox/tekkster-foundation#v0.2.1"
+"tekkster-foundation": "github:tetsupandoblox/tekkster-foundation#v0.2.2"
 ```
 
 In the app's `next.config.ts`, so Next compiles the foundation's TypeScript:
@@ -31,12 +31,14 @@ transpilePackages: ['tekkster-foundation'],
 
 The app needs `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`. Nothing secret is needed to install: the repository is public.
 
+**Where "no token needed" is really proven:** on Vercel's build. A clean clone on the owner's Mac also works, but that Mac has GitHub keys, so it can't prove that a machine with no keys can install. If a Vercel install fails, check that the repository is still public and the tag exists before suspecting the code.
+
 The foundation also has a database half: its own migrations, applied with `npm run db:foundation` from the app. See [`docs/database.md`](docs/database.md).
 
 ## Upgrade
 
 1. Read the new version's entry in [`CHANGELOG.md`](CHANGELOG.md). Its **Upgrading** line lists every step; when the first number changes, it says so loudly.
-2. Change the tag in `package.json`, then run `npm install`.
+2. Change the tag in `package.json`, then run `npm install`. If npm keeps the old copy, name the tag outright: `npm install "github:tetsupandoblox/tekkster-foundation#vX.Y.Z"`. Commit `package-lock.json` too: Vercel builds from it, and the install check fails when it lags.
 3. Run the app's preflight.
 
 ## Release ritual

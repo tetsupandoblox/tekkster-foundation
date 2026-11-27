@@ -3,8 +3,9 @@
 // either of two independent signs:
 //   1. its contents: the guest list, or VehicleComparo's (ops), Palimpath's (palimpath_ops) or the
 //      foundation's migration ledger;
-//   2. its project: the same Supabase project ID as the app's live address, even if it looks empty. (This
-//      rule applies only when both addresses are in a shape projectRefOf can read; rule 1 always applies.)
+//   2. its project: the same Supabase project ID as the app's live address, even if it looks empty. When a
+//      live address is given and either address is in a shape projectRefOf can't read, it refuses rather than
+//      skip this rule (scratchProjectProblem). With no live address given, rule 1 alone applies.
 // Never prints the address.
 import type pg from 'pg';
 import { connectTo, envValue } from './connect';
@@ -28,8 +29,17 @@ export function projectRefOf(address: string): string | null {
   return m ? m[1].toLowerCase() : null;
 }
 
+// Before connecting: when there is a live address to compare, both addresses must name a readable project.
+export function scratchProjectProblem(scratchUrl: string, liveUrl: string | undefined): string | null {
+  if (!liveUrl) return null;
+  if (!projectRefOf(scratchUrl) || !projectRefOf(liveUrl)) return "can't tell which Supabase project the scratch or live address belongs to";
+  return null;
+}
+
 export async function openScratch(opts: { liveUrl?: string } = {}): Promise<pg.Client> {
   const url = envValue('SCRATCH_DATABASE_URL');
+  const problem = scratchProjectProblem(url, opts.liveUrl);
+  if (problem) throw new Error(`not opening the scratch database — stopping (${problem})`);
   const db = await connectTo(url);
   const r = (await db.query(`select
       (to_regclass('public.members') is not null or to_regclass('foundation.members') is not null) as guest_list,

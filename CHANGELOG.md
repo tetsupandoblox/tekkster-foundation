@@ -2,6 +2,14 @@
 
 One entry per release, one line per module, every time.
 
+## 0.2.2 — 2026-11-27
+  Identity:        the identity check counts a signed-out visitor as refused only on "permission denied" (42501), not on any error; the server-reach item asks its four questions in one query (no more pg "already executing a query" warning); a major-version mismatch says which upgrade to run
+  Access:          unchanged (not yet in the foundation)
+  Classification:  not yet
+  Security:        the private-words check finds words with accented first or last letters and never inside a longer word, and treats # lines as notes; the key check also catches Anthropic and GitHub keys. The install check also requires the lockfile (what Vercel builds from) to hold the pinned version, and skips data/public/assets only at the app's top level. The scratch guard refuses when it can't read which project an address belongs to. The migration runner refuses 'commit' mode inside an open transaction, and puts the caller's search path back in 'caller' mode. Versions with a pre-release part compare correctly. /checks no longer loads the database half
+  Compliance:      not yet
+  Upgrading:       change the pin to #v0.2.2 and run npm install (or npm install "github:tetsupandoblox/tekkster-foundation#v0.2.2"); commit package-lock.json. No database change: db:foundation only records the version. The install check now has 7 items, not 6
+
 ## 0.2.1 — 2026-11-26
   Identity:        migration 0002: the server role (service_role) may again read and change the guest list through public.members, as before the move; signed-out visitors hold no privilege on the guest list, table or view. The identity check now also proves an impostor (the member's email in an edited token) is nobody, that row-level security is on, the server's reach, and no visitor privilege of any kind elsewhere in foundation; on a newer database its exact-shape items relax instead of blocking an older app
   Access:          unchanged (not yet in the foundation)

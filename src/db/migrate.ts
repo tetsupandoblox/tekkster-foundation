@@ -3,15 +3,17 @@
 // does. Refuses to run at all if the fence fails. Every file runs with an empty search path, so an
 // unqualified name fails instead of reaching an app's schema.
 //
-// mode 'commit' (the default): each file in its own transaction — applies completely or not at all.
+// mode 'commit' (the default): each file in its own transaction — applies completely or not at all. Refuses to
+// start inside a transaction the caller already opened: its "commit" would save the caller's work too.
 // mode 'caller': the caller already holds a transaction it will roll back (the rehearsal, the scratch
-// tests); each file runs in a savepoint and nothing is committed here. In 'caller' mode the empty search_path
-// stays set for the rest of the caller's transaction.
+// tests); each file runs in a savepoint and nothing is committed here. The caller's search_path is put back
+// afterwards.
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type pg from 'pg';
 import { FOUNDATION_DIR } from './connect';
 import { foundationFence } from './fence';
+import { newerVersion } from '../version';
 
 const LEDGER = `
   create schema if not exists foundation;
@@ -25,12 +27,8 @@ const LEDGER = `
     installed_at timestamptz not null default now());
   revoke all on foundation.applied_migrations, foundation.installed from public, anon, authenticated;`;
 
-// "0.10.1" > "0.9.3": compared as numbers, part by part.
-export function newerVersion(a: string, b: string): boolean {
-  const pa = a.split('.').map(Number), pb = b.split('.').map(Number);
-  for (let i = 0; i < 3; i++) if ((pa[i] ?? 0) !== (pb[i] ?? 0)) return (pa[i] ?? 0) > (pb[i] ?? 0);
-  return false;
-}
+// The version comparison lives in src/version.ts (pure), and is re-exported here for older imports.
+export { newerVersion };
 
 export async function applyFoundationMigrations(
   db: pg.Client,
@@ -40,6 +38,12 @@ export async function applyFoundationMigrations(
   const caller = opts.mode === 'caller';
   const fence = foundationFence(dir);
   if (fence.failures.length) throw new Error(`foundation fence: ${fence.failures.join('; ')}`);
+
+  if (!caller) {
+    const fresh = (await db.query('select transaction_timestamp() = statement_timestamp() as fresh')).rows[0].fresh;
+    if (!fresh) throw new Error("applyFoundationMigrations was called inside an open transaction in 'commit' mode, which would commit it: use mode 'caller'");
+  }
+  const callerPath = caller ? ((await db.query("select current_setting('search_path') as p")).rows[0].p as string) : null;
 
   const step = async (sql: () => Promise<void>) => {
     await db.query(caller ? 'savepoint foundation_step' : 'begin');
@@ -74,5 +78,6 @@ export async function applyFoundationMigrations(
       await db.query(`insert into foundation.installed (only_row, version) values (true, $1)
         on conflict (only_row) do update set version = excluded.version, installed_at = now()`, [opts.version]);
   });
+  if (callerPath !== null) await db.query("select set_config('search_path', $1, true)", [callerPath]);
   return { applied, already };
 }

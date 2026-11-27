@@ -4,7 +4,7 @@
 // printed back — only counts and yes/no.
 import type pg from 'pg';
 import { type CheckResult, lineCollector } from './types';
-import { newerVersion } from '../db/migrate';
+import { newerVersion } from '../version';
 
 type Visitor = { role: 'authenticated' | 'anon'; claims: Record<string, unknown> };
 type Rows = { rows: Record<string, unknown>[] } | { err: string };
@@ -36,7 +36,10 @@ export async function checkFoundationDatabase(db: pg.Client, appVersion: string)
     return c.result('foundation database version');
   }
   const major = (v: string) => v.split('.')[0];
-  c.expect(`the database's foundation major version (${installed}) matches this app's (${appVersion})`, major(installed) === major(appVersion));
+  const dbMajor = Number(major(installed)), appMajor = Number(major(appVersion));
+  const upgrade = dbMajor > appMajor ? `: upgrade this app's tekkster-foundation to v${installed}`
+    : dbMajor < appMajor ? ': the app is on a newer major version, so run npm run db:foundation' : '';
+  c.expect(`the database's foundation major version (${installed}) matches this app's (${appVersion})${upgrade}`, dbMajor === appMajor);
   c.expect(`the database's foundation (${installed}) is at least this app's (${appVersion})${newerVersion(appVersion, installed) ? ': run npm run db:foundation' : ''}`, !newerVersion(appVersion, installed));
   return c.result('foundation database version');
 }
@@ -105,7 +108,9 @@ export async function checkFoundationIdentity(db: pg.Client, member: { userId: s
   const amm = await as(db, anon, 'select * from public.my_member()');
   const adir = await as(db, anon, 'select * from public.member_directory()');
   const anonUsage = (await one("select has_schema_privilege('anon', 'foundation', 'usage') as ok")).ok;
-  c.expect('a signed-out visitor is refused by my_member() and the directory, and has no use of schema foundation', 'err' in amm && 'err' in adir && anonUsage === false);
+  // Refused means "permission denied" (42501). Any other error (a function that broke, say) is not a refusal.
+  const refused = (r: Rows) => 'err' in r && r.err === '42501';
+  c.expect('a signed-out visitor is refused by my_member() and the directory (permission denied), and has no use of schema foundation', refused(amm) && refused(adir) && anonUsage === false);
 
   // 6. The directory shows names only. Exactly id, name — or, on a newer database, at least those and never
   //    anything email-like.
@@ -124,7 +129,7 @@ export async function checkFoundationIdentity(db: pg.Client, member: { userId: s
   // 7b. Who may reach the guest list by privilege: the server (service_role) through the view, as before the
   //     move; signed-out visitors (anon) nowhere, on the view or the table.
   const PRIVS = ['SELECT', 'INSERT', 'UPDATE', 'DELETE'];
-  const server = await Promise.all(PRIVS.map(async (p) => (await one(`select has_table_privilege('service_role', 'public.members', '${p}') as ok`)).ok === true));
+  const server = (await db.query(`select has_table_privilege('service_role', 'public.members', p) as ok from unnest($1::text[]) with ordinality u(p, i) order by i`, [PRIVS])).rows.map((r) => r.ok === true);
   c.expect(`the server (service_role) may read and change the guest list through public.members (${PRIVS.filter((_, i) => server[i]).length}/4)`, server.every(Boolean));
   const ALL = ['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER'];
   const anonHas = (await db.query(`select p from unnest($1::text[]) p
