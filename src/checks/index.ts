@@ -4,3 +4,4 @@ export { checkFoundationInstall } from './install';
 export { checkNothingPersonal } from './personal';
 export { checkPublicHistory } from './history';
 export { checkFoundationDatabase, checkFoundationIdentity } from './database';
+export { appCodeFiles, readText } from './files';
