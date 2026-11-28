@@ -95,11 +95,12 @@ end $$;
 revoke execute on function foundation.former_guest_for(text) from public, anon, authenticated;
 
 -- ── Who invited whom, by member ID (the guest list's own stamp, §7.1) ───────────────────────────────
+-- A stamp that isn't an email address (a script's "seed") names no person: its member stamp stays empty.
 alter table foundation.members add column added_by_member uuid references foundation.members (id);
 update foundation.members m
    set added_by_member = coalesce((select g.id from foundation.members g where g.email = lower(trim(m.added_by)) and g.left_at is null),
                                   foundation.former_guest_for(m.added_by))
- where m.added_by is not null and m.added_by_member is null;
+ where position('@' in m.added_by) > 1 and m.added_by_member is null;
 
 -- Kept in step with the email stamp until 0.4.0 drops it, so apps reading either one see the inviter.
 -- Named to fire after an app's own "members_stamp" trigger (Postgres fires same-kind triggers by name).
@@ -115,7 +116,7 @@ begin
   select m.id into me from foundation.members m where m.email = foundation.current_email() and m.left_at is null;
   if me is not null then
     new.added_by_member := me; -- a signed-in guest is always recorded as themselves, whatever was sent
-  elsif new.added_by_member is null and new.added_by is not null then
+  elsif new.added_by_member is null and position('@' in new.added_by) > 1 then
     new.added_by_member := coalesce((select g.id from foundation.members g where g.email = lower(trim(new.added_by)) and g.left_at is null),
                                     foundation.former_guest_for(new.added_by));
   end if;

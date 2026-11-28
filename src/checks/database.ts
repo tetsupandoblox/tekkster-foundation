@@ -88,8 +88,9 @@ export async function checkFoundationIdentity(db: pg.Client, member: { userId: s
     const f = await one(`select count(*) filter (where left_at is not null) as former,
       count(*) filter (where left_at is not null and email is not null) as with_email from foundation.members`);
     c.expect(`former guests have no email and are hidden from the guest list view and the directory (${Number(f.former)} former guest(s))`, Number(f.with_email) === 0);
-    const inv = await one(`select count(*) filter (where added_by is not null) as invited,
-      count(*) filter (where added_by is not null and added_by_member is null) as missing from foundation.members`);
+    // A stamp that isn't an email address (a script's "seed") names no person, so it has no member ID.
+    const inv = await one(`select count(*) filter (where position('@' in added_by) > 1) as invited,
+      count(*) filter (where position('@' in added_by) > 1 and added_by_member is null) as missing from foundation.members`);
     c.expect(`who invited each guest is recorded by member ID (${Number(inv.invited) - Number(inv.missing)}/${Number(inv.invited)})`, Number(inv.missing) === 0);
     // Three steps in a savepoint that is always undone: one statement couldn't see its own new guest.
     let leftOk = false;

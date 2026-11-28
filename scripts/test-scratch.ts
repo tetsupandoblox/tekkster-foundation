@@ -109,6 +109,8 @@ async function main() {
       const o2 = (await db.query(`insert into public.members (email, name, added_by) values ('inv4@scratch-test.example.com', 'x', 'gone@scratch-test.example.com') returning added_by_member`)).rows[0].added_by_member;
       const o = (await db.query('select email, left_at from foundation.members where id = $1', [o1])).rows[0];
       expect('an inviter no longer on the list becomes ONE former guest, reused', !!o1 && o1 === o2 && o?.email === null && o?.left_at !== null);
+      const seeded = (await db.query(`insert into public.members (email, name, added_by) values ('inv5@scratch-test.example.com', 'x', 'seed') returning added_by_member`)).rows[0].added_by_member;
+      expect("a stamp that isn't an email address ('seed') names no person: no member ID, no former guest", seeded === null);
     } catch (e) {
       expect(`former guests (${(e as Error).message})`, false);
     } finally {
