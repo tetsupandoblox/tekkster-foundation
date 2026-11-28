@@ -139,6 +139,19 @@ async function main() {
       await db.query('rollback to savepoint leaving');
     }
 
+    // 0004's precondition: it refuses while an app still has a trigger on the guest list that writes added_by
+    // (shaped like VehicleComparo's members_stamp, which names the column as its argument): dropping the column
+    // would make every guest-list change fail.
+    await db.query('savepoint oldstamp');
+    let stampRefusal = '';
+    try {
+      await db.query(`create function public.scratch_stamp() returns trigger language plpgsql as $g$ begin return new; end $g$`);
+      await db.query(`create trigger scratch_stamp before insert or update on foundation.members for each row execute function public.scratch_stamp('added_by')`);
+      await applyFoundationMigrations(db, { version: VERSION, mode: 'caller' });
+    } catch (e) { stampRefusal = (e as Error).message; }
+    await db.query('rollback to savepoint oldstamp');
+    expect(`0004 refuses while an app's trigger on the guest list still writes added_by (${stampRefusal ? 'refused' : 'NOT refused'})`, /scratch_stamp/.test(stampRefusal) && /added_by/.test(stampRefusal));
+
     // The rest of the foundation (0004 on), then a second run that finds nothing left to do.
     try {
       const rest = await applyFoundationMigrations(db, { version: VERSION, mode: 'caller' });
