@@ -53,13 +53,13 @@ async function main() {
       } catch (e) { refusal = (e as Error).message; }
       await db.query('rollback to savepoint unsafe');
       expect(`0003 refuses while an app's guest-list guard compares emails null-unsafely (${refusal ? 'refused' : 'NOT refused'})`, /is distinct from/.test(refusal));
-      const rest = await applyFoundationMigrations(db, { version: VERSION, mode: 'caller' });
+      // Then up to 0003: the 0.3.0 items below test the guest list as it was then (an email stamp for who
+      // invited whom). 0004 and later are applied after them.
+      const rest = await applyFoundationMigrations(db, { version: VERSION, mode: 'caller', upTo: '0003_former_guests.sql' });
       first.applied.push(...rest.applied);
-      expect(`foundation migrations applied: ${first.applied.join(', ') || 'none'}`, first.applied.length > 0);
+      expect(`foundation migrations applied up to 0003: ${first.applied.join(', ') || 'none'}`, first.applied.length === 3);
       const after = (await db.query('show search_path')).rows[0].search_path;
       expect(`'caller' mode puts the caller's search_path back (${after})`, after === before);
-      const again = await applyFoundationMigrations(db, { version: VERSION, mode: 'caller' });
-      expect('a second run applies nothing', again.applied.length === 0 && again.already.length === first.applied.length);
     } catch (e) {
       expect(`foundation migrations applied (${(e as Error).message})`, false);
     }
@@ -137,6 +137,61 @@ async function main() {
       expect(`former guests (${(e as Error).message})`, false);
     } finally {
       await db.query('rollback to savepoint leaving');
+    }
+
+    // The rest of the foundation (0004 on), then a second run that finds nothing left to do.
+    try {
+      const rest = await applyFoundationMigrations(db, { version: VERSION, mode: 'caller' });
+      expect(`the rest of the foundation migrations applied: ${rest.applied.join(', ') || 'none'}`, rest.applied.includes('0004_private_guest_list.sql'));
+      const again = await applyFoundationMigrations(db, { version: VERSION, mode: 'caller' });
+      expect('a second run applies nothing', again.applied.length === 0 && again.already.length === 3 + rest.applied.length);
+    } catch (e) {
+      expect(`the rest of the foundation migrations applied (${(e as Error).message})`, false);
+    }
+
+    // The private guest list (0.4.0): an email is seen only by its owner and by the people who manage the list.
+    await db.query('savepoint private');
+    try {
+      const as = async (sub: string, email: string, sql: string) => {
+        await db.query('savepoint v');
+        try {
+          await db.query('set local role authenticated');
+          await db.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify({ sub, email })]);
+          return (await db.query(sql)).rows;
+        } finally { await db.query('rollback to savepoint v'); }
+      };
+      const PLAIN = 'plain@scratch-test.example.com', ADMIN = 'admin@scratch-test.example.com', STRANGER = 'stranger@scratch-test.example.com';
+      const plainUser = await addMadeUpSignIn(db, PLAIN), adminUser = await addMadeUpSignIn(db, ADMIN), strangerUser = await addMadeUpSignIn(db, STRANGER);
+      await db.query(`insert into public.members (email, name) values ($1, 'Made-up member')`, [PLAIN]);
+      await db.query(`insert into public.members (email, name, role) values ($1, 'Made-up admin', 'admin')`, [ADMIN]);
+      await db.query('select foundation.add_former_guest()');
+      const current = Number((await db.query('select count(*) as n from foundation.members where left_at is null')).rows[0].n);
+      const plainSees = (await as(plainUser, PLAIN, 'select email from public.members')).map((r) => r.email);
+      expect(`a plain member reads only their own row on the guest list (sees ${plainSees.length})`, plainSees.length === 1 && plainSees[0] === PLAIN);
+      const plainDir = (await as(plainUser, PLAIN, 'select id from public.member_directory()')).length;
+      expect(`...and still sees every current guest's name in the directory (${plainDir}/${current})`, plainDir === current);
+      const ownerSees = (await as(userId, OWNER, 'select email from public.members')).length;
+      const adminSees = (await as(adminUser, ADMIN, 'select email from public.members')).length;
+      expect(`the owner and admins read every current guest (owner ${ownerSees}, admin ${adminSees} of ${current})`, ownerSees === current && adminSees === current);
+      const strangerSees = (await as(strangerUser, STRANGER, 'select email from public.members')).length;
+      expect(`a signed-in stranger reads no row (${strangerSees})`, strangerSees === 0);
+      // Who invited whom: member IDs only.
+      const cols = (await db.query(`select column_name from information_schema.columns where table_schema = 'foundation' and table_name = 'members'`)).rows.map((r) => r.column_name);
+      const viewStamp = (await db.query('select count(*) filter (where added_by is not null) as n from public.members')).rows[0].n;
+      expect(`the guest list's email stamp is gone (no added_by column; the view's added_by is always empty: ${viewStamp} filled)`, !cols.includes('added_by') && Number(viewStamp) === 0);
+      const ownerId = (await db.query('select id from foundation.members where email = $1', [OWNER])).rows[0].id as string;
+      const plainId = (await db.query('select id from foundation.members where email = $1', [PLAIN])).rows[0].id as string;
+      const byScript = (await db.query(`insert into public.members (email, name, added_by_member) values ('inv6@scratch-test.example.com', 'x', $1) returning added_by_member`, [ownerId])).rows[0].added_by_member;
+      await db.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify({ sub: userId, email: OWNER })]);
+      const bySignedIn = (await db.query(`insert into public.members (email, name, added_by_member) values ('inv7@scratch-test.example.com', 'x', $1) returning added_by_member`, [plainId])).rows[0].added_by_member;
+      await db.query("select set_config('request.jwt.claims', '', true)");
+      expect('who invited whom is a member ID: a script\'s is kept as sent, a signed-in guest is always recorded as themselves', byScript === ownerId && bySignedIn === ownerId);
+      const gone = (await db.query(`select to_regclass('foundation.orphan_emails') is null as t, to_regprocedure('foundation.former_guest_for(text)') is null as f`)).rows[0];
+      expect("the departed people's emails kept for the conversion are forgotten (orphan_emails and former_guest_for dropped)", gone.t === true && gone.f === true);
+    } catch (e) {
+      expect(`the private guest list (${(e as Error).message})`, false);
+    } finally {
+      await db.query('rollback to savepoint private');
     }
 
     // One former guest stays in place while the checks run, as on any database where someone has left.

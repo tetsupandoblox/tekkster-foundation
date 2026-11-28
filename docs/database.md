@@ -39,6 +39,14 @@ Then run the app's preflight. Its "foundation database version" line turns ✅.
 
 **Before 0003 will run:** every app's guest-list guard must compare emails with `is distinct from`, never `<>` (leaving empties the email, and `<>` with an empty side lets every rule pass). 0003 names the function and refuses until then.
 
+## A private guest list (0.4.0)
+
+**What it is:** an email on the guest list is seen only by the person themselves and by the people who manage the list (today the owner and admins). Everyone else learns names from `public.member_directory()`, which never shows an email.
+
+**Who invited whom:** `added_by_member`, a member ID. The old `added_by` email is gone; the view keeps an always-empty `added_by` column until 1.0, so no app's query breaks.
+
+**Before upgrading:** an app must not read other people's rows from `public.members` (names come from the directory). Adding, changing and removing guests are still each app's own rules.
+
 ## If something says no
 
 - `nothing applied: … different projects` → one of the two addresses in `.env.local` was pasted from another project. Fix it, and never share the file.

@@ -88,10 +88,15 @@ export async function checkFoundationIdentity(db: pg.Client, member: { userId: s
     const f = await one(`select count(*) filter (where left_at is not null) as former,
       count(*) filter (where left_at is not null and email is not null) as with_email from foundation.members`);
     c.expect(`former guests have no email and are hidden from the guest list view and the directory (${Number(f.former)} former guest(s))`, Number(f.with_email) === 0);
-    // A stamp that isn't an email address (a script's "seed") names no person, so it has no member ID.
-    const inv = await one(`select count(*) filter (where position('@' in added_by) > 1) as invited,
-      count(*) filter (where position('@' in added_by) > 1 and added_by_member is null) as missing from foundation.members`);
-    c.expect(`who invited each guest is recorded by member ID (${Number(inv.invited) - Number(inv.missing)}/${Number(inv.invited)})`, Number(inv.missing) === 0);
+    // Who invited whom. From 0.4.0 the email stamp is gone and the member ID is the only record. Before that,
+    // every email-like stamp needs its member ID (a script's "seed" names no person, so it has none).
+    const emailStamp = (await one(`select exists (select 1 from information_schema.columns where table_schema = 'foundation' and table_name = 'members' and column_name = 'added_by') as ok`)).ok === true;
+    if (!emailStamp) c.expect('who invited each guest is recorded by member ID only (the email stamp is gone)', true);
+    else {
+      const inv = await one(`select count(*) filter (where position('@' in added_by) > 1) as invited,
+        count(*) filter (where position('@' in added_by) > 1 and added_by_member is null) as missing from foundation.members`);
+      c.expect(`who invited each guest is recorded by member ID (${Number(inv.invited) - Number(inv.missing)}/${Number(inv.invited)})`, Number(inv.missing) === 0);
+    }
     // Three steps in a savepoint that is always undone: one statement couldn't see its own new guest.
     let leftOk = false;
     const signIns = [-1, -1];
@@ -134,6 +139,27 @@ export async function checkFoundationIdentity(db: pg.Client, member: { userId: s
   const smm = rowsOf(await as(db, stranger, 'select * from public.my_member()'));
   const sdir = rowsOf(await as(db, stranger, 'select * from public.member_directory()'));
   c.expect('a stranger gets no row from my_member() and none from the directory', smm?.length === 0 && sdir?.length === 0);
+  // 4b. The guest list is private (0.4.0, §7.2): an email is seen only by its owner and by the people who
+  //     manage the list. Its one read rule says exactly that; a stranger reads no row; the member reads every
+  //     current guest if they manage the list, and only their own row otherwise. (A plain member reading only
+  //     their own row is proven with a made-up guest in the foundation's scratch test and the apps' rehearsals.)
+  const readRules = (await db.query(`select polname, pg_get_expr(polqual, polrelid) as rule from pg_policy
+    where polrelid = 'foundation.members'::regclass and polcmd in ('r', '*') and polpermissive`)).rows as { polname: string; rule: string | null }[];
+  const oneRule = readRules.length === 1 && /may_read_member\(email\)/.test(readRules[0].rule ?? '')
+    && (dbIsNewer || readRules[0].polname === 'members_read_self_or_managers');
+  c.expect(`the guest list has one read rule: yourself, or you manage the list (${readRules.map((r) => r.polname).join(', ') || 'none'})`, oneRule);
+  // No row, or refused with "permission denied" (42501). Any other error is not a refusal.
+  const sR = await as(db, stranger, 'select count(*)::int as n from public.members');
+  const sOk = ('rows' in sR && sR.rows[0]?.n === 0) || ('err' in sR && sR.err === '42501');
+  c.expect(`a stranger reads no row of the guest list (${'rows' in sR ? sR.rows[0]?.n : `refused: ${sR.err}`})`, sOk);
+  const myRole = (await one('select role from foundation.members where email = $1', [email])).role as string | undefined;
+  const manages = myRole === 'owner' || myRole === 'admin';
+  const mRead = rowsOf(await as(db, me, 'select email from public.members'));
+  c.expect(manages
+    ? `the member (${myRole}) reads every current guest (${mRead?.length ?? 'refused'}/${n})`
+    : `the member (${myRole ?? 'not listed'}) reads only their own row (${mRead?.length ?? 'refused'})`,
+    manages ? mRead?.length === n : mRead?.length === 1 && mRead[0].email === email);
+
   const ice = rowsOf(await as(db, impostor, 'select public.current_email() as e'));
   const imm = rowsOf(await as(db, impostor, 'select * from public.my_member()'));
   c.expect("an impostor with the member's email in an edited token is nobody (current_email() empty, no my_member() row)", ice?.length === 1 && ice[0].e === null && imm?.length === 0);
@@ -194,6 +220,10 @@ export async function checkFoundationIdentity(db: pg.Client, member: { userId: s
     ? `nothing else in foundation is open to visitors: not judged here (the database's foundation ${installed} is newer than this app's ${opts.appVersion}; the newer app's preflight checks it)`
     : `nothing else in foundation is open to visitors (${others} other tables checked, every privilege)${openTables.length ? `: open: ${openTables.join(', ')}` : ''}`, openTables.length === 0);
   // Only functions that run with their OWNER's rights (security definer) can give a visitor more than they have.
-  c.expect(`no foundation function with its owner's rights runs for visitors directly${openFns.length ? `: open: ${openFns.join(', ')}` : ''}`, openFns.length === 0);
+  // One exception, for signed-in people only: may_read_member, the guest list's read rule (a rule on the list
+  // can't look the caller up on the list itself). It answers only whether the caller may see a row.
+  const ruleForAnon = (await one(`select coalesce(has_function_privilege('anon', to_regprocedure('foundation.may_read_member(text)'), 'execute'), false) as ok`)).ok === true;
+  const open = openFns.filter((f) => !(f === 'may_read_member' && !ruleForAnon));
+  c.expect(`no foundation function with its owner's rights runs for visitors directly, except the guest list's read rule for signed-in people${open.length ? `: open: ${open.join(', ')}` : ''}`, open.length === 0);
   return c.result(name);
 }
