@@ -40,7 +40,21 @@ async function main() {
     try {
       await db.query("set local search_path = 'public, extensions'");
       const before = (await db.query('show search_path')).rows[0].search_path;
-      const first = await applyFoundationMigrations(db, { version: VERSION, mode: 'caller' });
+      // 0001–0002 first, then 0003's precondition: it refuses while an app's guest-list guard compares emails
+      // null-unsafely (leaving empties the email, and "<>" with an empty side lets every rule pass).
+      const first = await applyFoundationMigrations(db, { version: VERSION, mode: 'caller', upTo: '0002_server_reach_and_anon.sql' });
+      await db.query('savepoint unsafe');
+      let refusal = '';
+      try {
+        await db.query(`create function public.scratch_unsafe_guard() returns trigger language plpgsql as $g$ begin
+          if new.email <> old.email then raise exception 'x'; end if; return new; end $g$`);
+        await db.query('create trigger scratch_unsafe_guard before update on foundation.members for each row execute function public.scratch_unsafe_guard()');
+        await applyFoundationMigrations(db, { version: VERSION, mode: 'caller' });
+      } catch (e) { refusal = (e as Error).message; }
+      await db.query('rollback to savepoint unsafe');
+      expect(`0003 refuses while an app's guest-list guard compares emails null-unsafely (${refusal ? 'refused' : 'NOT refused'})`, /is distinct from/.test(refusal));
+      const rest = await applyFoundationMigrations(db, { version: VERSION, mode: 'caller' });
+      first.applied.push(...rest.applied);
       expect(`foundation migrations applied: ${first.applied.join(', ') || 'none'}`, first.applied.length > 0);
       const after = (await db.query('show search_path')).rows[0].search_path;
       expect(`'caller' mode puts the caller's search_path back (${after})`, after === before);
@@ -66,7 +80,11 @@ async function main() {
       const LEAVER = 'leaver@scratch-test.example.com';
       const leaverUser = await addMadeUpSignIn(db, LEAVER);
       const before = (await db.query(`insert into public.members (email, name) values ($1, 'Made-up leaver') returning id`, [LEAVER])).rows[0].id as string;
+      const signInsBefore = Number((await db.query('select count(*) as n from auth.users')).rows[0].n);
       const left = (await db.query('select public.leave_guest_list($1) as ok', [before])).rows[0].ok;
+      const signInsAfter = Number((await db.query('select count(*) as n from auth.users')).rows[0].n);
+      const ownerKept = Number((await db.query('select count(*) as n from auth.users where id = $1', [userId])).rows[0].n);
+      expect(`leaving deletes exactly one sign-in record, the leaver's (${signInsBefore} → ${signInsAfter}; the owner's kept: ${ownerKept === 1})`, signInsAfter === signInsBefore - 1 && ownerKept === 1);
       const row = (await db.query('select email, name, left_at from foundation.members where id = $1', [before])).rows[0];
       expect("a guest who leaves becomes a former guest: same ID, no email, name 'Former guest'",
         left === true && row?.email === null && row?.name === 'Former guest' && row?.left_at !== null);
@@ -92,6 +110,10 @@ async function main() {
       catch (e) { frozen = (e as Error).message; }
       await db.query('rollback to savepoint frozen');
       expect("a former guest can't be changed or brought back", /can't be changed/.test(frozen));
+      const known = '00000000-0000-4000-8000-00000000f0f0';
+      const kept = (await db.query('select foundation.add_former_guest($1::uuid) as id', [known])).rows[0].id as string;
+      const k = (await db.query('select email, left_at from foundation.members where id = $1', [known])).rows[0];
+      expect("a former guest can be made for a member ID already in use by stamps (add_former_guest(id))", kept === known && k?.email === null && k?.left_at !== null);
       const ghost = (await db.query('select foundation.add_former_guest() as id')).rows[0].id as string;
       const g = (await db.query('select email, left_at from foundation.members where id = $1', [ghost])).rows[0];
       expect('a former guest can be created for history only (add_former_guest), with no email', !!ghost && g?.email === null && g?.left_at !== null);
@@ -123,6 +145,14 @@ async function main() {
       report(r);
       ok &&= r.ok;
     }
+    // The identity check can fail: leaving widened to delete EVERY sign-in record must turn it red.
+    await db.query('savepoint widened');
+    try {
+      await db.query(`create or replace function foundation.forget_sign_in() returns trigger language plpgsql security definer set search_path = '' as $f$
+        begin if old.left_at is null and new.left_at is not null then delete from auth.users where true; end if; return null; end $f$`);
+      const r = await checkFoundationIdentity(db, { userId, email: OWNER }, { appVersion: VERSION });
+      expect('the identity check goes red when leaving deletes other people\'s sign-in records', !r.ok && r.lines.some((l) => /❌.*sign-in record/.test(l)));
+    } finally { await db.query('rollback to savepoint widened'); }
   } finally {
     await db.query('rollback');
     await db.end();

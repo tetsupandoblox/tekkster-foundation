@@ -37,6 +37,8 @@ Then run the app's preflight. Its "foundation database version" line turns ✅.
 
 **What can't happen:** a former guest can't be changed or brought back. Invite them again instead.
 
+**Before 0003 will run:** every app's guest-list guard must compare emails with `is distinct from`, never `<>` (leaving empties the email, and `<>` with an empty side lets every rule pass). 0003 names the function and refuses until then.
+
 ## If something says no
 
 - `nothing applied: … different projects` → one of the two addresses in `.env.local` was pasted from another project. Fix it, and never share the file.

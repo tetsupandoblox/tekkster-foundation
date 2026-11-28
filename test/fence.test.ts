@@ -137,7 +137,7 @@ test('trigger events are not data changes', () => {
   assert.deepEqual(refused('create trigger t after update on foundation.members for each row execute function foundation.f();'), []);
 });
 test('leaving may delete sign-in records, and only delete them', () => {
-  assert.deepEqual(refused('create function foundation.f() returns void language sql as $$ delete from auth.users where id = null $$;'), []);
+  assert.deepEqual(refused('create function foundation.f() returns trigger language plpgsql as $$ begin delete from auth.users u where u.email = old.email; return null; end $$;'), []);
   assert.ok(refused('create function foundation.f() returns void language sql as $$ update auth.users set email = null $$;').length >= 1);
   assert.ok(refused('create function foundation.f() returns void language sql as $$ insert into auth.users (id) values (null) $$;').length >= 1);
   assert.ok(refused('create function foundation.f() returns void language sql as $$ delete from auth.identities $$;').length >= 1);
@@ -146,4 +146,13 @@ test('leaving may delete sign-in records, and only delete them', () => {
 test('a sign-in deletion outside a function body, or without a where clause, is refused', () => {
   assert.ok(refused('delete from auth.users where id = null;').length >= 1);
   assert.ok(refused('create function foundation.f() returns void language sql as $$ delete from auth.users $$;').length >= 1);
+});
+
+// The reviewer's three bypasses (final review, 2026-11-27): a DO block runs once, as the migration runs; a where
+// clause that doesn't name the row being changed (old. / new.) can delete everyone.
+test('a sign-in deletion in a DO block, or one not tied to the row being changed, is refused', () => {
+  assert.ok(refused('do $$ begin delete from auth.users u where u.email = old.email; end $$;').length >= 1);
+  assert.ok(refused('do language plpgsql $$ begin delete from auth.users where true; end $$;').length >= 1);
+  assert.ok(refused('create function foundation.f() returns trigger language plpgsql as $$ begin delete from auth.users where true; return null; end $$;').length >= 1);
+  assert.ok(refused('create function foundation.f() returns void language sql as $$ delete from auth.users where id is not null $$; select foundation.f();').length >= 1);
 });

@@ -6,6 +6,25 @@
 -- Within major version 0 nothing an app calls today goes away: deleting a guest still works in 0.3.0 (apps
 -- move to leave_guest_list; stamps get foreign keys later, in each app's own migrations).
 
+-- ── Precondition: every app's guest-list guard is null-safe ───────────────────────────────────────────
+-- Leaving empties the email. A guard that compares emails with <> then compares with an empty side, gets an
+-- empty answer, and every rule (you can't remove yourself, the owner, the last admin) silently passes. So
+-- refuse to start until each app has changed such a comparison to "is distinct from".
+do $$
+declare
+  unsafe text;
+begin
+  select string_agg(distinct p.proname, ', ') into unsafe
+    from pg_catalog.pg_trigger t
+    join pg_catalog.pg_proc p on p.oid = t.tgfoid
+    join pg_catalog.pg_namespace n on n.oid = p.pronamespace
+   where t.tgrelid = 'foundation.members'::regclass and not t.tgisinternal and n.nspname <> 'foundation'
+     and p.prosrc ~* '(new|old)\.email\s*(<>|!=)\s*(new|old)\.email';
+  if unsafe is not null then
+    raise exception 'foundation 0003 needs a null-safe guest-list guard first: % compares emails with <> or !=; change it to "is distinct from" (VehicleComparo: its migration 0016)', unsafe;
+  end if;
+end $$;
+
 -- ── The key moves to the member ID; the email may be empty, but stays unique ───────────────────────────
 alter table foundation.members drop constraint members_pkey;
 alter table foundation.members add constraint members_pkey primary key (id);
@@ -64,11 +83,14 @@ grant execute on function foundation.leave_guest_list(uuid) to authenticated;
 
 -- For an app's own migrations (run as the database owner): a former guest made for history only, for stamps
 -- naming someone no longer on the list (§15.5). No name, no email.
-create or replace function foundation.add_former_guest()
+-- With a member ID, for history that already points at that ID (an app's stamps naming a guest whose row was
+-- deleted before leaving existed); without one, a new ID.
+create or replace function foundation.add_former_guest(keep_id uuid default null)
 returns uuid language sql security definer set search_path = '' as $$
-  insert into foundation.members (email, name, role, left_at) values (null, 'Former guest', 'member', now()) returning id
+  insert into foundation.members (id, email, name, role, left_at)
+  values (coalesce(keep_id, gen_random_uuid()), null, 'Former guest', 'member', now()) returning id
 $$;
-revoke execute on function foundation.add_former_guest() from public, anon, authenticated;
+revoke execute on function foundation.add_former_guest(uuid) from public, anon, authenticated;
 
 -- ── One former guest per departed person (§15.5) ─────────────────────────────────────────────────────
 -- A stamp naming an email no longer on the list points at a former guest. The same departed person may appear

@@ -6,7 +6,7 @@
 // What it reads: object statements (create / alter / drop of every object kind), indexes, triggers, policies
 // and rules by the table they sit on, grants and revokes, and data changes (insert / update / delete /
 // truncate) — wherever they appear, function and DO bodies included. One data change outside foundation is
-// allowed: deleting sign-in records (auth.users), because leaving the guest list deletes them (§7.6). What no static reader can see: SQL
+// allowed: deleting sign-in records (auth.users), only from a trigger for the person who leaves (§7.6). What no static reader can see: SQL
 // built at run time (execute format(...)). That relies on review, and on the empty search path the runner
 // sets, which makes any unqualified name fail.
 import { readdirSync, readFileSync } from 'node:fs';
@@ -45,13 +45,18 @@ const NAME = '((?:"[^"]+"|\\w+)(?:\\s*\\.\\s*(?:"[^"]+"|\\w+))?)';
 // "for update skip locked", and a trigger's timing ("before update on t", "or update on t").
 const SQL_WORDS_AFTER_UPDATE = new Set(['set', 'of', 'nowait', 'skip', 'on', 'or']);
 // The one data change allowed outside schema foundation: leaving deletes the person's sign-in record (§7.6).
-// Only inside a function body (it runs per person who leaves, never once for everyone as the migration runs),
-// and only with a where clause.
+// Only inside a function's body, never a DO block (which runs once, for everyone, as the migration runs), and
+// only with a where clause that names the row being changed (old. or new.): so only a trigger, firing for the
+// one person who leaves, can do it.
 function isSignInDeletion(sql: string, at: number, verb: string, name: string): boolean {
   if (!/^delete\s+from$/i.test(verb) || unquote(name) !== 'auth.users') return false;
-  const inBody = [...sql.matchAll(/\$\$[\s\S]*?\$\$/g)].some((m) => at > m.index! && at < m.index! + m[0].length);
-  const statement = sql.slice(at, sql.indexOf(';', at) === -1 ? sql.length : sql.indexOf(';', at));
-  return inBody && /\bwhere\b/i.test(statement);
+  const body = [...sql.matchAll(/\$\$[\s\S]*?\$\$/g)].find((m) => at > m.index! && at < m.index! + m[0].length);
+  if (!body) return false;
+  const isDoBlock = /\bdo\s*(?:language\s+\w+\s*)?$/i.test(sql.slice(Math.max(0, body.index! - 40), body.index!));
+  const end = sql.indexOf(';', at);
+  const statement = sql.slice(at, end === -1 || end > body.index! + body[0].length ? body.index! + body[0].length : end);
+  const where = statement.match(/\bwhere\b([\s\S]*)/i);
+  return !isDoBlock && !!where && /\b(?:old|new)\s*\./i.test(where[1]);
 }
 
 export function foundationFence(dir: string): { checked: number; failures: string[] } {

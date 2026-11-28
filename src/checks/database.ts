@@ -94,16 +94,21 @@ export async function checkFoundationIdentity(db: pg.Client, member: { userId: s
     c.expect(`who invited each guest is recorded by member ID (${Number(inv.invited) - Number(inv.missing)}/${Number(inv.invited)})`, Number(inv.missing) === 0);
     // Three steps in a savepoint that is always undone: one statement couldn't see its own new guest.
     let leftOk = false;
+    const signIns = [-1, -1];
     await db.query('savepoint fleave');
     try {
       const id = (await db.query(`insert into public.members (email, name) values ('leave-check@example.com', 'x') returning id`)).rows[0].id;
+      // This made-up guest has no sign-in record, so leaving must delete none: a count that drops means
+      // leaving deletes other people's.
+      signIns[0] = Number((await db.query('select count(*) as n from auth.users')).rows[0].n);
       const ok = (await db.query('select public.leave_guest_list($1) as ok', [id])).rows[0].ok;
+      signIns[1] = Number((await db.query('select count(*) as n from auth.users')).rows[0].n);
       const after = (await db.query(`select (select count(*) from public.members where id = $1)::int as listed,
         (select count(*) from foundation.members where id = $1 and email is null and left_at is not null)::int as former`, [id])).rows[0];
-      leftOk = ok === true && after.listed === 0 && after.former === 1;
+      leftOk = ok === true && after.listed === 0 && after.former === 1 && signIns[1] === signIns[0];
     } catch { leftOk = false; }
     await db.query('rollback to savepoint fleave');
-    c.expect('leaving works through public.leave_guest_list (a made-up guest: kept as a former guest, gone from the list)', leftOk);
+    c.expect(`leaving works through public.leave_guest_list (a made-up guest: kept as a former guest, gone from the list), and deletes no one else's sign-in record (${signIns[0]} → ${signIns[1]})`, leftOk);
   }
 
   // 2. public.members is now a see-through view, and the table under it has row-level security on.
