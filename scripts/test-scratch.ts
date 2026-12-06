@@ -224,6 +224,16 @@ async function main() {
       const byServer = await tryAs('service_role', moveId);
       expect(`...nor by the server (${byServer ? byServer.slice(0, 60) : 'NOT refused'})`, /member ID can't be changed|permission denied/.test(byServer));
       const rename = await tryAs(null, `update foundation.members set name = 'Renamed' where email = $1`);
+      // Review M-a: an ID changed by ANOTHER trigger (not named in the update) is refused too.
+      await db.query('savepoint sneaky');
+      let sneaky = '';
+      try {
+        await db.query(`create function foundation.scratch_sneaky_id() returns trigger language plpgsql as $g$ begin new.id := gen_random_uuid(); return new; end $g$`);
+        await db.query('create trigger zz_scratch_sneaky_id before update on foundation.members for each row execute function foundation.scratch_sneaky_id()');
+        await db.query(`update foundation.members set name = 'Sneaky' where email = $1`, [OWNER]);
+      } catch (e) { sneaky = (e as Error).message; }
+      await db.query('rollback to savepoint sneaky');
+      expect(`a member ID changed by another trigger is refused too (${sneaky ? 'refused' : 'NOT refused'})`, /member ID can't be changed/.test(sneaky));
       expect(`an ordinary change to a guest (their name) still works (${rename || 'ok'})`, rename === '');
       const ghost = (await db.query('select foundation.add_former_guest() as id')).rows[0].id;
       expect('add_former_guest still works with the member ID rule in place', !!ghost);
@@ -251,6 +261,14 @@ async function main() {
         account === 1 && logins.length === 1 && logins[0] === 'azure');
       const look = Number((await db.query('select count(*) as n from auth.identities where user_id = $1', [lookUser])).rows[0].n);
       expect(`an unverified look-alike login carrying the leaver's email is untouched (${look}/2 logins kept)`, look === 2);
+      // Review I2: the leaver's OWN unverified login on the same account is the leaver's, not someone else's.
+      const SAME = 'same-person@scratch-test.example.com';
+      const sameUser = await addMadeUpSignIn(db, SAME);
+      await addLogin(sameUser, 'azure', SAME, false);
+      const sameId = (await db.query(`insert into public.members (email, name) values ($1, 'Made-up two logins') returning id`, [SAME])).rows[0].id;
+      await db.query('select public.leave_guest_list($1)', [sameId]);
+      const sameLeft = Number((await db.query('select (select count(*) from auth.users where id = $1) + (select count(*) from auth.identities where user_id = $1) as n', [sameUser])).rows[0].n);
+      expect(`a leaver whose account also holds their own unverified login loses the whole account (${sameLeft} sign-in rows left)`, sameLeft === 0);
     } catch (e) {
       expect(`leaving deletes only the leaver's logins (${(e as Error).message})`, false);
     } finally { await db.query('rollback to savepoint m5'); }
@@ -308,6 +326,33 @@ async function main() {
       const r = await checkFoundationIdentity(db, { userId, email: OWNER }, { appVersion: VERSION });
       expect('the identity check goes red when leaving deletes other people\'s sign-in records', !r.ok && r.lines.some((l) => /❌.*sign-in record/.test(l)));
     } finally { await db.query('rollback to savepoint widened'); }
+    // Review I1: the member-ID line must not depend on which row sits first. Rewriting the owner's row moves it to
+    // the end of the table, so the former guest added above now sits first.
+    await db.query('savepoint roworder');
+    try {
+      await db.query(`update foundation.members set name = name where email = $1`, [OWNER]);
+      const r = await checkFoundationIdentity(db, { userId, email: OWNER }, { appVersion: VERSION });
+      const line = r.lines.find((l) => /member ID can't be changed/.test(l)) ?? 'no line';
+      expect(`the member-ID check stays green when a former guest sits first (${line.slice(0, 50)})`, /✅/.test(line));
+    } catch (e) { expect(`the member-ID check with a former guest first (${(e as Error).message})`, false); }
+    finally { await db.query('rollback to savepoint roworder'); }
+    // Review I4 and M-c: two more ways the identity check must go red.
+    await db.query('savepoint widelogins');
+    try {
+      await addMadeUpSignIn(db, 'bystander@scratch-test.example.com');
+      await db.query(`create or replace function foundation.forget_sign_in() returns trigger language plpgsql security definer set search_path = '' as $f$
+        begin if old.left_at is null and new.left_at is not null then delete from auth.identities i where old.email is not null; end if; return null; end $f$`);
+      const r = await checkFoundationIdentity(db, { userId, email: OWNER }, { appVersion: VERSION });
+      expect("the identity check goes red when leaving deletes other people's logins (I4)", !r.ok && r.lines.some((l) => /❌.*sign-in record/.test(l)));
+    } catch (e) { expect(`the identity check and other people's logins (${(e as Error).message})`, false); }
+    finally { await db.query('rollback to savepoint widelogins'); }
+    await db.query('savepoint gamerleak');
+    try {
+      await db.query('grant select on foundation.member_gamer_names to service_role');
+      const r = await checkFoundationIdentity(db, { userId, email: OWNER }, { appVersion: VERSION });
+      expect('the identity check goes red when the server can read gamer names (M-c)', !r.ok && r.lines.some((l) => /❌.*gamer name/.test(l)));
+    } catch (e) { expect(`the identity check and gamer names (${(e as Error).message})`, false); }
+    finally { await db.query('rollback to savepoint gamerleak'); }
     // 0.5.0: the new check lines can fail too (M8 checks the no-email rule at its source; M4 tries a member ID change).
     for (const [label, sabotage, line] of [
       ["the identity check goes red when former guests' no-email rule is gone (M8)", 'alter table foundation.members drop constraint former_guest_shape', /❌.*former_guest_shape/],

@@ -96,10 +96,17 @@ export async function checkFoundationIdentity(db: pg.Client, member: { userId: s
     // M4 (0.5.0): a member ID can't be changed. Tried on a real row inside a savepoint that is always undone.
     let idMsg = '';
     await db.query('savepoint fixedid');
-    try { await db.query('update foundation.members set id = gen_random_uuid() where id = (select id from foundation.members limit 1)'); }
+    // A current guest, in a fixed order: a former guest would be refused by the frozen rule first, in other words.
+    try { await db.query('update foundation.members set id = gen_random_uuid() where id = (select id from foundation.members where left_at is null order by created_at, id limit 1)'); }
     catch (e) { idMsg = (e as Error).message; }
     await db.query('rollback to savepoint fixedid');
     c.expect(`a member ID can't be changed (tried, and ${idMsg ? 'refused' : 'NOT refused'})`, /member ID can't be changed/.test(idMsg));
+    // The dormant gamer name (0.5.0): nobody may read or write it yet, not even the server.
+    const gamer = await one(`select to_regclass('foundation.member_gamer_names') is not null as present,
+      (select count(*) from unnest(array['anon', 'authenticated', 'service_role']) r, unnest(array['select', 'insert', 'update', 'delete']) p
+        where to_regclass('foundation.member_gamer_names') is not null and has_table_privilege(r, 'foundation.member_gamer_names', p)) as open`);
+    c.expect(`nobody can read or write gamer names yet: visitors, signed-in people and the server hold no rights (${gamer.present ? `${Number(gamer.open)} open` : 'table missing'})`,
+      gamer.present === true && Number(gamer.open) === 0);
     // Who invited whom. From 0.4.0 the email stamp is gone and the member ID is the only record. Before that,
     // every email-like stamp needs its member ID (a script's "seed" names no person, so it has none).
     const emailStamp = (await one(`select exists (select 1 from information_schema.columns where table_schema = 'foundation' and table_name = 'members' and column_name = 'added_by') as ok`)).ok === true;
@@ -117,9 +124,10 @@ export async function checkFoundationIdentity(db: pg.Client, member: { userId: s
       const id = (await db.query(`insert into public.members (email, name) values ('leave-check@example.com', 'x') returning id`)).rows[0].id;
       // This made-up guest has no sign-in record, so leaving must delete none: a count that drops means
       // leaving deletes other people's.
-      signIns[0] = Number((await db.query('select count(*) as n from auth.users')).rows[0].n);
+      // Accounts AND logins: since 0.5.0 leaving may delete logins too (auth.identities).
+      signIns[0] = Number((await db.query('select (select count(*) from auth.users) + (select count(*) from auth.identities) as n')).rows[0].n);
       const ok = (await db.query('select public.leave_guest_list($1) as ok', [id])).rows[0].ok;
-      signIns[1] = Number((await db.query('select count(*) as n from auth.users')).rows[0].n);
+      signIns[1] = Number((await db.query('select (select count(*) from auth.users) + (select count(*) from auth.identities) as n')).rows[0].n);
       const after = (await db.query(`select (select count(*) from public.members where id = $1)::int as listed,
         (select count(*) from foundation.members where id = $1 and email is null and left_at is not null)::int as former`, [id])).rows[0];
       leftOk = ok === true && after.listed === 0 && after.former === 1 && signIns[1] === signIns[0];

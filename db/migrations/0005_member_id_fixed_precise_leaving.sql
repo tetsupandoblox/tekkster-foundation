@@ -15,32 +15,37 @@ begin
   return new;
 end $$;
 revoke execute on function foundation.member_id_fixed() from public, anon, authenticated;
-create trigger members_id_fixed before update of id on foundation.members
+-- AFTER, not "before update of id": it sees the final row, so an ID changed by another trigger (which a column
+-- trigger never notices) is refused too, whatever the trigger names.
+create trigger members_id_fixed after update on foundation.members
   for each row execute function foundation.member_id_fixed();
 
 -- ── 2. Leaving deletes only the leaver's own logins ─────────────────────────────────────────────────
--- A login is the leaver's when it matches exactly as current_email() matches: provider google or azure, a
--- verified address, the same address. An account whose logins are ALL the leaver's goes whole (as in 0.4.0).
--- An account that also holds someone else's login keeps that login; only the leaver's own is deleted.
+-- An account is the leaver's when it holds the leaver's VERIFIED login (provider google or azure, a verified
+-- address, the same address: exactly as current_email() matches). On such an account, every login carrying the
+-- leaver's address is theirs too, verified or not. A login is someone else's only when it carries a different
+-- address, or none. The account goes whole when nothing on it is someone else's (as in 0.4.0); otherwise only
+-- the leaver's logins go. Accounts without the leaver's verified login are never touched (a look-alike).
 create or replace function foundation.forget_sign_in()
 returns trigger language plpgsql security definer set search_path = '' as $$
 begin
   if old.left_at is null and new.left_at is not null then
     delete from auth.users u
-    where exists (select 1 from auth.identities i
-                  where i.user_id = u.id
-                    and coalesce(i.provider in ('google', 'azure')
-                                 and (i.identity_data ->> 'email_verified')::boolean
-                                 and lower(trim(i.identity_data ->> 'email')) = old.email, false))
+    where exists (select 1 from auth.identities v
+                  where v.user_id = u.id
+                    and coalesce(v.provider in ('google', 'azure')
+                                 and (v.identity_data ->> 'email_verified')::boolean
+                                 and lower(trim(v.identity_data ->> 'email')) = old.email, false))
       and not exists (select 1 from auth.identities i
                       where i.user_id = u.id
-                        and not coalesce(i.provider in ('google', 'azure')
-                                         and (i.identity_data ->> 'email_verified')::boolean
-                                         and lower(trim(i.identity_data ->> 'email')) = old.email, false));
+                        and lower(trim(coalesce(i.identity_data ->> 'email', ''))) is distinct from old.email);
     delete from auth.identities i
-    where coalesce(i.provider in ('google', 'azure')
-                   and (i.identity_data ->> 'email_verified')::boolean
-                   and lower(trim(i.identity_data ->> 'email')) = old.email, false);
+    where lower(trim(i.identity_data ->> 'email')) = old.email
+      and exists (select 1 from auth.identities v
+                  where v.user_id = i.user_id
+                    and coalesce(v.provider in ('google', 'azure')
+                                 and (v.identity_data ->> 'email_verified')::boolean
+                                 and lower(trim(v.identity_data ->> 'email')) = old.email, false));
   end if;
   return null;
 end $$;
