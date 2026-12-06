@@ -207,6 +207,93 @@ async function main() {
       await db.query('rollback to savepoint private');
     }
 
+    // 0.5.0 (M4): a member ID never changes, whoever asks. It is what every record of the person points at.
+    await db.query('savepoint m4');
+    try {
+      const tryAs = async (role: string | null, sql: string) => {
+        await db.query('savepoint u');
+        try {
+          if (role) await db.query(`set local role ${role}`);
+          await db.query(sql, [OWNER]);
+          return '';
+        } catch (e) { return (e as Error).message; } finally { await db.query('rollback to savepoint u'); }
+      };
+      const moveId = 'update foundation.members set id = gen_random_uuid() where email = $1';
+      const byOwner = await tryAs(null, moveId);
+      expect(`a member ID can't be changed by the database owner (${byOwner ? 'refused' : 'NOT refused'})`, /member ID can't be changed/.test(byOwner));
+      const byServer = await tryAs('service_role', moveId);
+      expect(`...nor by the server (${byServer ? byServer.slice(0, 60) : 'NOT refused'})`, /member ID can't be changed|permission denied/.test(byServer));
+      const rename = await tryAs(null, `update foundation.members set name = 'Renamed' where email = $1`);
+      expect(`an ordinary change to a guest (their name) still works (${rename || 'ok'})`, rename === '');
+      const ghost = (await db.query('select foundation.add_former_guest() as id')).rows[0].id;
+      expect('add_former_guest still works with the member ID rule in place', !!ghost);
+    } catch (e) {
+      expect(`a member ID can't be changed (${(e as Error).message})`, false);
+    } finally { await db.query('rollback to savepoint m4'); }
+
+    // 0.5.0 (M5): leaving deletes only the leaver's own logins. Their account goes only if nothing else is on it.
+    await db.query('savepoint m5');
+    try {
+      const addLogin = (user: string, provider: string, email: string, verified: boolean) => db.query(
+        `insert into auth.identities (provider_id, user_id, identity_data, provider, last_sign_in_at, created_at, updated_at)
+         values ($1, $2, $3, $4, now(), now(), now())`,
+        [`made-up-${provider}-${verified}-${user}`, user, JSON.stringify({ sub: `made-up-${user}`, email, email_verified: verified }), provider]);
+      const LINKED = 'linked@scratch-test.example.com';
+      const linkedUser = await addMadeUpSignIn(db, LINKED);
+      await addLogin(linkedUser, 'azure', 'other@scratch-test.example.com', true);
+      const lookUser = await addMadeUpSignIn(db, 'lookalike@scratch-test.example.com');
+      await addLogin(lookUser, 'azure', LINKED, false);
+      const id = (await db.query(`insert into public.members (email, name) values ($1, 'Made-up linked') returning id`, [LINKED])).rows[0].id;
+      await db.query('select public.leave_guest_list($1)', [id]);
+      const account = Number((await db.query('select count(*) as n from auth.users where id = $1', [linkedUser])).rows[0].n);
+      const logins = (await db.query('select provider from auth.identities where user_id = $1', [linkedUser])).rows.map((r) => r.provider);
+      expect(`leaving deletes only the leaver's login on a linked account (account kept: ${account === 1}; logins left: ${logins.join(',') || 'none'})`,
+        account === 1 && logins.length === 1 && logins[0] === 'azure');
+      const look = Number((await db.query('select count(*) as n from auth.identities where user_id = $1', [lookUser])).rows[0].n);
+      expect(`an unverified look-alike login carrying the leaver's email is untouched (${look}/2 logins kept)`, look === 2);
+    } catch (e) {
+      expect(`leaving deletes only the leaver's logins (${(e as Error).message})`, false);
+    } finally { await db.query('rollback to savepoint m5'); }
+
+    // 0.5.0: a dormant gamer name. Unique, wiped on leaving, frozen for former guests, readable by nobody yet.
+    await db.query('savepoint gamer');
+    try {
+      const tryIt = async (sql: string, params: unknown[] = []) => {
+        await db.query('savepoint g');
+        try { await db.query(sql, params); return ''; } catch (e) { return (e as Error).message; } finally { await db.query('rollback to savepoint g'); }
+      };
+      const guest = async (email: string, role = 'member') =>
+        (await db.query(`insert into public.members (email, name, role) values ($1, 'x', $2) returning id`, [email, role])).rows[0].id as string;
+      const a = await guest('gamer-a@scratch-test.example.com'), b = await guest('gamer-b@scratch-test.example.com');
+      await db.query(`insert into foundation.member_gamer_names (member_id, gamer_name) values ($1, 'Nyanchan')`, [a]);
+      const twin = await tryIt(`insert into foundation.member_gamer_names (member_id, gamer_name) values ($1, ' nyanchan ')`, [b]);
+      expect(`a gamer name is unique, ignoring capitals and spaces (${twin ? 'refused' : 'NOT refused'})`, /duplicate|unique/.test(twin));
+      await db.query('select public.leave_guest_list($1)', [a]);
+      const wiped = Number((await db.query('select count(*) as n from foundation.member_gamer_names where member_id = $1', [a])).rows[0].n);
+      expect(`leaving wipes the gamer name (${wiped} left)`, wiped === 0);
+      const frozen = await tryIt(`insert into foundation.member_gamer_names (member_id, gamer_name) values ($1, 'Midleton')`, [a]);
+      expect(`a former guest can't be given a gamer name (${frozen ? 'refused' : 'NOT refused'})`, /former guest can't be changed/.test(frozen));
+      const ADMIN = 'gamer-admin@scratch-test.example.com';
+      const adminUser = await addMadeUpSignIn(db, ADMIN);
+      await guest(ADMIN, 'admin');
+      await db.query(`insert into foundation.member_gamer_names (member_id, gamer_name) values ($1, 'Jura')`, [b]);
+      await db.query('savepoint v');
+      let read = '';
+      try {
+        await db.query('set local role authenticated');
+        await db.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify({ sub: adminUser, email: ADMIN })]);
+        await db.query('select gamer_name from foundation.member_gamer_names');
+        read = 'READ';
+      } catch (e) { read = (e as Error).message; } finally { await db.query('rollback to savepoint v'); }
+      const cols = (await db.query(`select string_agg(column_name, ',') as c from information_schema.columns
+        where (table_schema, table_name) in (('public', 'members'), ('foundation', 'members'))`)).rows[0].c as string;
+      const dir = (await db.query(`select pg_get_function_result('public.member_directory()'::regprocedure) as r`)).rows[0].r as string;
+      expect(`nobody else can read a gamer name, not even an admin (${/permission denied/.test(read) ? 'refused' : read}; not on the guest list or in the directory)`,
+        /permission denied/.test(read) && !/gamer/.test(cols) && !/gamer/.test(dir));
+    } catch (e) {
+      expect(`a dormant gamer name (${(e as Error).message})`, false);
+    } finally { await db.query('rollback to savepoint gamer'); }
+
     // One former guest stays in place while the checks run, as on any database where someone has left.
     await db.query('select foundation.add_former_guest()');
     for (const r of [await checkFoundationDatabase(db, VERSION), await checkFoundationIdentity(db, { userId, email: OWNER }, { appVersion: VERSION })]) {
@@ -221,6 +308,20 @@ async function main() {
       const r = await checkFoundationIdentity(db, { userId, email: OWNER }, { appVersion: VERSION });
       expect('the identity check goes red when leaving deletes other people\'s sign-in records', !r.ok && r.lines.some((l) => /❌.*sign-in record/.test(l)));
     } finally { await db.query('rollback to savepoint widened'); }
+    // 0.5.0: the new check lines can fail too (M8 checks the no-email rule at its source; M4 tries a member ID change).
+    for (const [label, sabotage, line] of [
+      ["the identity check goes red when former guests' no-email rule is gone (M8)", 'alter table foundation.members drop constraint former_guest_shape', /❌.*former_guest_shape/],
+      ["the identity check goes red when a member ID can be changed (M4)", 'drop trigger members_id_fixed on foundation.members', /❌.*member ID can't be changed/],
+    ] as const) {
+      await db.query('savepoint sabotage');
+      try {
+        await db.query(sabotage);
+        const r = await checkFoundationIdentity(db, { userId, email: OWNER }, { appVersion: VERSION });
+        expect(label, !r.ok && r.lines.some((l) => line.test(l)));
+      } catch (e) {
+        expect(`${label} (${(e as Error).message})`, false);
+      } finally { await db.query('rollback to savepoint sabotage'); }
+    }
   } finally {
     await db.query('rollback');
     await db.end();
