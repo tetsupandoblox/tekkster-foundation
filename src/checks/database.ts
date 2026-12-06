@@ -85,9 +85,21 @@ export async function checkFoundationIdentity(db: pg.Client, member: { userId: s
     const key = (await one(`select string_agg(a.attname, ',') as pk from pg_index i join pg_attribute a on a.attrelid = i.indrelid and a.attnum = any(i.indkey)
       where i.indrelid = 'foundation.members'::regclass and i.indisprimary`)).pk;
     c.expect(`the guest list's key is the member ID (${key ?? 'none'})`, key === 'id');
+    // M8 (0.5.0): checked at its source. Counting former guests with an email could never fail while the database
+    // rule refuses them; the rule itself is what must be there.
     const f = await one(`select count(*) filter (where left_at is not null) as former,
-      count(*) filter (where left_at is not null and email is not null) as with_email from foundation.members`);
-    c.expect(`former guests have no email and are hidden from the guest list view and the directory (${Number(f.former)} former guest(s))`, Number(f.with_email) === 0);
+      (select pg_get_constraintdef(oid) from pg_constraint where conrelid = 'foundation.members'::regclass and conname = 'former_guest_shape') as rule
+      from foundation.members`);
+    const shape = String(f.rule ?? '').toLowerCase().replace(/[\s()]/g, '');
+    c.expect(`former guests can never have an email (the database rule former_guest_shape is in place; ${Number(f.former)} former guest(s))`,
+      shape === 'checkleft_atisnull=emailisnotnull');
+    // M4 (0.5.0): a member ID can't be changed. Tried on a real row inside a savepoint that is always undone.
+    let idMsg = '';
+    await db.query('savepoint fixedid');
+    try { await db.query('update foundation.members set id = gen_random_uuid() where id = (select id from foundation.members limit 1)'); }
+    catch (e) { idMsg = (e as Error).message; }
+    await db.query('rollback to savepoint fixedid');
+    c.expect(`a member ID can't be changed (tried, and ${idMsg ? 'refused' : 'NOT refused'})`, /member ID can't be changed/.test(idMsg));
     // Who invited whom. From 0.4.0 the email stamp is gone and the member ID is the only record. Before that,
     // every email-like stamp needs its member ID (a script's "seed" names no person, so it has none).
     const emailStamp = (await one(`select exists (select 1 from information_schema.columns where table_schema = 'foundation' and table_name = 'members' and column_name = 'added_by') as ok`)).ok === true;
