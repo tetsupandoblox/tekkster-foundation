@@ -48,5 +48,8 @@
     "server-only": "0.0.1",
     "tsx": "^4.23.15",
     "typescript": "^5"
+  },
+  "allowScripts": {
+    "esbuild@0.28.2": true
   }
 }
