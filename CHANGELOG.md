@@ -2,6 +2,14 @@
 
 One entry per release, one line per module, every time.
 
+## 0.5.0 — 2026-12-06
+  Identity:        migration 0005. A member ID never changes, whoever asks (it is what every record of a person points at); adding a history-only former guest still works. Leaving deletes only the leaver's own logins: an account whose logins are all the leaver's verified address goes whole, as before, but an account that also holds someone else's login keeps it, and an unverified look-alike login is never touched. A dormant gamer name (foundation.member_gamer_names): unique ignoring capitals and spaces, wiped when the person leaves, never given to a former guest, and readable or settable by nobody yet; no screen uses it. The identity check now reads the former guests' no-email rule itself (it used to count rows, which could never fail) and tries a member ID change, expecting a refusal
+  Access:          unchanged (not yet in the foundation)
+  Classification:  not yet
+  Security:        the fence's one exception (deleting a leaver's sign-in records, only from a trigger, with a where clause naming the row being changed) now also covers their own logins in auth.identities, under exactly the same rule. The gamer name's table grants nothing to signed-in people, visitors or the server
+  Compliance:      not yet
+  Upgrading:       change the pin to #v0.5.0, run npm install, then npm run db:foundation once. 0005 only adds, so an app still on 0.4.0 keeps working against it; an app on 0.5.0 needs the database upgraded first
+
 ## 0.4.0 — 2026-11-27
   Identity:        the guest list is private (migration 0004). A signed-in person reads only their own row; the people who manage the list (today the owner and admins) read every current guest; everyone else learns names from the member directory. Its one read rule is foundation.may_read_member(email), the one owner's-rights function signed-in people may run (it answers only whether the caller may see a row). Who invited whom is recorded by member ID only: the added_by email column is gone (the view keeps an always-empty added_by until 1.0), and the departed people's emails kept for the 0.3.0 conversion are forgotten. Reading the table is now granted to signed-in people, so a database the foundation created fresh works too. The identity check proves the one read rule, that a stranger reads nothing, and that the member reads what their role allows
   Access:          unchanged (not yet in the foundation). Adding, changing and removing guests are still each app's own rules
