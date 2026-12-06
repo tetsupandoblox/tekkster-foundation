@@ -156,3 +156,16 @@ test('a sign-in deletion in a DO block, or one not tied to the row being changed
   assert.ok(refused('create function foundation.f() returns trigger language plpgsql as $$ begin delete from auth.users where true; return null; end $$;').length >= 1);
   assert.ok(refused('create function foundation.f() returns void language sql as $$ delete from auth.users where id is not null $$; select foundation.f();').length >= 1);
 });
+
+// foundation 0.5.0 (M5): leaving deletes the leaver's own logins (auth.identities) where an account also holds
+// another login, under exactly the same rule as auth.users: a function body, a where clause naming old./new.
+test("leaving may delete the leaver's own logins (auth.identities), under the same rule", () => {
+  const body = (stmt: string) => `create function foundation.f() returns trigger language plpgsql as $$ begin ${stmt}; return null; end $$;`;
+  assert.deepEqual(refused(body("delete from auth.identities i where lower(i.identity_data ->> 'email') = old.email")), []);
+  assert.ok(refused(body('delete from auth.identities')).length >= 1, 'no where clause');
+  assert.ok(refused(body("delete from auth.identities i where i.provider = 'google'")).length >= 1, 'a where clause naming no old./new.');
+  assert.ok(refused("do $$ begin delete from auth.identities i where i.user_id = old.id; end $$;").length >= 1, 'inside a DO block');
+  assert.ok(refused("delete from auth.identities where user_id = null;").length >= 1, 'outside any body');
+  assert.ok(refused(body('update auth.identities set provider = null where user_id = old.id')).length >= 1, 'an update');
+  assert.ok(refused(body('insert into auth.identities (user_id) values (old.id)')).length >= 1, 'an insert');
+});

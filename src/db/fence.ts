@@ -6,7 +6,8 @@
 // What it reads: object statements (create / alter / drop of every object kind), indexes, triggers, policies
 // and rules by the table they sit on, grants and revokes, and data changes (insert / update / delete /
 // truncate) — wherever they appear, function and DO bodies included. One data change outside foundation is
-// allowed: deleting sign-in records (auth.users), only from a trigger for the person who leaves (§7.6). What no static reader can see: SQL
+// allowed: deleting a leaver's sign-in records (auth.users, and since 0.5.0 their own logins in auth.identities),
+// only from a trigger for the person who leaves (§7.6). What no static reader can see: SQL
 // built at run time (execute format(...)). That relies on review, and on the empty search path the runner
 // sets, which makes any unqualified name fail.
 import { readdirSync, readFileSync } from 'node:fs';
@@ -44,12 +45,14 @@ const NAME = '((?:"[^"]+"|\\w+)(?:\\s*\\.\\s*(?:"[^"]+"|\\w+))?)';
 // Words that follow "update" without naming a table: "do update set", "for update of", "for update nowait",
 // "for update skip locked", and a trigger's timing ("before update on t", "or update on t").
 const SQL_WORDS_AFTER_UPDATE = new Set(['set', 'of', 'nowait', 'skip', 'on', 'or']);
-// The one data change allowed outside schema foundation: leaving deletes the person's sign-in record (§7.6).
+// The one data change allowed outside schema foundation: leaving deletes the person's sign-in records (§7.6):
+// their account (auth.users) and, since 0.5.0, their own logins (auth.identities) on an account shared with another.
 // Only inside a function's body, never a DO block (which runs once, for everyone, as the migration runs), and
 // only with a where clause that names the row being changed (old. or new.): so only a trigger, firing for the
 // one person who leaves, can do it.
-function isSignInDeletion(sql: string, at: number, verb: string, name: string): boolean {
-  if (!/^delete\s+from$/i.test(verb) || unquote(name) !== 'auth.users') return false;
+const LEAVER_TABLES = new Set(['auth.users', 'auth.identities']);
+function isLeaverDeletion(sql: string, at: number, verb: string, name: string): boolean {
+  if (!/^delete\s+from$/i.test(verb) || !LEAVER_TABLES.has(unquote(name))) return false;
   const body = [...sql.matchAll(/\$\$[\s\S]*?\$\$/g)].find((m) => at > m.index! && at < m.index! + m[0].length);
   if (!body) return false;
   const isDoBlock = /\bdo\s*(?:language\s+\w+\s*)?$/i.test(sql.slice(Math.max(0, body.index! - 40), body.index!));
@@ -97,7 +100,7 @@ export function foundationFence(dir: string): { checked: number; failures: strin
     for (const m of sql.matchAll(new RegExp(`\\b(insert\\s+into|delete\\s+from|truncate(?:\\s+table)?|update)\\s+(?:only\\s+)?${NAME}`, 'gi'))) {
       const [, verb, name] = m;
       if (/^update$/i.test(verb) && SQL_WORDS_AFTER_UPDATE.has(unquote(name))) continue; // "do update set", "for update of"
-      if (!inFoundation(name) && !isWrapper(name) && !isSignInDeletion(sql, m.index!, verb, name)) fail(`changes data in ${name} (${verb.toLowerCase()}), outside schema foundation`);
+      if (!inFoundation(name) && !isWrapper(name) && !isLeaverDeletion(sql, m.index!, verb, name)) fail(`changes data in ${name} (${verb.toLowerCase()}), outside schema foundation`);
     }
 
     // 6. Grants and revokes: only on foundation objects, schema foundation, or a wrapper.
