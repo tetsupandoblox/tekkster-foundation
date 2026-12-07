@@ -2,6 +2,14 @@
 
 One entry per release, one line per module, every time.
 
+## 0.5.1 — 2026-12-06
+  Identity:        no migration. Fix: the "a member ID can't be changed" check now tries its own made-up guest. On a real database the oldest guest is usually pointed at by other guests' "added by", and the database's own link checks run before the rule, so they refused with their own words and the line went red although the rule held (found by the first live run; every ID change was and is refused).
+  Access:          unchanged (not yet in the foundation)
+  Classification:  not yet
+  Security:        unchanged
+  Compliance:      not yet
+  Upgrading:       change the pin to #v0.5.1, run npm install, then npm run db:foundation once (nothing to apply; it records 0.5.1).
+
 ## 0.5.0 — 2026-12-06
   Identity:        migration 0005. A member ID never changes, whoever asks (it is what every record of a person points at); adding a history-only former guest still works. Leaving deletes only the leaver's own logins: on an account holding the leaver's verified login, every login carrying the leaver's address is theirs (verified or not); the account goes whole when nothing on it is someone else's (as before), otherwise only the leaver's logins go; an account without the leaver's verified login (a look-alike) is never touched. Known limit: when an account is kept, its profile copy of the leaver's address and name stays (the fence allows deletes only); no live account holds two addresses today (counted 6 Dec: 5 accounts, 5 logins, all Google), so it is decided properly with Microsoft sign-in. A dormant gamer name (foundation.member_gamer_names): unique ignoring capitals and spaces, wiped when the person leaves, never given to a former guest, and readable or settable by nobody yet; no screen uses it. The identity check now reads the former guests' no-email rule itself (it used to count rows, which could never fail) tries a member ID change on a current guest, expecting a refusal, counts logins as well as accounts when proving leaving deletes no one else's, and proves nobody (not even the server) holds rights on the gamer names
   Access:          unchanged (not yet in the foundation)
