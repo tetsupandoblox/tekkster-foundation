@@ -336,6 +336,20 @@ async function main() {
       expect(`the member-ID check stays green when a former guest sits first (${line.slice(0, 50)})`, /✅/.test(line));
     } catch (e) { expect(`the member-ID check with a former guest first (${(e as Error).message})`, false); }
     finally { await db.query('rollback to savepoint roworder'); }
+    // L3 (live, 6 Dec): the oldest current guest is pointed at by another guest's "added by", so the link check
+    // refuses first with its own words. The member-ID line must still prove the rule itself.
+    await db.query('savepoint pointedat');
+    try {
+      // The row the check would pick on the old code (in one transaction every created_at is the same).
+      const ownerId = (await db.query('select id from foundation.members where left_at is null order by created_at, id limit 1')).rows[0].id;
+      // Set when added: who invited someone can't change afterwards.
+      await db.query(`insert into foundation.members (email, name, added_by_member, created_at) values ('pointer@scratch-test.example.com', 'Made-up pointer', $1, now() + interval '1 hour')`, [ownerId]);
+      const pointed = Number((await db.query('select count(*) as n from foundation.members where added_by_member = $1', [ownerId])).rows[0].n);
+      const r = await checkFoundationIdentity(db, { userId, email: OWNER }, { appVersion: VERSION });
+      const line = r.lines.find((l) => /member ID can't be changed/.test(l)) ?? 'no line';
+      expect(`the member-ID check stays green when the oldest guest is pointed at (${pointed} pointer(s); ${line.slice(0, 50)})`, pointed > 0 && /✅/.test(line));
+    } catch (e) { expect(`the member-ID check with the oldest guest pointed at (${(e as Error).message})`, false); }
+    finally { await db.query('rollback to savepoint pointedat'); }
     // Review I4 and M-c: two more ways the identity check must go red.
     await db.query('savepoint widelogins');
     try {

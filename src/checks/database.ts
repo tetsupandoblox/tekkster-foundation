@@ -96,8 +96,13 @@ export async function checkFoundationIdentity(db: pg.Client, member: { userId: s
     // M4 (0.5.0): a member ID can't be changed. Tried on a real row inside a savepoint that is always undone.
     let idMsg = '';
     await db.query('savepoint fixedid');
-    // A current guest, in a fixed order: a former guest would be refused by the frozen rule first, in other words.
-    try { await db.query('update foundation.members set id = gen_random_uuid() where id = (select id from foundation.members where left_at is null order by created_at, id limit 1)'); }
+    // Tried on a made-up guest that nothing points at. On a real row, the database's own link checks (which run
+    // first) refuse with their words whenever another record points at that guest; a former guest would meet
+    // the frozen rule first. Either way the line would test something other than this rule.
+    try {
+      const made = (await db.query(`insert into public.members (email, name) values ('id-fixed-check@example.com', 'x') returning id`)).rows[0].id;
+      await db.query('update foundation.members set id = gen_random_uuid() where id = $1', [made]);
+    }
     catch (e) { idMsg = (e as Error).message; }
     await db.query('rollback to savepoint fixedid');
     c.expect(`a member ID can't be changed (tried, and ${idMsg ? 'refused' : 'NOT refused'})`, /member ID can't be changed/.test(idMsg));
