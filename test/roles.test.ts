@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, createHmac } from 'node:crypto';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 // pg's own SCRAM client: the verifier passwordSql stores must accept the proof pg computes from the password.
@@ -14,7 +14,7 @@ const sasl = createRequire(import.meta.url)('pg/lib/crypto/sasl.js') as {
   continueSession(session: ScramSession, password: string, serverData: string): Promise<void>;
 };
 import {
-  fingerprintRows, handoverSql, newPasswordProblem, onSupabaseProblem, OWNERS, parseRolesArgs, passwordSql, setupSql, splitSql, undoSql, type OwnershipMap,
+  CHOKEPOINTS_FILE, fingerprintRows, handoverSql, LEDGER_OWNER_SQL, newPasswordProblem, onSupabaseProblem, OWNERS, parseRolesArgs, passwordSql, setupSql, splitSql, undoSql, type OwnershipMap,
 } from '../src/db/roles.ts';
 import { OWNERSHIP } from '../db/roles/ownership.ts';
 import { ADOPTED_PUBLIC, PUBLIC_WRAPPERS } from '../src/db/fence.ts';
@@ -122,7 +122,39 @@ test('setup includes the sign-in chokepoints, master-owned, runnable by foundati
   for (const s of SETUP.filter((x) => /^create or replace function foundation_signin\./.test(x))) {
     assert.match(s, /security definer set search_path = ''/);
   }
-  assert.equal(count(ALL, 'SUNSET(leaving-supabase)'), 0, 'comments are stripped from the statements');
+});
+
+test("the chokepoints file says why it exists, at the top and at each function (SUNSET(leaving-supabase))", () => {
+  const file = readFileSync(CHOKEPOINTS_FILE, 'utf8');
+  const header = file.slice(0, file.indexOf('create schema'));
+  assert.match(header, /SUNSET\(leaving-supabase\)/, 'in the header');
+  for (const fn of ['my_verified_email', 'forget_sign_in_records']) {
+    const at = file.indexOf(`create or replace function foundation_signin.${fn}`);
+    const before = file.slice(file.lastIndexOf('── ', at), at);
+    assert.match(before, /SUNSET\(leaving-supabase\)/, `beside ${fn}`);
+  }
+});
+
+test("the chokepoints' schema must be master's: setup stops if it exists with another owner", () => {
+  const at = SETUP.indexOf('create schema if not exists foundation_signin');
+  assert.ok(at >= 0);
+  assert.match(SETUP[at + 1], /^do /);
+  assert.match(SETUP[at + 1], /nspname = 'foundation_signin' and nspowner = 'postgres'::regrole/);
+  assert.match(SETUP[at + 1], /raise exception/);
+});
+
+// After the handover master has no rights on the app schemas (only Supabase's pg_read_all_data, which db:roles
+// must not lean on), and naming schema.table needs usage on the schema. So setup and fingerprint find ledgers
+// through the catalog (no rights needed) and check rights by OID.
+const QUALIFIED_LOOKUP = /'[a-z_]+\.[a-z_]+'::regclass|to_regclass\(|has_table_privilege\([^)]*'[a-z_]+\.[a-z_]+'/;
+test('setup and fingerprint never resolve a ledger by its schema-qualified name to look at it', () => {
+  for (const s of SETUP) assert.doesNotMatch(s, QUALIFIED_LOOKUP, s.slice(0, 120));
+  assert.doesNotMatch(LEDGER_OWNER_SQL, QUALIFIED_LOOKUP);
+  assert.match(LEDGER_OWNER_SQL, /pg_class[\s\S]*pg_namespace/);
+  for (const o of OWNERS) {
+    const [schema, table] = OWNERSHIP.ledgers[o].split('.');
+    assert.ok(SETUP.some((s) => s.includes(`n.nspname = '${schema}' and c.relname = '${table}'`)), `${o}: found through the catalog`);
+  }
 });
 
 test('the chokepoints come after the roles they grant to', () => {
@@ -216,7 +248,7 @@ test('handover resolves names at run time and refuses a name that matches no obj
 
 test('undo mirrors the handover: the same entries, in the same order, back to postgres', () => {
   const h = handoverSql(OWNERSHIP).filter((s) => s.startsWith('do ')), u = undoSql(OWNERSHIP);
-  const entries = u.filter((s) => s.startsWith('do '));
+  const entries = u.filter((s) => s.startsWith('do $handover$'));
   assert.equal(entries.length, h.length);
   entries.forEach((s, i) => assert.equal(s, h[i].replace(/target constant text := '\w+_owner'/, "target constant text := 'postgres'")));
   assert.doesNotMatch(entries.join('\n'), /target constant text := '\w+_owner'/);
@@ -227,8 +259,8 @@ test('undo lets master act as each owner only for its own transaction, and takes
   for (const o of OWNERS) {
     const on = u.indexOf(`grant ${o}_owner to postgres with inherit true`);
     const off = u.indexOf(`grant ${o}_owner to postgres with inherit false`);
-    const firstEntry = u.findIndex((s) => s.startsWith('do '));
-    const lastEntry = u.length - 1 - [...u].reverse().findIndex((s) => s.startsWith('do '));
+    const firstEntry = u.findIndex((s) => s.startsWith('do $handover$'));
+    const lastEntry = u.length - 1 - [...u].reverse().findIndex((s) => s.startsWith('do $handover$'));
     assert.ok(on >= 0 && on < firstEntry, `${o}: on before the entries`);
     assert.ok(off > lastEntry, `${o}: off after the entries`);
   }
@@ -237,7 +269,7 @@ test('undo lets master act as each owner only for its own transaction, and takes
 // The chokepoints (master-owned) re-check the guest list; after the handover master no longer owns it, so the
 // foundation's owner grants master exactly that read, named as the chokepoints' bridge.
 const BRIDGE = ['set role foundation_owner', 'grant usage on schema foundation to postgres', 'grant select on foundation.members to postgres', 'reset role'];
-const UNBRIDGE = ['set role foundation_owner', 'revoke select on foundation.members from postgres', 'revoke usage on schema foundation from postgres', 'reset role'];
+
 const indexOfRun = (list: string[], run: string[]) => list.findIndex((_, i) => run.every((r, j) => list[i + j] === r));
 
 test("handover grants the chokepoints' bridge, as the guest list's new owner, after the foundation has moved", () => {
@@ -249,12 +281,18 @@ test("handover grants the chokepoints' bridge, as the guest list's new owner, af
   assert.equal(h.filter((s) => / to postgres$/.test(s)).length, 2, 'master is granted nothing else');
 });
 
-test('undo revokes exactly the bridge the handover granted, before ownership goes back', () => {
+test('undo revokes exactly the bridge the handover granted, before ownership goes back, and only if it was handed over', () => {
   const u = undoSql(OWNERSHIP);
-  const at = indexOfRun(u, UNBRIDGE);
-  assert.ok(at >= 0, 'the bridge is revoked, as foundation_owner');
-  assert.ok(at < u.findIndex((s) => s.startsWith('do ')), 'before the entries');
-  assert.equal(u.filter((s) => /^revoke /.test(s)).length, 2, 'only what the handover granted');
+  const at = u.findIndex((s) => s.startsWith('do $unbridge$'));
+  assert.ok(at >= 0, 'the bridge is revoked');
+  const un = u[at];
+  assert.match(un, /revoke select on foundation\.members from postgres;/);
+  assert.match(un, /revoke usage on schema foundation from postgres;/);
+  assert.equal((un.match(/\brevoke\b/g) ?? []).length, 2, 'only what the handover granted');
+  // Only while foundation_owner owns the guest list (found through the catalog): undo before any handover, or twice, is a no-op.
+  assert.match(un, /if exists \(select 1 from pg_class c join pg_namespace n on n\.oid = c\.relnamespace\s+where n\.nspname = 'foundation' and c\.relname = 'members' and c\.relowner = to_regrole\('foundation_owner'\)\)/);
+  assert.ok(at > u.lastIndexOf('grant foundation_owner to postgres with inherit true'), 'after master may act as foundation_owner');
+  assert.ok(at < u.findIndex((s) => s.startsWith('do $handover$')), 'before the entries');
 });
 
 test('handover refuses a map with an unsafe name, a shared entry, or a reserved schema', () => {

@@ -12,6 +12,13 @@
 -- rights it needs, and both functions fold back into ordinary foundation functions (docs/sunset-register.md).
 
 create schema if not exists foundation_signin;
+-- Whoever owns the schema may drop anything in it: it must be master's. Stop if it already exists as anyone else's.
+do $owner$
+begin
+  if not exists (select 1 from pg_namespace where nspname = 'foundation_signin' and nspowner = 'postgres'::regrole) then
+    raise exception 'db:roles: schema foundation_signin exists but is not owned by postgres: fix it by hand (phrasebook), then run again';
+  end if;
+end $owner$;
 revoke all on schema foundation_signin from public, anon, authenticated, service_role;
 grant usage on schema foundation_signin to foundation_owner;
 

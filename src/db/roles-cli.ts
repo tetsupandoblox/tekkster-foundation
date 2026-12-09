@@ -15,7 +15,7 @@ import { createInterface } from 'node:readline/promises';
 import type pg from 'pg';
 import { OWNERSHIP } from '../../db/roles/ownership';
 import { connectTo, describeDbError, envValue, FOUNDATION_DIR } from './connect';
-import { fingerprintRows, handoverSql, newPasswordProblem, onSupabaseProblem, parseRolesArgs, passwordSql, setupSql, undoSql, type Owner, type RolesArgs } from './roles';
+import { fingerprintRows, handoverSql, LEDGER_OWNER_SQL, newPasswordProblem, onSupabaseProblem, parseRolesArgs, passwordSql, setupSql, undoSql, type Owner, type RolesArgs } from './roles';
 import { liveTargetProblem, openScratch } from './scratch';
 
 const optionalEnv = (name: string): string | undefined => { try { return envValue(name); } catch { return undefined; } };
@@ -49,7 +49,7 @@ async function statementsFor(args: RolesArgs, db: pg.Client): Promise<{ sql: str
     case 'fingerprint': {
       const ledger = OWNERSHIP.ledgers[args.owner];
       // After the handover the ledger is the owner's (master no longer has rights on it): act as the owner.
-      const owner = (await db.query('select pg_get_userbyid(relowner) as o from pg_class where oid = to_regclass($1)', [ledger])).rows[0]?.o as string | undefined;
+      const owner = (await db.query(LEDGER_OWNER_SQL, ledger.split('.'))).rows[0]?.o as string | undefined;
       if (!owner) throw new Error(`${ledger} doesn't exist: run db:roles setup first`);
       const asOwner = owner === `${args.owner}_owner` ? [`set local role ${args.owner}_owner`] : [];
       for (const s of asOwner) await db.query(s);

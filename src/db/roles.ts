@@ -74,9 +74,13 @@ end $roles$`;
 function ledgerSql(owner: Owner): string[] {
   const ledger = LEDGERS[owner];
   const [schema, table] = ledger.split('.');
+  // Found through the catalog, never by naming schema.table: after the handover master has no rights on the app
+  // schemas (only Supabase's pg_read_all_data, which db:roles must not lean on), and naming needs usage. The
+  // alter and grant below name it only when something is missing, i.e. before the handover, while master owns it.
+  const oid = `(select c.oid from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = '${schema}' and c.relname = '${table}')`;
   const col = (c: string) => `do $ledger$
 begin
-  if not exists (select 1 from pg_attribute where attrelid = '${ledger}'::regclass and attname = '${c}' and not attisdropped) then
+  if not exists (select 1 from pg_attribute where attrelid = ${oid} and attname = '${c}' and not attisdropped) then
     alter table ${ledger} add column ${c} text;
   end if;
 end $ledger$`;
@@ -97,10 +101,10 @@ end $ledger$`,
     // The runner reads its ledger and records each file stepped into the owner (src/db/run.ts fileStepSql).
     `do $ledger$
 begin
-  if not has_schema_privilege('${owner}_owner', '${schema}', 'usage') then
+  if not has_schema_privilege('${owner}_owner', (select oid from pg_namespace where nspname = '${schema}'), 'usage') then
     grant usage on schema ${schema} to ${owner}_owner;
   end if;
-  if not (has_table_privilege('${owner}_owner', '${ledger}', 'select') and has_table_privilege('${owner}_owner', '${ledger}', 'insert')) then
+  if not (has_table_privilege('${owner}_owner', ${oid}, 'select') and has_table_privilege('${owner}_owner', ${oid}, 'insert')) then
     grant select, insert on ${ledger} to ${owner}_owner;
   end if;
 end $ledger$`,
@@ -259,13 +263,18 @@ const CHOKEPOINT_BRIDGE = [
   'grant select on foundation.members to postgres',
   'reset role',
 ];
-// Undo takes back only that grant, before ownership goes back (after it, master owns the list again anyway).
-const CHOKEPOINT_UNBRIDGE = [
-  'set role foundation_owner',
-  'revoke select on foundation.members from postgres',
-  'revoke usage on schema foundation from postgres',
-  'reset role',
-];
+// Undo takes back only that grant, before ownership goes back (after it, master owns the list again anyway), and
+// only while foundation_owner owns the guest list (found through the catalog): so undo before any handover, or
+// twice, changes nothing. It runs after master may act as foundation_owner (undo's inherit grants): a revoke by a
+// role holding the owner's rights is made as the owner, so it takes back exactly what foundation_owner granted.
+const CHOKEPOINT_UNBRIDGE = `do $unbridge$
+begin
+  if exists (select 1 from pg_class c join pg_namespace n on n.oid = c.relnamespace
+             where n.nspname = 'foundation' and c.relname = 'members' and c.relowner = to_regrole('foundation_owner')) then
+    revoke select on foundation.members from postgres;
+    revoke usage on schema foundation from postgres;
+  end if;
+end $unbridge$`;
 
 export function handoverSql(map: OwnershipMap): string[] {
   return [...entriesSql(map, (o) => `${o}_owner`), ...CHOKEPOINT_BRIDGE];
@@ -276,8 +285,8 @@ export function handoverSql(map: OwnershipMap): string[] {
 export function undoSql(map: OwnershipMap): string[] {
   const entries = entriesSql(map, () => 'postgres');
   return [
-    ...CHOKEPOINT_UNBRIDGE,
     ...OWNERS.map((o) => `grant ${o}_owner to postgres with inherit true`),
+    CHOKEPOINT_UNBRIDGE,
     ...entries,
     ...OWNERS.map((o) => `grant ${o}_owner to postgres with inherit false`),
   ];
@@ -346,6 +355,11 @@ export function fingerprintRows(dir: string, ledger: { filename: string; fingerp
   }
   return { rows };
 }
+
+// fingerprint: who owns a ledger, read from the catalog by schema and table name ($1, $2): no rights needed, so it
+// works after the handover too, before stepping into the owner.
+export const LEDGER_OWNER_SQL = `select pg_get_userbyid(c.relowner) as o from pg_class c join pg_namespace n on n.oid = c.relnamespace
+  where n.nspname = $1 and c.relname = $2`;
 
 // ---- the command line ----
 
