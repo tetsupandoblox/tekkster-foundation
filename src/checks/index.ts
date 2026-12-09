@@ -6,3 +6,4 @@ export { checkPublicHistory } from './history';
 export { checkFoundationDatabase, checkFoundationIdentity } from './database';
 export { appCodeFiles, readText } from './files';
 export { checkMigrationSafety } from './migration-safety';
+export { FOUNDATION_PROBES, addSnapshotWorld, checkSnapshotCoverage, snapshot, snapshotCoverage, snapshotDiff, type Probe, type SnapshotPeople } from './snapshot';

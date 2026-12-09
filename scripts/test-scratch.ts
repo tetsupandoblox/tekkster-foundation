@@ -4,7 +4,7 @@
 import { readFileSync } from 'node:fs';
 import { addMadeUpSignIn, applyFoundationMigrations, handoverSql, openScratch, OWNERSHIP, PUBLIC_WRAPPERS, setupSql, undoSql } from '../src/db/index';
 import { rolesRehearsal } from './scratch-roles';
-import { checkFoundationDatabase, checkFoundationIdentity, type CheckResult } from '../src/checks/index';
+import { addSnapshotWorld, checkFoundationDatabase, checkFoundationIdentity, checkSnapshotCoverage, FOUNDATION_PROBES, snapshot, snapshotCoverage, snapshotDiff, type CheckResult, type Probe } from '../src/checks/index';
 
 const VERSION = JSON.parse(readFileSync('package.json', 'utf8')).version as string;
 const OWNER = 'owner@scratch-test.example.com';
@@ -382,6 +382,110 @@ async function main() {
     // undo before any handover, handover → undo → handover, then what it must leave true, and the runner's
     // database path stepped into palimpath_owner. All in a savepoint rolled back inside.
     await rolesRehearsal(db, expect);
+
+    // Task 6 — the before-and-after behaviour snapshot (design §7, Review Focus 1): the same questions, as every
+    // kind of visitor, before and after ownership moves to foundation_owner. Identical answers and effects.
+    const PEOPLE = { owner: 'snap-owner@scratch-test.example.com', admin: 'snap-admin@scratch-test.example.com', member: 'snap-member@scratch-test.example.com', stranger: 'snap-stranger@scratch-test.example.com' };
+    const handOver = async () => {
+      const none = { foundation: [], palimpath: [], vehiclecomparo: [] };
+      for (const s of handoverSql({ schemas: { ...none, foundation: ['foundation'] }, publicObjects: { ...none, foundation: [...PUBLIC_WRAPPERS] }, ledgers: OWNERSHIP.ledgers }))
+        await db.query(s);
+    };
+    const answered = (snap: Record<string, unknown>) => Object.values(snap).filter((a) => !(a && typeof a === 'object' && 'error' in (a as object)) && JSON.stringify(a) !== '[]').length;
+    const errored = (snap: Record<string, unknown>) => Object.values(snap).filter((a) => a && typeof a === 'object' && 'error' in (a as object)).length;
+    // A. GREEN: the real 0006, nothing broken.
+    await db.query('savepoint snap_green');
+    try {
+      await addSnapshotWorld(db, PEOPLE);
+      const before = await snapshot(db, FOUNDATION_PROBES, PEOPLE);
+      await handOver();
+      const after = await snapshot(db, FOUNDATION_PROBES, PEOPLE);
+      const diff = snapshotDiff(before, after);
+      expect(`the snapshot is identical before and after the handover (${Object.keys(before).length} probes, ${diff.length} differ${diff.length ? `: ${diff.slice(0, 4).join(' | ')}` : ''})`, diff.length === 0 && Object.keys(before).length === Object.keys(after).length);
+      // Positive counts: identical emptiness would also pass the diff, so the answers must be seen to have substance.
+      expect(`...and the probes saw something (${answered(before)} answered with rows, ${errored(before)} refused of ${Object.keys(before).length})`, answered(before) >= 40 && errored(before) >= 20);
+      const q = (n: string) => JSON.stringify(after[n]);
+      expect('...each signed-in person is told their own address, and the signed-out are refused', /snap-owner@/.test(q('public.current_email() as owner')) && /snap-stranger@/.test(q('public.current_email() as stranger')) && q('public.current_email() as anon') === '{"error":"42501"}');
+      expect('...leaving forgot the leaver\'s own login (and account when nothing else is on it) and no one else\'s, gamer name included', /"gamer_names_left":"0","member_accounts":"1","member_logins":"1","now_former":"1","others_accounts":"3","others_logins":"3"/.test(q("someone leaving, as the guest list owner (their sign-in records and logins go, no one else's)")) && /"admin_accounts":"0","admin_logins":"0","others_accounts":"3","others_logins":"4"/.test(q("someone leaving whose only login is the leaver's: the account goes too, no one else's")));
+      expect('...a duplicate gamer name, a blank one and one for a former guest are each refused', ['the same name twice (ignoring capitals and spaces)', 'a blank name', 'not for a former guest'].every((n) => /"error"/.test(q(`the gamer name rules: ${n}`))));
+      expect('...a guest added through the guest list is stamped with who added them', /"stamped_by_owner":true/.test(q('a guest added by the server (the stamp)')));
+      const cov = await snapshotCoverage(db, FOUNDATION_PROBES);
+      const line = await checkSnapshotCoverage(db);
+      expect(`every security-definer function is named by a probe (${cov.found.length - cov.uncovered.length}/${cov.found.length}${cov.uncovered.length ? `; not covered: ${cov.uncovered.join(', ')}` : ''}; adopted names not on scratch: ${cov.notFound.join(', ')})`,
+        line.ok && cov.found.length >= 10 && cov.uncovered.length === 0);
+      // Sabotage of the coverage line itself: drop the probes that name one function → red; look at nothing → red.
+      const fewer = FOUNDATION_PROBES.filter((p) => !/add_former_guest/.test(JSON.stringify(p.sql)));
+      const gap = await snapshotCoverage(db, fewer);
+      expect(`the coverage line goes red when a function has no probe (${gap.uncovered.join(', ') || 'none'})`, gap.uncovered.includes('foundation.add_former_guest'));
+      const blind = await snapshotCoverage(db, FOUNDATION_PROBES, { schemas: ['no_such_schema'], publicNames: [] });
+      expect(`...and when it sees no function at all (${blind.found.length} found)`, blind.found.length === 0 && !(blind.found.length > 0 && blind.uncovered.length === 0));
+    } catch (e) {
+      expect(`the snapshot, before and after the handover (${(e as Error).message})`, false);
+    } finally { await db.query('rollback to savepoint snap_green'); }
+    // B. The six kinds of visitor "who am I" (carried from the pre-handover test): same answers after the handover.
+    await db.query('savepoint snap_whoami');
+    try {
+      await addSnapshotWorld(db, PEOPLE);
+      const ownerSub = (await db.query('select id from auth.users where email = $1', [PEOPLE.owner])).rows[0].id as string;
+      const login = (user: string, provider: string, email: string, verified: boolean) => db.query(
+        `insert into auth.identities (provider_id, user_id, identity_data, provider, last_sign_in_at, created_at, updated_at)
+         values ($1, $2, $3, $4, now(), now(), now())`,
+        [`made-up-${provider}-${verified}-${user}`, user, JSON.stringify({ sub: `made-up-${user}`, email, email_verified: verified }), provider]);
+      const unverified = await addMadeUpSignIn(db, 'whoami-unverified@scratch-test.example.com');
+      await db.query('update auth.identities set identity_data = identity_data || \'{"email_verified": false}\' where user_id = $1', [unverified]);
+      const github = await addMadeUpSignIn(db, 'whoami-github@scratch-test.example.com');
+      await db.query("update auth.identities set provider = 'github', provider_id = 'made-up-gh-' || user_id where user_id = $1", [github]);
+      const linked = await addMadeUpSignIn(db, ' WhoAmI-Linked@scratch-test.example.com');
+      await login(linked, 'azure', 'whoami-second@scratch-test.example.com', true);
+      const kinds: [string, string | null][] = [['owner', ownerSub], ['unverified', unverified], ['github', github], ['two logins, spacing and capitals', linked],
+        ['uid with no account', '00000000-0000-4000-8000-0000000000aa'], ['no claims', null]];
+      const probes: Probe[] = kinds.flatMap(([label, sub]) => ['foundation.current_email()', 'public.current_email()', 'foundation.is_member()'].map((f): Probe => ({
+        name: `${f}, ${label}`, visitor: 'server',
+        // The public wrapper is asked as a signed-in visitor; the foundation's own schema as the guest list's owner.
+        sql: [`select set_config('request.jwt.claims', '${sub ? JSON.stringify({ sub, email: PEOPLE.owner }) : ''}', true)`,
+          f.startsWith('foundation.') ? 'set local role {tableOwner}' : 'set local role authenticated', `select ${f} as r`],
+      })));
+      const before = await snapshot(db, probes, PEOPLE);
+      await handOver();
+      const after = await snapshot(db, probes, PEOPLE);
+      const diff = snapshotDiff(before, after);
+      const withAddress = Object.entries(before).filter(([n, a]) => /current_email/.test(n) && /@/.test(JSON.stringify(a))).length;
+      expect(`"who am I" is identical after the handover for all six kinds of visitor (${Object.keys(before).length} probes, ${withAddress} with an address, ${diff.length} differ${diff.length ? `: ${diff.join(' | ')}` : ''})`,
+        diff.length === 0 && Object.keys(before).length === 18 && withAddress >= 4);
+    } catch (e) {
+      expect(`"who am I", six kinds of visitor, before and after (${(e as Error).message})`, false);
+    } finally { await db.query('rollback to savepoint snap_whoami'); }
+    // C. Sabotage (the anti-goal): without 0006, current_email() reads auth.identities itself. Owned by
+    // foundation_owner, row rules and missing rights now apply to it: the diff must name it.
+    await db.query('savepoint snap_sab1');
+    try {
+      await addSnapshotWorld(db, PEOPLE);
+      await db.query(`create or replace function foundation.current_email() returns text language sql stable security definer set search_path = '' as $$
+        select lower(trim(i.identity_data ->> 'email')) from auth.identities i where i.user_id = auth.uid()
+          and i.provider in ('google', 'azure') and coalesce((i.identity_data ->> 'email_verified')::boolean, false) order by i.created_at, i.id limit 1 $$`);
+      const before = await snapshot(db, FOUNDATION_PROBES, PEOPLE);
+      await handOver();
+      const after = await snapshot(db, FOUNDATION_PROBES, PEOPLE);
+      const diff = snapshotDiff(before, after);
+      expect(`SABOTAGE without 0006, the direct auth.identities read breaks after the handover, and the diff names it (${diff.length} probes: ${diff.slice(0, 2).map((d) => d.slice(0, 70)).join(' | ')})`,
+        diff.some((d) => /^foundation\.current_email\(\) as owner/.test(d)) && diff.some((d) => /^public\.current_email\(\) as owner/.test(d)));
+    } catch (e) {
+      expect(`sabotage: current_email() without 0006 (${(e as Error).message})`, false);
+    } finally { await db.query('rollback to savepoint snap_sab1'); }
+    // D. Sabotage of a write effect: the owner of the leaving trigger loses its right on the chokepoint.
+    await db.query('savepoint snap_sab2');
+    try {
+      await addSnapshotWorld(db, PEOPLE);
+      const before = await snapshot(db, FOUNDATION_PROBES, PEOPLE);
+      await handOver();
+      await db.query('revoke execute on function foundation_signin.forget_sign_in_records(uuid, text) from foundation_owner');
+      const after = await snapshot(db, FOUNDATION_PROBES, PEOPLE);
+      const diff = snapshotDiff(before, after);
+      expect(`SABOTAGE the leaving trigger's owner loses its right on the chokepoint, and the diff names the leaving probes (${diff.length}: ${diff.slice(0, 2).map((d) => d.slice(0, 60)).join(' | ')})`,
+        diff.some((d) => /^someone leaving, as the guest list owner/.test(d)) && diff.some((d) => /^foundation\.leave_guest_list\(admin\) as owner/.test(d)));
+    } catch (e) {
+      expect(`sabotage: the leaving effect (${(e as Error).message})`, false);
+    } finally { await db.query('rollback to savepoint snap_sab2'); }
 
     // The private guest list (0.4.0): an email is seen only by its owner and by the people who manage the list.
     await db.query('savepoint private');
