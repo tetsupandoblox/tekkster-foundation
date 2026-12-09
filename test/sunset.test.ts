@@ -1,7 +1,7 @@
 // The sunset-register check (src/checks/sunset.ts) on temp folders, plus the real repo, plus the Supabase-only guard.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { readFileSync } from 'node:fs';
@@ -174,4 +174,54 @@ test('sweep: the real repo is green, with a reason on every allow-list entry', (
   const r = checkSupabaseSweep('.');
   assert.equal(r.ok, true, lines(r));
   assert.ok(SWEEP_ALLOW.length > 0 && SWEEP_ALLOW.every((a) => a.reason.length > 10));
+});
+
+// ---- the sweep, round 3 ----
+test('sweep r3: quoted and spaced schema names hit; oauth., author., myauth. still do not', () => {
+  for (const w of ['"auth"."users"', '"auth".users', 'auth . users', 'AUTH . "identities"', 'auth."users"', '"auth" . "users"']) {
+    const r = checkSupabaseSweep(repo({ 'src/b.ts': `select * from ${w};\n` }), []);
+    assert.equal(r.ok, false, `${w} should hit`);
+    assert.match(lines(r), /untagged: src\/b\.ts:1/, w);
+  }
+  const clean = checkSupabaseSweep(repo({ 'src/a.ts': 'oauth.token; author.name; myauth.x; "oauth"."x"; the auth. Then more\n' }), []);
+  assert.match(lines(clean), /0 hit line/);
+});
+test('sweep r3: Supabase hostnames hit', () => {
+  for (const w of ['https://abc.supabase.co/x', 'aws-0-x.pooler.supabase.com', 'supabase.com', 'SUPABASE.CO']) {
+    const r = checkSupabaseSweep(repo({ 'src/b.ts': `const u = "${w}";\n` }), []);
+    assert.equal(r.ok, false, `${w} should hit`);
+    assert.match(lines(r), /supabase host/);
+  }
+  const clean = checkSupabaseSweep(repo({ 'src/a.ts': 'supabase.auth.getClaims; notsupabase.co; supabase.company\n' }), []);
+  assert.match(clean.lines.join('\n'), /untagged: src\/a\.ts:1 \(auth\./, 'only the auth. hit, no host hit');
+  assert.doesNotMatch(lines(clean), /supabase host/);
+});
+test('sweep r3: every untagged hit is named, not only the first', () => {
+  const r = checkSupabaseSweep(repo({ 'src/a.ts': 'const a = 1;\ngrant x to anon;\nconst b = 2;\nconst k = "service_role";\nselect auth.users;\n' }), []);
+  assert.equal(r.ok, false);
+  const out = lines(r);
+  assert.match(out, /src\/a\.ts:2 \(anon\)/);
+  assert.match(out, /src\/a\.ts:4 \(service_role\)/);
+  assert.match(out, /src\/a\.ts:5 \(auth\./);
+});
+test('sweep r3: a Supabase spot added to the sweep\'s own file (a copy) is red', () => {
+  const root = mkdtempSync(join(tmpdir(), 'tf-sunset-copy-'));
+  for (const d of ['src', 'db', 'scripts']) cpSync(d, join(root, d), { recursive: true });
+  assert.equal(checkSupabaseSweep(root).ok, true, 'the untouched copy is green');
+  const f = join(root, 'src/checks/sunset.ts');
+  writeFileSync(f, readFileSync(f, 'utf8') + '\nconst sneaky = "grant select to anon";\n');
+  const r = checkSupabaseSweep(root);
+  assert.equal(r.ok, false, lines(r));
+  assert.match(lines(r), /untagged: .*src\/checks\/sunset\.ts:\d+ \(anon\)/);
+});
+test('sweep r3: stripping the tag from a real hit file (a copy of the real repo) is red, naming it', () => {
+  const root = mkdtempSync(join(tmpdir(), 'tf-sunset-real-'));
+  for (const d of ['src', 'db', 'scripts']) cpSync(d, join(root, d), { recursive: true });
+  const f = join(root, 'src/db/fence.ts');
+  const before = readFileSync(f, 'utf8');
+  assert.match(before, /SUNSET\(leaving-supabase\)/, 'fence.ts holds a tag to strip');
+  writeFileSync(f, before.replaceAll('SUNSET(leaving-supabase)', 'SUNSET-STRIPPED'));
+  const r = checkSupabaseSweep(root);
+  assert.equal(r.ok, false, lines(r));
+  assert.match(lines(r), /untagged: .*src\/db\/fence\.ts:\d+/);
 });
