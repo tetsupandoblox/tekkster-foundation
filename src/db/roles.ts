@@ -1,0 +1,342 @@
+// db:roles (migration-safety design §5.1, §5.2, §5.7, §8): the SQL it runs, built here and tested in
+// test/roles.test.ts. No database here except onSupabaseProblem's one read: roles-cli.ts carries these out,
+// as master, in one transaction.
+//
+//   setupSql()       L1: the six roles (no passwords), the sign-in chokepoints, the ledgers and their new columns,
+//                    each owner's "start locked" default, and create on public for the two owners that live there.
+//   handoverSql(map) L3: every entry of the ownership map handed to its <owner>_owner.
+//   undoSql(map)     L3's undo: the same entries, back to postgres.
+//   passwordSql()    a deploy login's password, stored as a SCRAM verifier (the password itself never reaches the
+//                    database, or its logs).
+import { createHash, createHmac, pbkdf2Sync, randomBytes } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import type pg from 'pg';
+import { OWNERSHIP } from '../../db/roles/ownership';
+import { snapshotOf } from './run';
+
+export const OWNERS = ['foundation', 'palimpath', 'vehiclecomparo'] as const;
+export type Owner = typeof OWNERS[number];
+export interface OwnershipMap { schemas: Record<Owner, string[]>; publicObjects: Record<Owner, string[]>; ledgers: Record<Owner, string> }
+
+// The chokepoints' SQL (design §5.7): part of setup, never a migration.
+export const CHOKEPOINTS_FILE = fileURLToPath(new URL('../../db/signin/chokepoints.sql', import.meta.url));
+
+// Where each owner's runner records its migrations: the ownership map's ledgers.
+const LEDGERS = OWNERSHIP.ledgers;
+// Only these owners live in public (VehicleComparo's tables, the foundation's wrappers): design §5.2's bridges
+// onto what no owner role owns, granted by master.
+const CREATES_IN_PUBLIC: Owner[] = ['foundation', 'vehiclecomparo'];
+
+// Splits a SQL file into its statements: on top-level semicolons only (not inside 'strings', "names" or
+// $tag$ bodies $tag$), with -- comments dropped. Enough for the files db:roles runs (no /* */ comments).
+export function splitSql(text: string): string[] {
+  const out: string[] = [];
+  let cur = '', i = 0;
+  while (i < text.length) {
+    const ch = text[i];
+    if (ch === '-' && text[i + 1] === '-') { while (i < text.length && text[i] !== '\n') i++; continue; }
+    if (ch === "'" || ch === '"') {
+      let j = i + 1;
+      while (j < text.length && !(text[j] === ch && text[j + 1] !== ch)) j += text[j] === ch ? 2 : 1;
+      cur += text.slice(i, j + 1); i = j + 1; continue;
+    }
+    const tag = ch === '$' ? text.slice(i).match(/^\$[A-Za-z_]*\$/)?.[0] : undefined;
+    if (tag) {
+      const end = text.indexOf(tag, i + tag.length);
+      const stop = end === -1 ? text.length : end + tag.length;
+      cur += text.slice(i, stop); i = stop; continue;
+    }
+    if (ch === '/' && text[i + 1] === '*') throw new Error('splitSql: /* */ comments are not supported here: use --');
+    if (ch === ';') { if (cur.trim()) out.push(cur.trim()); cur = ''; i++; continue; }
+    cur += ch; i++;
+  }
+  if (cur.trim()) out.push(cur.trim());
+  return out.map((s) => s.replace(/[ \t]+$/gm, ''));
+}
+
+// A role is created only if missing. If it exists with powers it must never have (login on an owner, any
+// superuser-like power, row-rule skipping, inheriting), setup stops rather than keep it.
+function roleSql(role: string, login: boolean): string {
+  const wrong = `rolsuper or rolcreaterole or rolcreatedb or rolreplication or rolbypassrls or rolinherit${login ? '' : ' or rolcanlogin'}`;
+  return `do $roles$
+begin
+  if not exists (select 1 from pg_roles where rolname = '${role}') then
+    create role ${role} ${login ? 'login' : 'nologin'} noinherit nobypassrls;
+  elsif exists (select 1 from pg_roles where rolname = '${role}' and (${wrong})) then
+    raise exception 'db:roles: role ${role} already exists with powers it must not have: fix it by hand (phrasebook), then run again';
+  end if;
+end $roles$`;
+}
+
+// The ledger and its new columns, made only if missing, so a second run (or one after the handover, when
+// master no longer owns them) changes nothing.
+function ledgerSql(owner: Owner): string[] {
+  const ledger = LEDGERS[owner];
+  const [schema, table] = ledger.split('.');
+  const col = (c: string) => `do $ledger$
+begin
+  if not exists (select 1 from pg_attribute where attrelid = '${ledger}'::regclass and attname = '${c}' and not attisdropped) then
+    alter table ${ledger} add column ${c} text;
+  end if;
+end $ledger$`;
+  return [
+    `create schema if not exists ${schema}`,
+    // The same shape every runner has always made (filename, applied_at), when no runner has made it yet.
+    `do $ledger$
+begin
+  if not exists (select 1 from pg_tables where schemaname = '${schema}' and tablename = '${table}') then
+    create table ${ledger} (
+      filename   text primary key,
+      applied_at timestamptz not null default now());
+    revoke all on ${ledger} from public, anon, authenticated, service_role;
+  end if;
+end $ledger$`,
+    col('fingerprint'),
+    col('applied_by'),
+    // The runner reads its ledger and records each file stepped into the owner (src/db/run.ts fileStepSql).
+    `do $ledger$
+begin
+  if not has_schema_privilege('${owner}_owner', '${schema}', 'usage') then
+    grant usage on schema ${schema} to ${owner}_owner;
+  end if;
+  if not (has_table_privilege('${owner}_owner', '${ledger}', 'select') and has_table_privilege('${owner}_owner', '${ledger}', 'insert')) then
+    grant select, insert on ${ledger} to ${owner}_owner;
+  end if;
+end $ledger$`,
+  ];
+}
+
+export function setupSql(): string[] {
+  const sql: string[] = [];
+  // 1. The roles, with no passwords (new-password sets each deploy login's, shown once).
+  for (const o of OWNERS) sql.push(roleSql(`${o}_owner`, false), roleSql(`${o}_deploy`, true));
+  // 2. Each deploy login may only step into its own owner. Master may step into every owner (handover,
+  // break-glass), never inheriting its rights by default.
+  for (const o of OWNERS) {
+    sql.push(`grant ${o}_owner to ${o}_deploy with inherit false, set true`);
+    sql.push(`grant ${o}_owner to postgres with set true, inherit false`);
+  }
+  // 3. The sign-in chokepoints (design §5.7), master-owned.
+  sql.push(...splitSql(readFileSync(CHOKEPOINTS_FILE, 'utf8')));
+  // 4. The ledgers.
+  for (const o of OWNERS) sql.push(...ledgerSql(o));
+  // 5. "New functions start locked", for what each owner will create (defaults apply only to objects made by the
+  // role that set them). Set as the owner itself: master can't change another role's defaults without
+  // inheriting it.
+  for (const o of OWNERS) sql.push(`set role ${o}_owner`, `alter default privileges for role ${o}_owner revoke execute on functions from public`, 'reset role');
+  // 6. The bridges onto what no owner role owns (design §5.2): create on public.
+  sql.push(`grant create on schema public to ${CREATES_IN_PUBLIC.map((o) => `${o}_owner`).join(', ')}`);
+  return sql;
+}
+
+// ---- handover and undo ----
+
+const PLAIN = /^[a-z_][a-z0-9_]*$/;
+// Never handed to an owner: master's, Supabase's and Postgres's own schemas.
+const NOT_HANDED_OVER = new Set(['public', 'foundation_signin', 'auth', 'storage', 'realtime', 'extensions', 'graphql', 'graphql_public',
+  'vault', 'pgbouncer', 'supabase_functions', 'supabase_migrations', 'net', 'cron', 'information_schema']);
+
+function mapProblems(map: OwnershipMap): void {
+  const seen = new Map<string, Owner>();
+  for (const o of OWNERS) {
+    for (const [kind, names] of [['schema', map.schemas[o]], ['public', map.publicObjects[o]]] as const) {
+      for (const n of names) {
+        if (!PLAIN.test(n)) throw new Error(`ownership map: ${JSON.stringify(n)} (${o}) must be a plain lower-case name`);
+        if (kind === 'schema' && (NOT_HANDED_OVER.has(n) || n.startsWith('pg_')))
+          throw new Error(`ownership map: schema ${n} (${o}) can't be handed over: it is master's, Supabase's or Postgres's own`);
+        const key = `${kind} ${n}`;
+        if (seen.has(key)) throw new Error(`ownership map: ${key} is listed for two owners (${seen.get(key)} and ${o})`);
+        seen.set(key, o);
+      }
+    }
+  }
+}
+
+// What moves with a schema, and how each kind is named in "alter … owner to". Extension members stay with their
+// extension; a table's own sequences, indexes and row types move with the table.
+const NOT_EXTENSION = (cls: string, oid: string) =>
+  `not exists (select 1 from pg_depend d where d.classid = '${cls}'::regclass and d.objid = ${oid} and d.deptype = 'e')`;
+const REL_KIND = `case r.relkind when 'v' then 'view' when 'm' then 'materialized view' when 'f' then 'foreign table' when 'S' then 'sequence' else 'table' end`;
+const PROC_KIND = `case r.prokind when 'p' then 'procedure' when 'a' then 'aggregate' else 'function' end`;
+const TYPE_KIND = `case r.typtype when 'd' then 'domain' else 'type' end`;
+const RELATIONS = (where: string) => `select c.relkind, format('%I.%I', n.nspname, c.relname) as name
+    from pg_class c join pg_namespace n on n.oid = c.relnamespace
+    where ${where} and c.relkind in ('r', 'p', 'v', 'm', 'f', 'S')
+      and not (c.relkind = 'S' and exists (select 1 from pg_depend d where d.classid = 'pg_class'::regclass and d.objid = c.oid
+                                             and d.refclassid = 'pg_class'::regclass and d.deptype in ('a', 'i')))
+      and ${NOT_EXTENSION('pg_class', 'c.oid')}`;
+// Functions by their full signature (regprocedure), so an overload can never be mistaken for another.
+const PROCS = (where: string) => `select p.prokind, p.oid::regprocedure::text as name from pg_proc p
+    where ${where} and ${NOT_EXTENSION('pg_proc', 'p.oid')}`;
+// Stand-alone types only: enums, domains, ranges and composite types made by "create type" (not a table's row type).
+const TYPES = (where: string) => `select t.typtype, t.oid::regtype::text as name from pg_type t
+    where ${where} and (t.typtype in ('e', 'd', 'r')
+                        or (t.typtype = 'c' and (select c.relkind from pg_class c where c.oid = t.typrelid) = 'c'))
+      and ${NOT_EXTENSION('pg_type', 't.oid')}`;
+
+function schemaEntrySql(schema: string, target: string): string {
+  return `do $handover$
+declare
+  entry constant text := '${schema}';
+  target constant text := '${target}';
+  r record;
+begin
+  if to_regrole(target) is null then
+    raise exception 'db:roles: role % does not exist: run db:roles setup first', target;
+  end if;
+  if to_regnamespace(entry) is null then
+    raise exception 'db:roles: schema % (in the ownership map) does not exist', entry;
+  end if;
+  -- Only what isn't the target's yet: "alter … owner" checks ownership even when nothing would change, so a
+  -- second run (or an undo after a partial one) must skip what has already moved.
+  if (select nspowner from pg_namespace where nspname = entry) <> to_regrole(target) then
+    execute format('alter schema %I owner to %I', entry, target);
+  end if;
+  for r in ${RELATIONS('n.nspname = entry and c.relowner <> to_regrole(target)')} loop
+    execute format('alter %s %s owner to %I', ${REL_KIND}, r.name, target);
+  end loop;
+  for r in ${PROCS('p.pronamespace = to_regnamespace(entry) and p.proowner <> to_regrole(target)')} loop
+    execute format('alter %s %s owner to %I', ${PROC_KIND}, r.name, target);
+  end loop;
+  for r in ${TYPES('t.typnamespace = to_regnamespace(entry) and t.typowner <> to_regrole(target)')} loop
+    execute format('alter %s %s owner to %I', ${TYPE_KIND}, r.name, target);
+  end loop;
+end $handover$`;
+}
+
+function publicEntrySql(name: string, target: string): string {
+  const pub = `'public'::regnamespace`;
+  return `do $handover$
+declare
+  entry constant text := '${name}';
+  target constant text := '${target}';
+  matches int;
+  r record;
+begin
+  select (select count(*) from (${RELATIONS(`c.relnamespace = ${pub} and c.relname = entry`)}) a)
+       + (select count(*) from (${PROCS(`p.pronamespace = ${pub} and p.proname = entry`)}) b)
+       + (select count(*) from (${TYPES(`t.typnamespace = ${pub} and t.typname = entry`)}) c)
+    into matches;
+  if to_regrole(target) is null then
+    raise exception 'db:roles: role % does not exist: run db:roles setup first', target;
+  end if;
+  if matches = 0 then
+    raise exception 'db:roles: public.% (in the ownership map) matches no object', entry;
+  elsif matches > 1 then
+    raise exception 'db:roles: public.% (in the ownership map) matches % objects: an overload? Name each one', entry, matches;
+  end if;
+  for r in ${RELATIONS(`c.relnamespace = ${pub} and c.relname = entry and c.relowner <> to_regrole(target)`)} loop
+    execute format('alter %s %s owner to %I', ${REL_KIND}, r.name, target);
+  end loop;
+  for r in ${PROCS(`p.pronamespace = ${pub} and p.proname = entry and p.proowner <> to_regrole(target)`)} loop
+    execute format('alter %s %s owner to %I', ${PROC_KIND}, r.name, target);
+  end loop;
+  for r in ${TYPES(`t.typnamespace = ${pub} and t.typname = entry and t.typowner <> to_regrole(target)`)} loop
+    execute format('alter %s %s owner to %I', ${TYPE_KIND}, r.name, target);
+  end loop;
+end $handover$`;
+}
+
+// One statement per entry, in the map's order: each owner's schemas, then its public objects.
+function entriesSql(map: OwnershipMap, targetOf: (o: Owner) => string): string[] {
+  mapProblems(map);
+  return OWNERS.flatMap((o) => [
+    ...map.schemas[o].map((s) => schemaEntrySql(s, targetOf(o))),
+    ...map.publicObjects[o].map((n) => publicEntrySql(n, targetOf(o))),
+  ]);
+}
+
+export function handoverSql(map: OwnershipMap): string[] {
+  return entriesSql(map, (o) => `${o}_owner`);
+}
+
+// Master may step into each owner but doesn't inherit its rights, and changing an owned object's owner needs
+// them: so the undo inherits each owner for its own transaction only, and puts it back after.
+export function undoSql(map: OwnershipMap): string[] {
+  const entries = entriesSql(map, () => 'postgres');
+  return [
+    ...OWNERS.map((o) => `grant ${o}_owner to postgres with inherit true`),
+    ...entries,
+    ...OWNERS.map((o) => `grant ${o}_owner to postgres with inherit false`),
+  ];
+}
+
+// ---- passwords ----
+
+// SCRAM-SHA-256 (RFC 5802/7677), as Postgres stores it. Sent as a verifier, the password itself never reaches the
+// database, its statement log, or its error messages. Passwords here are hex, so SASLprep changes nothing.
+function scramVerifier(password: string): string {
+  const salt = randomBytes(16), iterations = 4096;
+  const salted = pbkdf2Sync(password, salt, iterations, 32, 'sha256');
+  const clientKey = createHmac('sha256', salted).update('Client Key').digest();
+  const storedKey = createHash('sha256').update(clientKey).digest();
+  const serverKey = createHmac('sha256', salted).update('Server Key').digest();
+  return `SCRAM-SHA-256$${iterations}:${salt.toString('base64')}$${storedKey.toString('base64')}:${serverKey.toString('base64')}`;
+}
+
+export function passwordSql(role: string, password: string): string {
+  if (!OWNERS.some((o) => role === `${o}_deploy`)) throw new Error(`new-password: ${JSON.stringify(role)} is not a deploy login (${OWNERS.map((o) => `${o}_deploy`).join(', ')})`);
+  if (!/^[0-9a-f]{64}$/.test(password)) throw new Error('new-password: a password must be 32 random bytes, written as 64 lower-case hex characters');
+  return `alter role ${role} with login password '${scramVerifier(password)}'`;
+}
+
+// ---- Supabase only ----
+
+// SUNSET(leaving-supabase): the installer stops on anything but Supabase (design §5.8, layer 4), so a move to a
+// new database can't skip the register. Null when this database is Supabase: the auth schema, its identities
+// table and Supabase's sign-in service account all exist.
+export async function onSupabaseProblem(db: pg.Client): Promise<string | null> {
+  const r = (await db.query(`select
+      to_regnamespace('auth') is not null as auth_schema,
+      to_regclass('auth.identities') is not null as identities,
+      exists (select 1 from pg_roles where rolname = 'supabase_auth_admin') as auth_admin`)).rows[0] as Record<string, boolean>;
+  const missing = [
+    !r.auth_schema && 'the auth schema',
+    !r.identities && 'auth.identities',
+    !r.auth_admin && "Supabase's sign-in service account (supabase_auth_admin)",
+  ].filter(Boolean);
+  if (!missing.length) return null;
+  return `this database doesn't look like Supabase (missing: ${missing.join(', ')}). Parts of the foundation exist only because we're on ` +
+    `Supabase: read docs/sunset-register.md, condition leaving-supabase, and follow its undo steps before going on`;
+}
+
+// ---- fingerprint (L4) ----
+
+// The ledger rows still without a fingerprint, fingerprinted from the files on disk. Refuses if an applied file
+// is missing, or a row already fingerprinted no longer matches its file.
+export function fingerprintRows(dir: string, ledger: { filename: string; fingerprint: string | null }[]):
+  { rows: { filename: string; sha256: string }[] } | { refuse: string } {
+  const shaOf = new Map(snapshotOf(dir).map((f) => [f.file, f.sha256]));
+  const rows: { filename: string; sha256: string }[] = [];
+  for (const { filename, fingerprint } of [...ledger].sort((a, b) => (a.filename < b.filename ? -1 : 1))) {
+    const sha = shaOf.get(filename);
+    if (!sha) return { refuse: `${filename} was applied but is missing from ${dir}: nothing fingerprinted` };
+    if (fingerprint === null) rows.push({ filename, sha256: sha });
+    else if (fingerprint.toLowerCase() !== sha) return { refuse: `${filename} has changed since it was fingerprinted: nothing fingerprinted` };
+  }
+  return { rows };
+}
+
+// ---- the command line ----
+
+export type RolesArgs =
+  | { command: 'setup' | 'handover' | 'undo'; scratch: boolean }
+  | { command: 'fingerprint'; owner: Owner; scratch: boolean }
+  | { command: 'new-password'; role: string; scratch: boolean };
+
+export const ROLES_USAGE = 'db:roles <setup | handover | undo | fingerprint OWNER | new-password ROLE> [--scratch]';
+
+export function parseRolesArgs(argv: string[]): RolesArgs | { problem: string } {
+  const scratch = argv.includes('--scratch');
+  const rest = argv.filter((a) => a !== '--scratch');
+  const [command, arg, ...extra] = rest;
+  if (extra.length || rest.some((a) => a.startsWith('--'))) return { problem: `unexpected ${extra.concat(rest.filter((a) => a.startsWith('--'))).join(' ')}: ${ROLES_USAGE}` };
+  if (command === 'setup' || command === 'handover' || command === 'undo')
+    return arg === undefined ? { command, scratch } : { problem: `${command} takes no name: ${ROLES_USAGE}` };
+  if (command === 'fingerprint')
+    return (OWNERS as readonly string[]).includes(arg ?? '') ? { command, owner: arg as Owner, scratch } : { problem: `fingerprint needs an owner (${OWNERS.join(', ')}): ${ROLES_USAGE}` };
+  if (command === 'new-password')
+    return OWNERS.some((o) => arg === `${o}_deploy`) ? { command, role: arg!, scratch } : { problem: `new-password needs a deploy login (${OWNERS.map((o) => `${o}_deploy`).join(', ')}): ${ROLES_USAGE}` };
+  return { problem: ROLES_USAGE };
+}

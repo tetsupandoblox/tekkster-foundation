@@ -1,0 +1,339 @@
+// db:roles (migration-safety design §5.1, §5.2, §5.7, §8 L1): the pure parts. The SQL builders and the ownership
+// map are checked here; the database path (setup twice, handover, undo) is rehearsed on scratch.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash, createHmac } from 'node:crypto';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+// pg's own SCRAM client: the verifier passwordSql stores must accept the proof pg computes from the password.
+import { createRequire } from 'node:module';
+type ScramSession = { clientNonce: string; response: string; serverSignature?: string };
+const sasl = createRequire(import.meta.url)('pg/lib/crypto/sasl.js') as {
+  startSession(mechanisms: string[]): ScramSession;
+  continueSession(session: ScramSession, password: string, serverData: string): Promise<void>;
+};
+import {
+  fingerprintRows, handoverSql, onSupabaseProblem, OWNERS, parseRolesArgs, passwordSql, setupSql, splitSql, undoSql, type OwnershipMap,
+} from '../src/db/roles.ts';
+import { OWNERSHIP } from '../db/roles/ownership.ts';
+import { ADOPTED_PUBLIC, PUBLIC_WRAPPERS } from '../src/db/fence.ts';
+
+const SETUP = setupSql();
+const ALL = SETUP.join(';\n');
+const count = (hay: string, needle: string) => hay.split(needle).length - 1;
+
+// ---- setupSql ----
+
+test('the owners are the three agreed ones', () => {
+  assert.deepEqual([...OWNERS], ['foundation', 'palimpath', 'vehiclecomparo']);
+});
+
+test('setup creates each owner role (no login, no inherit, no row-rule skipping) only if it does not exist', () => {
+  for (const o of OWNERS) {
+    const stmt = SETUP.find((s) => s.includes(`create role ${o}_owner `));
+    assert.ok(stmt, `${o}_owner is created`);
+    assert.match(stmt!, new RegExp(`create role ${o}_owner nologin noinherit nobypassrls;`));
+    assert.match(stmt!, new RegExp(`if not exists \\(select 1 from pg_roles where rolname = '${o}_owner'\\)`));
+  }
+});
+
+test('setup creates each deploy login (login, no inherit, no row-rule skipping) only if it does not exist', () => {
+  for (const o of OWNERS) {
+    const stmt = SETUP.find((s) => s.includes(`create role ${o}_deploy `));
+    assert.ok(stmt, `${o}_deploy is created`);
+    assert.match(stmt!, new RegExp(`create role ${o}_deploy login noinherit nobypassrls;`));
+    assert.match(stmt!, new RegExp(`if not exists \\(select 1 from pg_roles where rolname = '${o}_deploy'\\)`));
+  }
+});
+
+test('an existing role with the wrong powers is refused, not silently kept', () => {
+  for (const o of OWNERS) {
+    const stmt = SETUP.find((s) => s.includes(`create role ${o}_owner `))!;
+    assert.match(stmt, /rolsuper/);
+    assert.match(stmt, /rolbypassrls/);
+    assert.match(stmt, /raise exception/);
+  }
+});
+
+test('each deploy login may only step into its own owner; master may step in too; neither inherits', () => {
+  for (const o of OWNERS) {
+    assert.ok(SETUP.includes(`grant ${o}_owner to ${o}_deploy with inherit false, set true`), `${o}_deploy → ${o}_owner`);
+    assert.ok(SETUP.includes(`grant ${o}_owner to postgres with set true, inherit false`), `postgres → ${o}_owner`);
+  }
+  // No deploy login is granted anything else: no other role, no object right.
+  for (const m of ALL.matchAll(/grant\s+([\w ,]+?)\s+to\s+(\w+_deploy)\b/g)) {
+    assert.equal(m[1], m[2].replace(/_deploy$/, '_owner'), `only its own owner is granted to ${m[2]} (saw: grant ${m[1]})`);
+  }
+  for (const m of ALL.matchAll(/\bon\b[^;]*?\bto\s+([\w, ]*_deploy\b)/g)) assert.fail(`an object right is granted to a deploy login: ${m[0]}`);
+});
+
+test('setup holds no password anywhere', () => {
+  assert.doesNotMatch(ALL, /password/i);
+});
+
+test('each owner role starts locked: new functions are not runnable by everyone', () => {
+  for (const o of OWNERS) {
+    const at = SETUP.indexOf(`alter default privileges for role ${o}_owner revoke execute on functions from public`);
+    assert.ok(at > 0, `${o}_owner's default`);
+    // Run as the owner itself: master can't change another role's defaults without inheriting it.
+    assert.equal(SETUP[at - 1], `set role ${o}_owner`);
+    assert.equal(SETUP[at + 1], 'reset role');
+  }
+});
+
+test('create on schema public goes to foundation_owner and vehiclecomparo_owner only', () => {
+  const got = [...ALL.matchAll(/grant create on schema public to ([\w, ]+)/g)].flatMap((m) => m[1].split(/\s*,\s*/)).sort();
+  assert.deepEqual(got, ['foundation_owner', 'vehiclecomparo_owner']);
+  assert.doesNotMatch(ALL, /grant [\w, ]*create[\w, ]* on schema public to [\w, ]*palimpath/);
+});
+
+test("each owner's ledger exists with fingerprint and applied_by, and the owner may read and add to it (nothing else)", () => {
+  for (const o of OWNERS) {
+    const ledger = OWNERSHIP.ledgers[o];
+    const [schema] = ledger.split('.');
+    assert.ok(SETUP.some((s) => s.includes(`create schema if not exists ${schema}`)), `${schema} schema`);
+    assert.ok(SETUP.some((s) => s.includes(`create table ${ledger} (`)), `${ledger} created if missing`);
+    for (const col of ['fingerprint', 'applied_by'])
+      assert.ok(SETUP.some((s) => s.includes(`alter table ${ledger} add column ${col} text`)), `${ledger}.${col}`);
+    assert.ok(SETUP.some((s) => s.includes(`grant usage on schema ${schema} to ${o}_owner`)), `usage on ${schema}`);
+    assert.ok(SETUP.some((s) => s.includes(`grant select, insert on ${ledger} to ${o}_owner`)), `select, insert on ${ledger}`);
+  }
+  assert.doesNotMatch(ALL, /grant [^;]*\b(update|delete|truncate|all)\b[^;]* on [\w.]*applied_migrations/);
+});
+
+test('the ledgers are those the runners read', () => {
+  assert.deepEqual(OWNERSHIP.ledgers, {
+    foundation: 'foundation.applied_migrations', palimpath: 'palimpath_ops.applied_migrations', vehiclecomparo: 'ops.applied_migrations',
+  });
+});
+
+test('setup includes the sign-in chokepoints, master-owned, runnable by foundation_owner only', () => {
+  assert.ok(SETUP.some((s) => /^create schema if not exists foundation_signin/.test(s)));
+  assert.ok(SETUP.some((s) => /^create or replace function foundation_signin\.my_verified_email\(\)\s+returns text/.test(s)));
+  assert.ok(SETUP.some((s) => /^create or replace function foundation_signin\.forget_sign_in_records\(member uuid, email text\)\s+returns void/.test(s)));
+  for (const fn of ['my_verified_email()', 'forget_sign_in_records(uuid, text)']) {
+    assert.ok(SETUP.includes(`revoke all on function foundation_signin.${fn} from public, anon, authenticated, service_role`), `${fn} revoked`);
+    assert.ok(SETUP.includes(`grant execute on function foundation_signin.${fn} to foundation_owner`), `${fn} granted`);
+  }
+  const execGrants = [...ALL.matchAll(/grant execute on function foundation_signin\.[^;]*? to ([\w, ]+)/g)].map((m) => m[1]);
+  assert.deepEqual([...new Set(execGrants)], ['foundation_owner']);
+  // Both run as their owner with an empty search path, and say why they exist.
+  for (const s of SETUP.filter((x) => /^create or replace function foundation_signin\./.test(x))) {
+    assert.match(s, /security definer set search_path = ''/);
+  }
+  assert.equal(count(ALL, 'SUNSET(leaving-supabase)'), 0, 'comments are stripped from the statements');
+});
+
+test('the chokepoints come after the roles they grant to', () => {
+  const role = SETUP.findIndex((s) => s.includes('create role foundation_owner '));
+  const grant = SETUP.findIndex((s) => s.startsWith('grant execute on function foundation_signin.'));
+  assert.ok(role >= 0 && grant > role);
+});
+
+test('setup is idempotent by construction: every statement is guarded, create-or-replace, or idempotent by nature', () => {
+  const byNature = /^(grant |revoke |alter default privileges |set role \w+$|reset role$)/;
+  for (const s of SETUP) {
+    const guarded = /\bif not (exists\b|has_)/.test(s) || /^create or replace /.test(s) || byNature.test(s);
+    assert.ok(guarded, `not idempotent by construction: ${s.slice(0, 120)}`);
+    // A bare create (table, schema, role, function) would fail the second time.
+    if (/^create /.test(s)) assert.match(s, /^create (or replace|schema if not exists) /, s.slice(0, 120));
+    if (/^do /.test(s)) assert.match(s, /\bif not (exists\b|has_)/, s.slice(0, 120));
+  }
+});
+
+// ---- splitSql (the chokepoints file is one file, run as statements) ----
+
+test('splitSql splits on top-level semicolons only, and drops comments', () => {
+  assert.deepEqual(splitSql(`-- a note; with a semicolon
+create function f() returns text language sql as $$ select 'a;b' $$;
+select 'x;y'; -- trailing; note
+do $d$ begin perform 1; end $d$;`), [
+    `create function f() returns text language sql as $$ select 'a;b' $$`,
+    `select 'x;y'`,
+    `do $d$ begin perform 1; end $d$`,
+  ]);
+});
+
+// ---- the ownership map ----
+
+const owned = (m: OwnershipMap) => OWNERS.flatMap((o) => [...m.schemas[o].map((s) => `schema ${s}`), ...m.publicObjects[o].map((n) => `public.${n}`)]);
+
+test('the ownership map: the foundation owns its schema, its wrappers and the adopted rules', () => {
+  assert.deepEqual(OWNERSHIP.schemas.foundation, ['foundation']);
+  assert.deepEqual([...OWNERSHIP.publicObjects.foundation].sort(), [...PUBLIC_WRAPPERS, ...ADOPTED_PUBLIC].sort());
+});
+
+test('the ownership map: Palimpath owns its two schemas and nothing in public', () => {
+  assert.deepEqual(OWNERSHIP.schemas.palimpath, ['palimpath', 'palimpath_ops']);
+  assert.deepEqual(OWNERSHIP.publicObjects.palimpath, []);
+});
+
+test('the ownership map: VehicleComparo owns ops, its 12 tables and its 8 functions in public', () => {
+  assert.deepEqual(OWNERSHIP.schemas.vehiclecomparo, ['ops']);
+  const tables = ['ai_spend', 'comparison_vehicles', 'comparisons', 'fields', 'fill_jobs', 'settings', 'used_prices', 'value_history',
+    'variant_trees', 'vehicle_photos', 'vehicle_values', 'vehicles'];
+  const fns = ['can_edit_values', 'can_set_cap', 'log_value_change', 'stamp_author', 'guard_human_edits', 'spend_this_month', 'month_resets_at', 'keepalive'];
+  assert.deepEqual([...OWNERSHIP.publicObjects.vehiclecomparo].sort(), [...tables, ...fns].sort());
+});
+
+test('the ownership map: nothing has two owners, and nothing master-owned or Supabase-owned is in it', () => {
+  const all = owned(OWNERSHIP);
+  assert.equal(new Set(all).size, all.length);
+  for (const bad of ['schema public', 'schema auth', 'schema foundation_signin', 'schema storage', 'schema extensions'])
+    assert.ok(!all.includes(bad), bad);
+});
+
+// ---- handoverSql / undoSql ----
+
+test('handover names every entry of the map exactly once, each handed to its owner', () => {
+  const sql = handoverSql(OWNERSHIP).join(';\n');
+  for (const o of OWNERS) {
+    for (const s of OWNERSHIP.schemas[o]) assert.equal(count(sql, `'${s}'`), 1, `schema ${s}`);
+    for (const n of OWNERSHIP.publicObjects[o]) assert.equal(count(sql, `'${n}'`), 1, `public.${n}`);
+  }
+  // One statement per entry, each naming its owner as the target.
+  const stmts = handoverSql(OWNERSHIP);
+  assert.equal(stmts.length, owned(OWNERSHIP).length);
+  for (const o of OWNERS)
+    for (const n of [...OWNERSHIP.schemas[o], ...OWNERSHIP.publicObjects[o]]) {
+      const s = stmts.find((x) => x.includes(`'${n}'`))!;
+      assert.match(s, new RegExp(`target constant text := '${o}_owner'`), n);
+    }
+});
+
+test('handover resolves names at run time and refuses a name that matches no object, or more than one', () => {
+  const stmts = handoverSql(OWNERSHIP);
+  const pub = stmts.find((s) => s.includes(`'stamp_author'`))!;
+  assert.match(pub, /pg_proc/);
+  assert.match(pub, /matches no object/);
+  assert.match(pub, /matches % objects/);
+  assert.match(pub, /regprocedure/);   // functions by their full signature
+  const sch = stmts.find((s) => s.includes(`'palimpath_ops'`))!;
+  assert.match(sch, /does not exist/);
+  assert.match(sch, /alter schema %I owner to %I/);
+});
+
+test('undo mirrors the handover: the same entries, in the same order, back to postgres', () => {
+  const h = handoverSql(OWNERSHIP), u = undoSql(OWNERSHIP);
+  const entries = u.filter((s) => s.startsWith('do '));
+  assert.equal(entries.length, h.length);
+  entries.forEach((s, i) => assert.equal(s, h[i].replace(/target constant text := '\w+_owner'/, "target constant text := 'postgres'")));
+  assert.doesNotMatch(entries.join('\n'), /target constant text := '\w+_owner'/);
+});
+
+test('undo lets master act as each owner only for its own transaction, and takes it back after', () => {
+  const u = undoSql(OWNERSHIP);
+  for (const o of OWNERS) {
+    const on = u.indexOf(`grant ${o}_owner to postgres with inherit true`);
+    const off = u.indexOf(`grant ${o}_owner to postgres with inherit false`);
+    const firstEntry = u.findIndex((s) => s.startsWith('do '));
+    const lastEntry = u.length - 1 - [...u].reverse().findIndex((s) => s.startsWith('do '));
+    assert.ok(on >= 0 && on < firstEntry, `${o}: on before the entries`);
+    assert.ok(off > lastEntry, `${o}: off after the entries`);
+  }
+});
+
+test('handover refuses a map with an unsafe name, a shared entry, or a reserved schema', () => {
+  const base = (): OwnershipMap => JSON.parse(JSON.stringify(OWNERSHIP));
+  const m1 = base(); m1.publicObjects.palimpath = ["x'; drop table y; --"];
+  assert.throws(() => handoverSql(m1), /plain/);
+  const m2 = base(); m2.publicObjects.palimpath = ['stamp_author'];
+  assert.throws(() => handoverSql(m2), /two owners/);
+  for (const bad of ['public', 'auth', 'foundation_signin', 'pg_catalog', 'storage']) {
+    const m3 = base(); m3.schemas.palimpath = [...m3.schemas.palimpath, bad];
+    assert.throws(() => handoverSql(m3), /can't be handed over/, bad);
+  }
+  assert.throws(() => undoSql(m1), /plain/);
+});
+
+// ---- passwordSql ----
+
+function proofAccepted(verifier: string, password: string): Promise<boolean> {
+  // A whole SCRAM-SHA-256 exchange, the server side played from the stored verifier only.
+  const m = verifier.match(/^SCRAM-SHA-256\$(\d+):([^$]+)\$([^:]+):(.+)$/);
+  if (!m) return Promise.resolve(false);
+  const [, iter, salt, storedB64, serverB64] = m;
+  const session = sasl.startSession(['SCRAM-SHA-256']);
+  const serverFirst = `r=${session.clientNonce}servernonce,s=${salt},i=${iter}`;
+  return sasl.continueSession(session, password, serverFirst).then(() => {
+    const final = session.response as string;
+    const proof = Buffer.from(final.match(/,p=(.+)$/)![1], 'base64');
+    const authMessage = `n=*,r=${session.clientNonce},${serverFirst},${final.replace(/,p=.+$/, '')}`;
+    const stored = Buffer.from(storedB64, 'base64');
+    const clientSignature = createHmac('sha256', stored).update(authMessage).digest();
+    const clientKey = Buffer.from(proof.map((b, i) => b ^ clientSignature[i]));
+    const serverSignature = createHmac('sha256', Buffer.from(serverB64, 'base64')).update(authMessage).digest('base64');
+    return createHash('sha256').update(clientKey).digest().equals(stored) && serverSignature === session.serverSignature;
+  });
+}
+
+const PW = 'a'.repeat(32) + '0123456789abcdef0123456789abcdef';
+
+test('passwordSql stores only a SCRAM verifier, never the password itself', async () => {
+  const sql = passwordSql('palimpath_deploy', PW);
+  assert.ok(!sql.includes(PW));
+  const v = sql.match(/password '([^']+)'/)![1];
+  assert.match(sql, /^alter role palimpath_deploy with login password 'SCRAM-SHA-256\$4096:/);
+  assert.ok(await proofAccepted(v, PW), 'pg logs in with the password against this verifier');
+  assert.ok(!(await proofAccepted(v, PW.replace(/^a/, 'b'))), 'and not with another password');
+  assert.notEqual(passwordSql('palimpath_deploy', PW), sql, 'a fresh salt every time');
+});
+
+test('passwordSql: deploy logins only, 32-byte hex passwords only', () => {
+  for (const o of OWNERS) assert.doesNotThrow(() => passwordSql(`${o}_deploy`, PW));
+  for (const r of ['postgres', 'palimpath_owner', 'anon', 'other_deploy', "palimpath_deploy'; --"])
+    assert.throws(() => passwordSql(r, PW), /deploy login/, r);
+  for (const p of ['short', PW + '0', PW.toUpperCase(), "x'".repeat(32)]) assert.throws(() => passwordSql('palimpath_deploy', p), /32 random bytes/);
+});
+
+// ---- onSupabaseProblem ----
+
+const fakeDb = (row: Record<string, boolean>) => ({ query: async () => ({ rows: [row] }) }) as never;
+
+test('onSupabaseProblem: null on Supabase (auth schema, auth.identities, its sign-in service account)', async () => {
+  assert.equal(await onSupabaseProblem(fakeDb({ auth_schema: true, identities: true, auth_admin: true })), null);
+});
+
+test('onSupabaseProblem: anything missing → refuse, naming the register and the condition', async () => {
+  for (const missing of ['auth_schema', 'identities', 'auth_admin']) {
+    const row = { auth_schema: true, identities: true, auth_admin: true, [missing]: false };
+    const p = await onSupabaseProblem(fakeDb(row));
+    assert.ok(p, missing);
+    assert.match(p!, /docs\/sunset-register\.md/);
+    assert.match(p!, /leaving-supabase/);
+  }
+});
+
+// ---- fingerprint ----
+
+test('fingerprintRows: fingerprints only the unfingerprinted ledger rows, from the files on disk', () => {
+  const d = mkdtempSync(join(tmpdir(), 'tf-roles-'));
+  writeFileSync(join(d, '0001_a.sql'), 'select 1;');
+  writeFileSync(join(d, '0002_b.sql'), 'select 2;');
+  const sha = (s: string) => createHash('sha256').update(s).digest('hex');
+  assert.deepEqual(fingerprintRows(d, [{ filename: '0001_a.sql', fingerprint: sha('select 1;') }, { filename: '0002_b.sql', fingerprint: null }]),
+    { rows: [{ filename: '0002_b.sql', sha256: sha('select 2;') }] });
+});
+
+test('fingerprintRows: refuses when an applied file is missing, or an existing fingerprint no longer matches', () => {
+  const d = mkdtempSync(join(tmpdir(), 'tf-roles-'));
+  writeFileSync(join(d, '0001_a.sql'), 'select 1;');
+  const r1 = fingerprintRows(d, [{ filename: '0009_gone.sql', fingerprint: null }]);
+  assert.ok('refuse' in r1 && /0009_gone\.sql/.test(r1.refuse));
+  const r2 = fingerprintRows(d, [{ filename: '0001_a.sql', fingerprint: 'f'.repeat(64) }]);
+  assert.ok('refuse' in r2 && /0001_a\.sql has changed/.test(r2.refuse));
+});
+
+// ---- the command line ----
+
+test('parseRolesArgs: the five commands, --scratch, and new-password names a deploy login', () => {
+  assert.deepEqual(parseRolesArgs(['setup']), { command: 'setup', scratch: false });
+  assert.deepEqual(parseRolesArgs(['handover', '--scratch']), { command: 'handover', scratch: true });
+  assert.deepEqual(parseRolesArgs(['--scratch', 'undo']), { command: 'undo', scratch: true });
+  assert.deepEqual(parseRolesArgs(['fingerprint', 'palimpath']), { command: 'fingerprint', owner: 'palimpath', scratch: false });
+  assert.deepEqual(parseRolesArgs(['new-password', 'vehiclecomparo_deploy']), { command: 'new-password', role: 'vehiclecomparo_deploy', scratch: false });
+  for (const bad of [[], ['drop'], ['new-password'], ['new-password', 'postgres'], ['fingerprint'], ['fingerprint', 'other'], ['setup', 'extra'], ['setup', '--live'],
+    ['fingerprint', 'palimpath', 'extra'], ['new-password', 'palimpath_deploy', '--live'], ['handover', '--scratch', '--force']])
+    assert.ok('problem' in parseRolesArgs(bad), JSON.stringify(bad));
+});

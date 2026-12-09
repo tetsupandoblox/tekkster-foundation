@@ -1,0 +1,38 @@
+// The ownership map (migration-safety design §5.2, §5.3): which owner role gets which schemas, and which named
+// objects in public. Data only. db:roles' handover gives each entry to <owner>_owner; its undo gives it back to
+// postgres. Read from the live catalog, 9 Dec 2026 (pg_catalog selects only).
+//
+// - A schema entry moves the schema and everything in it: tables, views, sequences, functions, types.
+// - A public entry moves exactly one object, found by name at run time; a name matching no object, or more than
+//   one (an overloaded function), stops the handover.
+// - Indexes, triggers and a table's own sequences are not listed: they always belong to their table's owner and
+//   move with it.
+// - Ledgers: where each owner's runner records its applied migrations (read by src/db/run.ts).
+import { ADOPTED_PUBLIC, PUBLIC_WRAPPERS } from '../../src/db/fence';
+import type { OwnershipMap } from '../../src/db/roles';
+
+export const OWNERSHIP: OwnershipMap = {
+  schemas: {
+    foundation: ['foundation'],
+    palimpath: ['palimpath', 'palimpath_ops'],
+    vehiclecomparo: ['ops'],
+  },
+  publicObjects: {
+    // The compatibility wrappers (foundation 0001), and the guest-list rules the foundation adopts (§5.3).
+    foundation: [...PUBLIC_WRAPPERS, ...ADOPTED_PUBLIC],
+    palimpath: [],
+    vehiclecomparo: [
+      // Its 12 tables (their indexes move with them).
+      'ai_spend', 'comparison_vehicles', 'comparisons', 'fields', 'fill_jobs', 'settings', 'used_prices', 'value_history',
+      'variant_trees', 'vehicle_photos', 'vehicle_values', 'vehicles',
+      // Its own functions.
+      'can_edit_values', 'can_set_cap', 'log_value_change', 'stamp_author', 'guard_human_edits', 'spend_this_month', 'month_resets_at',
+      'keepalive',
+    ],
+  },
+  ledgers: {
+    foundation: 'foundation.applied_migrations',
+    palimpath: 'palimpath_ops.applied_migrations',
+    vehiclecomparo: 'ops.applied_migrations',
+  },
+};

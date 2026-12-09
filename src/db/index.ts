@@ -7,3 +7,7 @@ export { appMigrateCli, applyAppMigrations } from './app-migrate';
 export { deployAddressProblem, fingerprintProblems, planMigrations, sha256Of, type MigrationPlan } from './run';
 export { connectFromEnv, connectTo, describeDbError, envValue, FOUNDATION_DIR, SUPABASE_CA_FILE } from './connect';
 export { addMadeUpSignIn, liveTargetProblem, looksLive, openScratch, projectRefOf, scratchProjectProblem, type ScratchFacts } from './scratch';
+export {
+  fingerprintRows, handoverSql, onSupabaseProblem, OWNERS, passwordSql, setupSql, splitSql, undoSql, type Owner, type OwnershipMap,
+} from './roles';
+export { OWNERSHIP } from '../../db/roles/ownership';
