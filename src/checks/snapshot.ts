@@ -3,7 +3,7 @@
 // apply to it). So: ask every security-definer function the same questions, as every kind of visitor, before the
 // handover and after it, and compare the answers. Reads AND writes: each probe runs in a savepoint that is rolled
 // back, so a write probe leaves nothing behind. Answers are compared as canonical JSON; an error is compared by its
-// SQLSTATE code only (the message may name an owner and so legitimately differ).
+// SQLSTATE code (and, for the foundation's own raise, P0001, its message too; other messages may name an owner).
 // Nothing here prints an address, and the made-up people must be example.com addresses (addMadeUpSignIn refuses others).
 import type pg from 'pg';
 import { type CheckResult, lineCollector } from './types';
@@ -15,7 +15,7 @@ export type Visitor = 'owner' | 'admin' | 'member' | 'stranger' | 'anon' | 'serv
 // `reset role` (continue as the database's master) or `set local role {tableOwner}` (as the guest list's owner,
 // whoever that is at the time: before the handover master, after it foundation_owner).
 // Placeholders: {owner}/{admin}/{member}/{stranger} = that person's address; {ownerId}.. = member ID; {ownerSub}.. = sign-in ID;
-// {tableOwner} = the current owner of foundation.members.
+// {tableOwner} = the current owner of foundation.members; {role} = the database role the visitor is (authenticated, anon or service_role).
 export interface Probe {
   name: string; visitor: Visitor; sql: string | string[];
   covers?: string[];          // definer functions it exercises that its text doesn't name (trigger functions): 'schema.name'
@@ -27,7 +27,7 @@ const PERSON = ['owner', 'admin', 'member', 'stranger'] as const;
 const VISITORS: Visitor[] = ['owner', 'admin', 'member', 'stranger', 'anon', 'server'];
 
 // ── The probes ─────────────────────────────────────────────────────────────────────────────────────────
-const each = (fn: string, sql: string, extra: Partial<Probe> = {}): Probe[] =>
+const each = (fn: string, sql: string | string[], extra: Partial<Probe> = {}): Probe[] =>
   VISITORS.map((v) => ({ name: `${fn} as ${v}`, visitor: v, sql, ...extra }));
 // The foundation's own schema is closed to visitors (only the owner role and the apps' owners may call it), so those
 // functions are asked as the guest list's owner (master before the handover, foundation_owner after) with each
@@ -52,7 +52,18 @@ export const FOUNDATION_PROBES: Probe[] = [
   ...eachAsOwner('foundation.hook_before_user_created(member)', `select foundation.hook_before_user_created(${EVENT('member')}) as h`),
   ...eachAsOwner('foundation.hook_before_user_created(stranger)', `select foundation.hook_before_user_created(${EVENT('stranger')}) as h`),
   ...eachAsOwner('public.hook_before_user_created(stranger)', `select public.hook_before_user_created(${EVENT('stranger')}) as h`),
-  ...each('guest list read (public.members)', 'select email, name, role from public.members order by email'),
+  // The world's own "everyone may read" rule (snapshot_world_all) is OR'd with the real one (members_read_self_or_managers)
+  // and would hide it, so it is dropped inside the probe (rolled back with it): what is left is the real path, the
+  // signed-in visitor -> the rule -> may_read_member (a definer function) -> current_email.
+  ...each('guest list read (public.members)', ['set local role {tableOwner}', 'drop policy snapshot_world_all on foundation.members',
+    'set local role {role}', 'select email, name, role from public.members order by email']),
+  // The rights themselves (a drifted ACL would show in the diff, not just as a refusal somewhere downstream).
+  { name: 'the sign-in service may run foundation.hook_before_user_created', visitor: 'server',
+    sql: ['reset role', `select has_function_privilege('supabase_auth_admin', 'foundation.hook_before_user_created(jsonb)', 'execute') as may`] },
+  { name: 'the sign-in service may run public.hook_before_user_created', visitor: 'server',
+    sql: ['reset role', `select has_function_privilege('supabase_auth_admin', 'public.hook_before_user_created(jsonb)', 'execute') as may`] },
+  { name: 'signed-in visitors may run foundation.may_read_member', visitor: 'server',
+    sql: ['reset role', `select has_function_privilege('authenticated', 'foundation.may_read_member(text)', 'execute') as may`] },
   ...eachAsOwner('foundation.add_former_guest()', ['select foundation.add_former_guest() is not null as made',
     'select count(*) filter (where email is null and left_at is not null) as former_guests from foundation.members']),
   ...eachAsOwner('foundation.add_former_guest(id)', `select id = '00000000-0000-4000-8000-00000000f0f0'::uuid as kept from foundation.add_former_guest('00000000-0000-4000-8000-00000000f0f0') as id`),
@@ -166,8 +177,9 @@ export async function snapshot(db: pg.Client, probes: Probe[], people: SnapshotP
   const formerId = (await db.query('select id from foundation.members where left_at is not null order by id limit 1')).rows[0]?.id as string | undefined;
   if (formerId) labels[formerId] = '<former guest>';
   const tableOwner = (await db.query(`select pg_get_userbyid(relowner) as o from pg_class where oid = 'foundation.members'::regclass`)).rows[0].o as string;
-  const fill = (s: string) => s.replace(/\{(owner|admin|member|stranger)(Id|Sub)?\}/g, (_, p, kind) => (kind === 'Id' ? ids[p] : kind === 'Sub' ? subs[p] : people[p as keyof SnapshotPeople]) ?? 'none')
-    .replace(/\{formerId\}/g, formerId ?? 'none').replace(/\{memberId\}/g, ids.member ?? 'none').replace(/\{tableOwner\}/g, tableOwner);
+  const roleOf = (v: Visitor) => (v === 'anon' ? 'anon' : v === 'server' ? 'service_role' : 'authenticated');
+  const fill = (s: string, visitor: Visitor) => s.replace(/\{(owner|admin|member|stranger)(Id|Sub)?\}/g, (_, p, kind) => (kind === 'Id' ? ids[p] : kind === 'Sub' ? subs[p] : people[p as keyof SnapshotPeople]) ?? 'none')
+    .replace(/\{formerId\}/g, formerId ?? 'none').replace(/\{role\}/g, roleOf(visitor)).replace(/\{memberId\}/g, ids.member ?? 'none').replace(/\{tableOwner\}/g, tableOwner);
 
   const out: Record<string, unknown> = {};
   for (const probe of probes) {
@@ -177,14 +189,16 @@ export async function snapshot(db: pg.Client, probes: Probe[], people: SnapshotP
       const claims = probe.visitor === 'anon' ? { role: 'anon' } : probe.visitor === 'server' ? { role: 'service_role' }
         : { sub: subs[probe.visitor], email: people[probe.visitor], role: 'authenticated' };
       await db.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify(claims)]);
-      await db.query(`set local role ${probe.visitor === 'anon' ? 'anon' : probe.visitor === 'server' ? 'service_role' : 'authenticated'}`);
+      await db.query(`set local role ${roleOf(probe.visitor)}`);
       let rows: unknown[] = [];
-      for (const s of Array.isArray(probe.sql) ? probe.sql : [probe.sql]) rows = (await db.query(fill(s))).rows;
+      for (const s of Array.isArray(probe.sql) ? probe.sql : [probe.sql]) rows = (await db.query(fill(s, probe.visitor))).rows;
       out[probe.name] = canonical(rows);
     } catch (e) {
       const code = (e as { code?: string }).code;
       if (!code) throw e;     // not the database's answer: a broken connection or a bug here. Never swallow it.
-      out[probe.name] = { error: code };
+      // Only the foundation's own raise (P0001) is compared by its words too: a permission or row-rule message may
+      // name an owner and so legitimately differ, but a raise's text is the foundation's own and must not change.
+      out[probe.name] = code === 'P0001' ? { error: code, message: (e as Error).message } : { error: code };
     } finally {
       await db.query('rollback to savepoint snapshot_probe');
       await db.query('release savepoint snapshot_probe');
@@ -222,11 +236,54 @@ export async function snapshotCoverage(db: pg.Client, probes: Probe[], opts: { s
   return { found, uncovered: found.filter((f) => !named.has(f)), notFound, probesRun: probes.length };
 }
 
-export async function checkSnapshotCoverage(db: pg.Client, probes: Probe[] = FOUNDATION_PROBES): Promise<CheckResult> {
+export async function checkSnapshotCoverage(db: pg.Client, probes: Probe[] = FOUNDATION_PROBES, opts: { schemas?: string[]; publicNames?: string[] } = {}): Promise<CheckResult> {
   const c = lineCollector();
-  const cov = await snapshotCoverage(db, probes);
+  const cov = await snapshotCoverage(db, probes, opts);
   c.expect(`every security-definer function is named by a probe (${cov.found.length - cov.uncovered.length}/${cov.found.length} covered${cov.uncovered.length ? `; not covered: ${cov.uncovered.join(', ')}` : ''})`,
     cov.found.length > 0 && cov.uncovered.length === 0);
   c.expect(`public names not on this database, so not probed (${cov.notFound.length}: ${cov.notFound.join(', ') || 'none'})`, true);
   return c.result('The behaviour snapshot covers every definer function');
+}
+
+// ── Does the answer have substance? ────────────────────────────────────────────────────────────────────
+// Identical emptiness passes a diff, so the BEFORE answers must be seen to say something. A null or false answer
+// is the shape of a function going quietly empty ([{"e":null}], [{"m":false}]), so those are counted apart from
+// answers that are really something, and the ones that must be something are anchored by name.
+export type AnswerKind = 'substantive' | 'null or false' | 'empty' | 'refused';
+export function answerKind(a: unknown): AnswerKind {
+  if (a && typeof a === 'object' && !Array.isArray(a) && 'error' in (a as object)) return 'refused';
+  if (!Array.isArray(a) || a.length === 0) return 'empty';
+  const hollow = a.every((row) => row && typeof row === 'object' && Object.values(row as object).every((v) => v === null || v === false || v === 0 || v === '0'));
+  return hollow ? 'null or false' : 'substantive';
+}
+export function answerCounts(snap: Record<string, unknown>): Record<AnswerKind, number> {
+  const n: Record<AnswerKind, number> = { substantive: 0, 'null or false': 0, empty: 0, refused: 0 };
+  for (const a of Object.values(snap)) n[answerKind(a)]++;
+  return n;
+}
+// Per-function anchors on the BEFORE answers: [probe name, what the answer must contain, in plain words].
+const A = (probe: string, re: RegExp, words: string): [string, RegExp, string] => [probe, re, words];
+export const SUBSTANCE_ANCHORS: [string, RegExp, string][] = [
+  ...['owner', 'admin', 'member'].map((v) => A(`foundation.is_member() as ${v}`, /^\[\{"m":true\}\]$/, `is_member true for the ${v}`)),
+  A('foundation.is_member() as stranger', /^\[\{"m":false\}\]$/, 'is_member false for the stranger'),
+  ...['owner', 'admin', 'member'].map((v) => A(`foundation.directory() as ${v}`, /"name":"Made-up admin".*"name":"Made-up member".*"name":"Made-up owner"/, `the directory names the three made-up guests (and maybe others on the same database) to the ${v}`)),
+  ...['owner', 'admin', 'member'].map((v) => A(`foundation.may_read_member(member) as ${v}`, /^\[\{"m":true\}\]$/, `may_read_member(member) true for the ${v}`)),
+  A('foundation.may_read_member(member) as stranger', /^\[\{"m":false\}\]$/, 'may_read_member(member) false for the stranger'),
+  A('foundation.may_read_member(stranger) as stranger', /^\[\{"m":true\}\]$/, 'may_read_member(own address) true for the stranger'),
+  A('foundation.hook_before_user_created(member) as server', /^\[\{"h":\{\}\}\]$/, 'the bouncer lets a guest in ({})'),
+  A('foundation.hook_before_user_created(stranger) as server', /^\[\{"h":\{"error":\{"http_code":403/, 'the bouncer turns a stranger away (an error object)'),
+  A('foundation_signin.my_verified_email() as owner', /^\[\{"e":"snap-owner@/, 'my_verified_email is the owner\'s address for the owner'),
+  A('foundation.current_email() as member', /^\[\{"e":"snap-member@/, 'current_email is the member\'s address for the member'),
+  A('foundation.add_former_guest() as server', /"former_guests":"2"\}\]$/, 'add_former_guest added a second former guest (an observable effect)'),
+  // The real privacy rule (the world's open rule is dropped inside the probe): own row only, or everyone for owner and admin.
+  A('guest list read (public.members) as member', /^\[\{"email":"snap-member@[^"]+","name":"Made-up member","role":"member"\}\]$/, 'a member reads only their own row'),
+  ...['owner', 'admin'].map((v) => A(`guest list read (public.members) as ${v}`, /^\[.*"email":"snap-admin@.*"email":"snap-member@.*"email":"snap-owner@/, `the ${v} reads at least the three made-up rows`)),
+  A('guest list read (public.members) as stranger', /^\[\]$/, 'a stranger reads no row'),
+  A('the sign-in service may run foundation.hook_before_user_created', /^\[\{"may":true\}\]$/, 'the sign-in service may call the bouncer'),
+  A('the sign-in service may run public.hook_before_user_created', /^\[\{"may":true\}\]$/, 'the sign-in service may call the public bouncer'),
+  A('signed-in visitors may run foundation.may_read_member', /^\[\{"may":true\}\]$/, 'signed-in visitors may call may_read_member'),
+];
+// The anchors that do not hold on this snapshot, each in words ([] when all hold).
+export function substanceFailures(snap: Record<string, unknown>): string[] {
+  return SUBSTANCE_ANCHORS.filter(([name, re]) => !re.test(JSON.stringify(snap[name] ?? 'no answer'))).map(([name, , words]) => `${words} (${name}: ${JSON.stringify(snap[name] ?? 'no answer').slice(0, 90)})`);
 }
