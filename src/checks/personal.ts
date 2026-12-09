@@ -7,12 +7,18 @@ import { join } from 'node:path';
 import { type CheckResult, lineCollector } from './types';
 import { readText } from './files';
 
-const ALLOWED_EMAIL_DOMAINS = ['users.noreply.github.com', 'example.com', 'anthropic.com'];
+// Reserved names (RFC 2606): .invalid and .example can never be a real person's address.
+const ALLOWED_EMAIL_DOMAINS = ['users.noreply.github.com', 'example.com', 'anthropic.com', 'invalid', 'example'];
 const EMAIL = /[A-Za-z0-9._%+-]+@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,})/g;
 // Assembled from parts so this file never matches itself.
 // Supabase secret keys, sign-in tokens (JWTs), private keys, Anthropic API keys, GitHub tokens.
 const SECRET = new RegExp(['sb_' + 'secret_', 'eyJ[A-Za-z0-9_-]{10,}\\.', '-----BEGIN [A-Z ]*' + 'PRIVATE KEY',
-  'sk-' + 'ant-', 'gh' + 'p_[A-Za-z0-9]{30,}', 'github' + '_pat_'].join('|'));
+  'sk-' + 'ant-', 'gh' + 'p_[A-Za-z0-9]{30,}', 'github' + '_pat_',
+  // A migration login's real address with a value after its name (design §5.6): MIGRATE_DATABASE_URL, and the foundation's
+  // FOUNDATION_MIGRATE_DATABASE_URL (which ends the same way). The names alone, in docs, are fine, and so are made-up
+  // addresses on hosts that can never be real (loopback, localhost, example, .invalid) as tests use.
+  'MIGRATE' + '_DATABASE_URL["\']?\\s*[=:]\\s*["\']?postgres(?:ql)?://[^\\s"\'@]*@' +
+    '(?!(?:127\\.0\\.0\\.1|localhost|(?:[\\w-]+\\.)*(?:example(?:\\.(?:com|org|net))?|invalid))(?=[:/\\s"\'?]|$))'].join('|'));
 
 export function isAllowedEmail(address: string): boolean {
   const domain = (address.split('@').pop() ?? '').toLowerCase();

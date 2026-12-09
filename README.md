@@ -35,6 +35,8 @@ The app needs `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_K
 
 The foundation also has a database half: its own migrations, applied with `npm run db:foundation` from the app. See [`docs/database.md`](docs/database.md).
 
+Since 0.6.0 migrations run as limited database logins (one per app, one for the foundation), after one shared gate. Setup and the live steps are a copy-paste phrasebook in [`docs/database.md`](docs/database.md#migration-safety-060-the-live-steps).
+
 ## Upgrade
 
 1. Read the new version's entry in [`CHANGELOG.md`](CHANGELOG.md). Its **Upgrading** line lists every step; when the first number changes, it says so loudly.

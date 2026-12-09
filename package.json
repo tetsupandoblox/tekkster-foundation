@@ -1,6 +1,6 @@
 {
   "name": "tekkster-foundation",
-  "version": "0.5.1",
+  "version": "0.6.0",
   "description": "The reusable floor for small invite-only Next.js + Supabase apps: shared sign-in, member lookup, the gate's helpers, and the checks every app runs.",
   "type": "module",
   "private": false,
@@ -25,6 +25,7 @@
   "scripts": {
     "test": "tsx --test test/*.test.ts",
     "typecheck": "tsc --noEmit",
+    "db:roles": "tsx src/db/roles-cli.ts",
     "release:check": "tsx scripts/release-check.ts",
     "scratch:ping": "tsx scripts/scratch-ping.ts",
     "test:scratch": "tsx scripts/test-scratch.ts"

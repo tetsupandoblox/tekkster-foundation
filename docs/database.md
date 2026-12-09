@@ -47,6 +47,142 @@ Then run the app's preflight. Its "foundation database version" line turns ✅.
 
 **Before upgrading:** an app must not read other people's rows from `public.members` (names come from the directory). Adding, changing and removing guests are still each app's own rules.
 
+## Migration safety (0.6.0): the live steps
+
+**What this is:** from 0.6.0, no migration runs as the database's master account. Each app, and the foundation, gets two roles. `<name>_owner` owns the objects and cannot log in. `<name>_deploy` can log in, holds no rights of its own, and may only step into its owner. One shared gate checks every migration file before anything runs.
+
+**Words used below:**
+- **Master:** the database's all-powerful account (`postgres`). Its address is `SUPABASE_DB_URL`.
+- **Role:** a named set of database rights.
+- **Handover:** giving the objects to the owner roles.
+- **Fingerprint:** a short code computed from a migration file's bytes. It proves the file was not edited after it was applied.
+- **Ledger:** the table that lists which migration files were applied.
+- **Scratch:** the free test database. Nothing is ever saved there.
+
+**Where to type:** all four steps run from an app's folder, in the app's checkout of the migration-safety branch with foundation 0.6.0 installed. The app's `package.json` carries the script:
+
+```
+"db:roles": "tsx node_modules/tekkster-foundation/src/db/roles-cli.ts"
+```
+
+*What this does:* lets the app run the foundation's setup script. Inside the foundation's own folder the script is `"db:roles": "tsx src/db/roles-cli.ts"`. Both must run `roles-cli.ts` directly. A wrapper file that only imports it would exit with "success" and do nothing.
+
+**Every live command** asks you to type `go` first, and runs as one transaction: it completes or leaves nothing behind. **Nothing here prints an address or a password**, except the one password line described in L1. Never paste an address, a password or a project reference into the chat.
+
+**Which steps may fail halfway:** none leave half a job. A refused command says `nothing written` or `nothing applied`.
+
+### 0. First, rehearse on scratch
+
+```
+! cd ~/tetsuapps/tekkster-foundation && npm run test:scratch
+```
+
+*What this does:* on the empty scratch database, in one transaction that is always undone, builds stand-ins for both apps, runs setup, handover, undo, the fingerprints, the stepped-in runner (for an app and for the foundation) and the attack lists.
+*What to look for:* every line starts with a green tick, and the last line says everything was rolled back. Any red cross means stop.
+*Undo:* none needed. Nothing was saved.
+
+**A note on the single commands.** `npm run db:roles -- setup --scratch` can be run alone on scratch: it only needs an empty database. The others cannot be run alone on an empty scratch database, because each scratch run is undone when it ends:
+- `handover --scratch` and `undo --scratch` need the six roles, the sign-in chokepoints and every object in the ownership map to exist first (the foundation's tables, both apps' tables). Setup makes the roles and chokepoints. The foundation's migrations make the foundation's objects. The apps' own tables only exist after their migrations.
+- `fingerprint <owner> --scratch` needs that owner's ledger, which setup makes, and its migration files applied.
+- `new-password <role> --scratch` needs the role, which setup makes.
+
+So the order is always: **setup, then the foundation's migrations (db:foundation), then the apps' migrations, then handover.** `npm run test:scratch` does all of that in one transaction. Use it for the rehearsal.
+
+### L1. Create the roles, the passwords and the sign-in chokepoints
+
+```
+! cd ~/tetsuapps/<app> && npm run db:roles -- setup
+```
+
+*What this does:* creates the six roles, the two sign-in chokepoints, the ledgers' new fingerprint columns, and each owner's "new functions start locked" defaults. Nothing changes hands yet, and nothing uses the chokepoints yet. Running it twice changes nothing.
+*What to look for:* type `go` when asked, then `✅ setup: <n> statement(s), committed.`
+*Undo:* nothing depends on these yet, so leaving them in place is harmless. There is no one-line undo; ask Boswell to write and rehearse a drop script if you ever need one.
+
+Now one password per deploy login. **Run this in your OWN terminal window, not through Claude and not with a `!` in front.** The password is shown once on screen, and it must never enter a chat transcript. Passwords live on the laptop only: never on Vercel, never on GitHub.
+
+```
+cd ~/tetsuapps/<app> && npm run db:roles -- new-password palimpath_deploy
+```
+
+*What this does:* sets a new random password on that one login, and prints one line to paste into the app's `.env.local`.
+*What to look for:* `✅ new-password: 1 statement(s), committed.` and one line starting with the variable's name.
+*Paste it:*
+- `palimpath_deploy` and `vehiclecomparo_deploy` go into their own app's `.env.local` as `MIGRATE_DATABASE_URL`.
+- `foundation_deploy` goes into **both** apps' `.env.local` as `FOUNDATION_MIGRATE_DATABASE_URL` (the same value in both).
+
+Do it once per role: `palimpath_deploy`, `vehiclecomparo_deploy`, `foundation_deploy`.
+*Undo:* run it again for that role. The old password stops working at once, so paste the new line over the old one.
+
+### L2. The foundation switches over to the sign-in chokepoints
+
+```
+! cd ~/tetsuapps/<app> && npm run db:foundation
+```
+
+*What this does:* applies foundation migration 0006, still as master (the ledger has no fingerprints yet). Behaviour is identical for everyone: only the route changes. It also grants the apps' owner roles the few rights they need on the foundation.
+*What to look for:* `✅ applied          0006_signin_chokepoints_and_bridges.sql`, then `Database foundation version: 0.6.0.`
+*Undo:* a new migration that points back. There is no one-line undo.
+
+Then run each app's preflight and look at both live sites.
+
+### L3. Hand over ownership
+
+```
+! cd ~/tetsuapps/<app> && npm run db:roles -- handover
+```
+
+*What this does:* gives every table, view, function and type of the foundation, Palimpath and VehicleComparo to its owner role, and grants the bridges between them, in one transaction.
+*What to look for:* type `go`, then `✅ handover: <n> statement(s), committed.` Then preflight both apps and look at both sites.
+*Undo:*
+
+```
+! cd ~/tetsuapps/<app> && npm run db:roles -- undo
+```
+
+*What the undo does:* hands everything back to master. It was rehearsed on scratch.
+
+**Do not run any app's migrations between L3 and L4.** Do L4 in the same sitting.
+
+### L4. Fingerprint the ledgers, then switch the apps
+
+```
+! cd ~/tetsuapps/<app> && npm run db:roles -- fingerprint foundation
+! cd ~/tetsuapps/<app> && npm run db:roles -- fingerprint palimpath
+! cd ~/tetsuapps/<app> && npm run db:roles -- fingerprint vehiclecomparo
+```
+
+*What this does:* fills in each applied migration's fingerprint from the file on disk. It refuses if any applied file is missing or no longer matches what was applied.
+*What to look for:* `✅ fingerprint: <n> statement(s), committed.` for each.
+*Undo:* none needed. A fingerprint only describes a file that was already applied.
+
+Then, in each app: change the foundation pin to `#v0.6.0`, run `npm install`, and run its migrate once.
+
+```
+! cd ~/tetsuapps/<app> && npm run db:migrate
+```
+
+*What this does:* logs in as the app's own deploy login, checks that every applied file still matches its fingerprint, and applies nothing.
+*What to look for:* `Done: 0 applied now, <n> already there`.
+*Undo:* change the pin back to the old tag and run `npm install`.
+
+From now on `npm run db:foundation` also uses the foundation's own login when it finds fingerprints in the ledger:
+- *What to look for:* `Ran as the foundation's own login`.
+- If `FOUNDATION_MIGRATE_DATABASE_URL` is missing it refuses, and never falls back to master.
+- It also refuses if that variable holds a master address or another app's login.
+
+### After each step
+
+Run both apps' preflight, then look at both live sites yourself before the next step.
+
+### If something says no
+
+- `nothing applied: … the master account` → the variable holds the master address. Paste the deploy line from `new-password` instead.
+- `nothing applied: … another owner's deploy login` → the wrong app's address is in `.env.local`.
+- `… has changed since it was applied` → an applied file was edited. Put it back; make the change in a new file.
+- `… is new but was inserted before an applied migration` → rename the new file so it sorts after the last applied one.
+- `… not fingerprinted yet: run db:roles --fingerprint` → L4's fingerprint step has not run for that owner.
+- `the gate refused …` → a migration file reaches outside its own area. Nothing was applied.
+
 ## If something says no
 
 - `nothing applied: … different projects` → one of the two addresses in `.env.local` was pasted from another project. Fix it, and never share the file.

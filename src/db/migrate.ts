@@ -31,6 +31,15 @@ const LEDGER = `
 // The version comparison lives in src/version.ts (pure), and is re-exported here for older imports.
 export { newerVersion };
 
+// Writes foundation.installed (only ever raising the version). Run inside a transaction the caller holds: the
+// master path's step, and the deploy path's (stepped into foundation_owner, which owns the table after the handover).
+export async function recordInstalledVersion(db: pg.Client, version: string): Promise<void> {
+  const cur = (await db.query('select version from foundation.installed')).rows[0]?.version as string | undefined;
+  if (!cur || newerVersion(version, cur))
+    await db.query(`insert into foundation.installed (only_row, version) values (true, $1)
+      on conflict (only_row) do update set version = excluded.version, installed_at = now()`, [version]);
+}
+
 export async function applyFoundationMigrations(
   db: pg.Client,
   opts: { version: string; dir?: string; mode?: 'commit' | 'caller'; upTo?: string },
@@ -79,12 +88,7 @@ export async function applyFoundationMigrations(
     }
     applied.push(file);
   }
-  if (!partial) await step(async () => {
-    const cur = (await db.query('select version from foundation.installed')).rows[0]?.version as string | undefined;
-    if (!cur || newerVersion(opts.version, cur))
-      await db.query(`insert into foundation.installed (only_row, version) values (true, $1)
-        on conflict (only_row) do update set version = excluded.version, installed_at = now()`, [opts.version]);
-  });
+  if (!partial) await step(async () => { await recordInstalledVersion(db, opts.version); });
   if (callerPath !== null) await db.query("select set_config('search_path', $1, true)", [callerPath]);
   return { applied, already };
 }

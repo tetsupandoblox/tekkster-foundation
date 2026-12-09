@@ -19,6 +19,8 @@ import { join } from 'node:path';
 import type pg from 'pg';
 import { handoverSql, OWNERS, OWNERSHIP, setupSql, undoSql, type Owner, type OwnershipMap } from '../src/db/index';
 import { checkMigrationSafety } from '../src/checks/migration-safety';
+import { recordInstalledVersion } from '../src/db/migrate';
+import { FOUNDATION_LEDGER } from '../src/db/foundation-run';
 import { afterFileProblem, fileStepSql, fingerprintProblemsIn, snapshotOf } from '../src/db/run';
 
 type Expect = (label: string, pass: boolean) => void;
@@ -351,6 +353,7 @@ export async function rolesRehearsal(db: pg.Client, expect: Expect): Promise<voi
     } finally { await db.query('rollback to savepoint stepped'); }
 
     await runnerOnScratch(db, expect);
+    await foundationRunnerOnScratch(db, expect);
   } catch (e) {
     expect(`db:roles over the whole ownership map (${(e as Error).message})`, false);
   } finally { await db.query('rollback to savepoint fullmap'); }
@@ -436,6 +439,59 @@ async function runnerOnScratch(db: pg.Client, expect: Expect) {
     expect(`the runner's database path on scratch (${(e as Error).message})`, false);
   } finally {
     await db.query('rollback to savepoint runner');
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// Task 8: db:foundation's deploy path on scratch. After the handover the foundation's files run as
+// foundation_deploy, stepped into foundation_owner, through the same statements applyAppMigrations builds
+// (fileStepSql with owner 'foundation', its policy FOUNDATION_POLICY on the gate side), and foundation.installed is
+// then written by recordInstalledVersion (the very function applyFoundationAsDeploy calls) stepped in the same way.
+// Same stand-ins as runnerOnScratch: its begin/commit are a savepoint and its release, and the real login is
+// Task 11's proof.
+async function foundationRunnerOnScratch(db: pg.Client, expect: Expect) {
+  const step = fileStepSql('foundation', FOUNDATION_LEDGER);
+  const dir = mkdtempSync(join(tmpdir(), 'scratch-foundation-runner-'));
+  await db.query('savepoint foundation_runner');
+  try {
+    writeFileSync(join(dir, '0001_t.sql'), 'create table foundation.scratch_runner_t (a int primary key);\ninsert into foundation.scratch_runner_t values (1);\n');
+    const f = snapshotOf(dir)[0];
+    const path = (await db.query('show search_path')).rows[0].search_path as string;
+    await db.query('grant foundation_deploy to postgres with set true, inherit false');
+    await db.query('set local role foundation_deploy');
+    const tx = async (sql: string) => {
+      if (sql === 'begin') return db.query('savepoint fstep');
+      if (sql === 'commit') {
+        await db.query('release savepoint fstep');
+        await db.query('set local role foundation_deploy');
+        return db.query(`select set_config('search_path', $1, true)`, [path]);
+      }
+      return db.query(sql);
+    };
+    for (const sql of step.enter) await tx(sql);
+    const before = (await db.query(step.check)).rows[0];
+    await db.query(f.bytes.toString('utf8'));
+    const after = (await db.query(step.check)).rows[0];
+    const problem = afterFileProblem(before, after, step.expectedRole);
+    await db.query(step.record, [f.file, f.sha256, step.appliedBy]);
+    // foundation.installed, as the deploy path writes it: its own transaction, stepped in, empty search path.
+    await tx('commit');
+    for (const sql of ['begin', 'set local role foundation_owner', "set local search_path = ''"]) await tx(sql);
+    const who = (await db.query('select current_user as u')).rows[0].u as string;
+    await recordInstalledVersion(db, '99.0.0');
+    await tx('commit');
+    await db.query('set local role postgres');
+    const row = (await db.query(`select pg_get_userbyid(c.relowner) as o, (select count(*) from foundation.scratch_runner_t) as n,
+        (select version from foundation.installed) as v,
+        (select applied_by || ' ' || left(fingerprint, 8) from foundation.applied_migrations where filename = $1) as led
+      from pg_class c where c.oid = 'foundation.scratch_runner_t'::regclass`, [f.file])).rows[0];
+    expect(`db:foundation's deploy path runs stepped in: the file ran as ${before.role} (${problem ?? 'no problem'}), its table is owned by ${row.o}, the ledger row says ${row.led}, and foundation.installed was written as ${who} (now ${row.v})`,
+      before.role === 'foundation_owner' && problem === null && row.o === 'foundation_owner' && Number(row.n) === 1 &&
+      row.led === `foundation_deploy ${f.sha256.slice(0, 8)}` && who === 'foundation_owner' && row.v === '99.0.0');
+  } catch (e) {
+    expect(`the foundation's deploy path on scratch (${(e as Error).message})`, false);
+  } finally {
+    await db.query('rollback to savepoint foundation_runner');
     rmSync(dir, { recursive: true, force: true });
   }
 }
