@@ -7,10 +7,11 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  afterFileProblem, appOptionsProblem, deployAddressProblem, fileStepSql, fingerprintProblems, fingerprintProblemsIn, planMigrations,
+  afterFileProblem, appOptionsProblem, beforeTheGateProblems, deployAddressProblem, fileStepSql, fingerprintProblems, fingerprintProblemsIn, planMigrations,
   sha256Of, snapshotOf, snapshotProblems, untilFromArgv,
 } from '../src/db/run.ts';
 import * as db from '../src/db/index.ts';
+import { applyAppMigrations } from '../src/db/app-migrate.ts';
 
 // ---- planMigrations: VehicleComparo's cases, moved with it (stamps plan final review, finding C1) ----
 
@@ -168,6 +169,76 @@ test('before the file, the step-in itself must have worked', () => {
 
 test('the check statement reads the role and the transaction id', () => {
   assert.equal(fileStepSql('palimpath', 'palimpath_ops.applied_migrations').check, 'select current_user as role, pg_current_xact_id()::text as tx');
+});
+
+// ---- review fix round 1 ----
+
+// 2. The deploy login has no rights of its own: the ledger is read stepped into the owner, like every file.
+test('the ledger is read stepped into the owner (deploy holds no rights of its own)', () => {
+  const s = fileStepSql('palimpath', 'palimpath_ops.applied_migrations');
+  assert.deepEqual(s.readLedger, [...s.enter, 'select filename, fingerprint from palimpath_ops.applied_migrations', 'commit']);
+  assert.deepEqual(s.readLedger.slice(0, 2), ['begin', 'set local role palimpath_owner']);
+});
+
+// 1. A before-the-gate file was skipped by the gate, so it may never be applied by the runner: it must already
+// be in the ledger. One manifest line with a new file's own fingerprint would otherwise bypass the gate.
+test('a before-the-gate file already in the ledger: no problem', () => {
+  assert.deepEqual(beforeTheGateProblems(['0001_a.sql', '0002_b.sql'], new Set(['0001_a.sql', '0002_b.sql', '0003_c.sql'])), []);
+  assert.deepEqual(beforeTheGateProblems([], new Set()), []);
+});
+
+test('a before-the-gate file never applied here: refused, naming it', () => {
+  const p = beforeTheGateProblems(['0001_a.sql', '0009_new.sql'], new Set(['0001_a.sql']));
+  assert.equal(p.length, 1);
+  assert.match(p[0], /0009_new\.sql/);
+  assert.match(p[0], /listed as before the gate but never applied here: run it by hand via the master phrasebook, or remove it from the manifest/);
+});
+
+// 4. "The runner refuses before running anything" (Review Focus 2), pinned in order, with no database. Each test
+// runs from an empty folder (no .env.local to load) and puts the environment and folder back afterwards.
+async function inEmptyFolder(env: Record<string, string | undefined>, fn: () => Promise<void>) {
+  const cwd = process.cwd(), saved = Object.fromEntries(Object.keys(env).map((k) => [k, process.env[k]]));
+  process.chdir(mkdtempSync(join(tmpdir(), 'tf-run-cwd-')));
+  for (const [k, v] of Object.entries(env)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+  try { await fn(); } finally {
+    process.chdir(cwd);
+    for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+  }
+}
+const PAL = { own: ['palimpath', 'palimpath_ops'], reads: ['foundation'] };
+const UNSET = 'TF_RUN_TEST_NEVER_SET_URL';
+
+test('the master address in MIGRATE_DATABASE_URL: refused before connecting', async () => {
+  // An unreachable port: had it tried to connect, the error would be "couldn't reach", not the master account.
+  await inEmptyFolder({ MIGRATE_DATABASE_URL: 'postgresql://postgres.abc:pw@127.0.0.1:1/postgres' }, async () => {
+    const clean = dir({ '0001_a.sql': A });
+    await assert.rejects(applyAppMigrations({ dir: clean, policy: PAL, owner: 'palimpath', ledger: 'palimpath_ops.applied_migrations' }), /the master account/);
+  });
+});
+
+test("another owner's deploy address: refused before connecting", async () => {
+  await inEmptyFolder({ MIGRATE_DATABASE_URL: 'postgresql://vehiclecomparo_deploy.abc:pw@127.0.0.1:1/postgres' }, async () => {
+    await assert.rejects(applyAppMigrations({ dir: dir({ '0001_a.sql': A }), policy: PAL, owner: 'palimpath', ledger: 'palimpath_ops.applied_migrations' }), /another owner's/);
+  });
+});
+
+test('a gate failure: refused before the address is even read', async () => {
+  await inEmptyFolder({ [UNSET]: undefined }, async () => {
+    const opts = { policy: PAL, owner: 'palimpath', ledger: 'palimpath_ops.applied_migrations', urlVar: UNSET };
+    // Control: with a clean folder, the missing variable is what stops it (so the variable would be read)...
+    await assert.rejects(applyAppMigrations({ ...opts, dir: dir({ '0001_a.sql': A }) }), new RegExp(`${UNSET} is empty`));
+    // ...and with a failing file, the gate stops it first.
+    const err = await applyAppMigrations({ ...opts, dir: dir({ '0001_a.sql': 'delete from foundation.members;' }) }).then(() => null, (e: Error) => e);
+    assert.ok(err, 'expected a refusal');
+    assert.match(err.message, /the gate refused/);
+    assert.doesNotMatch(err.message, /is empty/);
+  });
+});
+
+test('bad names: refused before the gate or the address', async () => {
+  await inEmptyFolder({ [UNSET]: undefined }, async () => {
+    await assert.rejects(applyAppMigrations({ dir: dir({ '0001_a.sql': 'delete from foundation.members;' }), policy: PAL, owner: 'pal;x', ledger: 'ops.applied_migrations', urlVar: UNSET }), /owner must be/);
+  });
 });
 
 // ---- the address: only this owner's deploy login ----

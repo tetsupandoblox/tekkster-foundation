@@ -119,14 +119,25 @@ export function appOptionsProblem(o: { owner: string; ledger: string }): string 
 export function fileStepSql(owner: string, ledger: string) {
   const problem = appOptionsProblem({ owner, ledger });
   if (problem) throw new Error(problem);
+  const enter = ['begin', `set local role ${owner}_owner`, "set local search_path = ''"];
   return {
-    enter: ['begin', `set local role ${owner}_owner`, "set local search_path = ''"],
+    enter,
+    // The deploy login holds no rights of its own, so even the ledger is read stepped into the owner.
+    readLedger: [...enter, `select filename, fingerprint from ${ledger}`, 'commit'],
     expectedRole: `${owner}_owner`,
     // Run before and after the file: who we are, and which transaction we're in (its own id, never reused).
     check: 'select current_user as role, pg_current_xact_id()::text as tx',
     record: `insert into ${ledger} (filename, fingerprint, applied_by) values ($1, $2, $3)`,
     appliedBy: `${owner}_deploy`,
   };
+}
+
+// The gate skips a before-the-gate file while its bytes match, unjudged, so the runner may never apply one: it
+// must already be in the ledger. (Otherwise one manifest line holding a new file's own fingerprint would carry
+// it past the gate.)
+export function beforeTheGateProblems(skipped: string[], done: Set<string>): string[] {
+  return skipped.filter((f) => !done.has(f)).map((f) =>
+    `${f} is listed as before the gate but never applied here: run it by hand via the master phrasebook, or remove it from the manifest`);
 }
 
 // Compares the check before the file with the check after it. A file that ends the transaction (a top-level

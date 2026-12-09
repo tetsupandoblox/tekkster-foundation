@@ -456,6 +456,14 @@ const HOSTILE_R6: [string, string][] = [
   ['rollback after an exception handler', 'do $$ begin perform 1; exception when others then rollback; end $$;'],
   ['commit after a comment', 'create table palimpath.a (id int);/* x */commit;'],
   ['commit on its own line, odd spacing', 'create table palimpath.a (id int)\n;\n\tcommit\n;'],
+  // Task 2 review, fix round 1: a top-level end; (outside every $…$ body, "end" as a statement's first word).
+  ['a top-level end; (the reviewer\'s probe)', 'create table palimpath.a (id int); end; create table palimpath.b (id int);'],
+  ['a top-level end at the very start', 'end; create table palimpath.b (id int);'],
+  ['a top-level end, odd spacing', 'create table palimpath.a (id int)\n;\n\t end \n;'],
+  ['a top-level end after a comment', 'create table palimpath.a (id int); /* x */ end;'],
+  ['a top-level end and chain', 'create table palimpath.a (id int); end and chain;'],
+  ['a top-level end after a $$ body', 'do $$ begin perform 1; end $$; end;'],
+  ['a top-level end with no semicolon, last in the file', 'create table palimpath.a (id int); end'],
 ];
 for (const [what, sql] of HOSTILE_R6)
   test(`review round 6, refused (transaction control): ${what}`, () =>
@@ -472,6 +480,11 @@ const ALLOWED_R6 = [
   'create table palimpath.t ("commit" int, "release" text, "abort" bool, "savepoint" int);',
   'create table palimpath.c (id int, commit_note text, released_at timestamptz, rollback_reason text);',
   'select t.commit, t.release from palimpath.t t;',
+  // end inside a statement, or inside a $…$ body, is not a top-level end.
+  'select case when true then 1 else 0 end;',
+  'select case when true then 1 else 0 end as x;\nselect 2;',
+  'create table palimpath.t (id int, "end" int, end_date date);',
+  "create function palimpath.f() returns int language plpgsql set search_path = '' as $f$\nbegin\n  case when true then return 1; end case;\nend;\n$f$;",
 ];
 for (const sql of ALLOWED_R6)
   test(`review round 6, allowed: ${sql.slice(0, 90)}`, () => assert.deepEqual(failuresOf(sql), []));

@@ -157,6 +157,19 @@ function isAllowedDoShape(code: string, from: number): boolean {
   return i >= code.length || code[i] === ';';
 }
 
+// The top-level statements of code (comments gone, strings blanked, names masked), each $…$ body replaced by a
+// space, split at every ; outside a body. Used to see what a statement starts with (rule 12's top-level end).
+function topLevelStatements(code: string): string[] {
+  let out = '';
+  for (let i = 0; i < code.length; i++) {
+    const q = quotedAt(code, i);
+    if (!q) { out += code[i]; continue; }
+    out += q.kind === 'dollar' ? ' ' : code.slice(i, q.end);
+    i = q.end - 1;
+  }
+  return out.split(';');
+}
+
 // The same SQL with every $tag$ delimiter (opening and closing, at every depth) turned to spaces, so a $ left
 // behind is only ever part of a name.
 function blankDollarTags(sql: string): string {
@@ -423,12 +436,15 @@ export function fence(dir: string, policy: MigrationPolicy): { checked: number; 
 
     // 12. The runner owns the transaction: one file, one transaction, stepped into the owner. A migration that
     // commits, rolls back, or opens or ends its own would split that bracket. Read in bodies too (a DO block or
-    // procedure that commits is refused; none exist). Bare begin / end; stay allowed: plpgsql blocks use them,
-    // and the runner's after-file check catches a top-level end;. A qualified column (t.commit), a "quoted name"
-    // and a temp table's "on commit" are names, not statements.
+    // procedure that commits is refused; none exist). Bare begin / end; inside a $…$ body stay allowed: plpgsql
+    // blocks use them. Outside every body, "end" as a statement's first word is always transaction control (a
+    // case … end never starts a statement); the runner's after-file check stays as the backstop. A qualified
+    // column (t.commit), a "quoted name" and a temp table's "on commit" are names, not statements.
     for (const m of code.matchAll(TRANSACTION_CONTROL))
       if (!insideQuotedName(code, m.index!))
         fail(`uses "${m[1].toLowerCase().replace(/\s+/g, ' ')}" (the runner owns the transaction: a migration never commits, rolls back, or opens or ends its own)`);
+    if (topLevelStatements(code).some((s) => /^\s*end\b/i.test(s)))
+      fail('uses a top-level "end" (the runner owns the transaction: a migration never commits, rolls back, or opens or ends its own)');
   }
   return { checked, skipped, failures };
 }

@@ -10,7 +10,7 @@
 import { connectTo, describeDbError, envValue } from './connect';
 import { fence, type MigrationPolicy } from './fence';
 import {
-  afterFileProblem, appOptionsProblem, deployAddressProblem, fileStepSql, fingerprintProblemsIn, planMigrations, snapshotOf,
+  afterFileProblem, appOptionsProblem, beforeTheGateProblems, deployAddressProblem, fileStepSql, fingerprintProblemsIn, planMigrations, snapshotOf,
   snapshotProblems, untilFromArgv,
 } from './run';
 
@@ -44,13 +44,24 @@ export async function applyAppMigrations(opts: {
     const who = (await db.query('select current_user as u')).rows[0].u as string;
     if (who !== deploy) throw new Error(`nothing applied: logged in as ${who}, not ${deploy}`);
 
-    // 4. The applied files are still the files that were applied.
-    const ledger = (await db.query(`select filename, fingerprint from ${opts.ledger}`)).rows as { filename: string; fingerprint: string | null }[];
-    const problems = fingerprintProblemsIn(snapshot, opts.dir, ledger);
+    // 4. The applied files are still the files that were applied, and every file the gate skipped as before the
+    // gate is among them (the runner never applies a file the gate didn't judge).
+    // Read stepped into the owner (deploy holds no rights of its own), in a short transaction of its own.
+    let ledger: { filename: string; fingerprint: string | null }[] = [];
+    try {
+      for (const sql of step.readLedger) {
+        const r = await db.query(sql);
+        if (/^select/.test(sql)) ledger = r.rows;
+      }
+    } catch (e) {
+      await db.query('rollback').catch(() => {});
+      throw e;
+    }
+    const done = new Set(ledger.map((r) => r.filename));
+    const problems = [...fingerprintProblemsIn(snapshot, opts.dir, ledger), ...beforeTheGateProblems(gate.skipped, done)];
     if (problems.length) throw new Error(`nothing applied: ${problems.join('; ')}`);
 
     // 5. One live step at a time.
-    const done = new Set(ledger.map((r) => r.filename));
     const files = snapshot.map((f) => f.file);
     const bytesOf = new Map(snapshot.map((f) => [f.file, f]));
     const plan = planMigrations(files, done, opts.until);
