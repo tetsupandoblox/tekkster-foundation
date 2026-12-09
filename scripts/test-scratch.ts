@@ -2,7 +2,7 @@
 // Supabase project takes (spec §6.3 rule 6). Everything happens in ONE transaction that is always rolled
 // back, so the scratch database is left exactly as it was. Run: npm run test:scratch
 import { readFileSync } from 'node:fs';
-import { addMadeUpSignIn, applyFoundationMigrations, handoverSql, openScratch, OWNERSHIP, PUBLIC_WRAPPERS, setupSql } from '../src/db/index';
+import { addMadeUpSignIn, applyFoundationMigrations, handoverSql, openScratch, OWNERSHIP, PUBLIC_WRAPPERS, setupSql, undoSql } from '../src/db/index';
 import { checkFoundationDatabase, checkFoundationIdentity, type CheckResult } from '../src/checks/index';
 
 const VERSION = JSON.parse(readFileSync('package.json', 'utf8')).version as string;
@@ -212,6 +212,9 @@ async function main() {
         ...['palimpath_owner', 'vehiclecomparo_owner'].flatMap((r) =>
           ['foundation.is_member()', 'foundation.my_member()', 'foundation.current_email()', 'foundation.directory()']
             .map((f): [string, string] => [r, `has_function_privilege('${r}', '${f}', 'execute')`])),
+        // The foundation's public wrappers, which VehicleComparo's own functions call (Palimpath's don't).
+        ...['public.current_email()', 'public.my_member()']
+          .map((f): [string, string] => ['vehiclecomparo_owner', `has_function_privilege('vehiclecomparo_owner', '${f}', 'execute')`]),
       ];
       const granted = (await db.query(`select ${BRIDGES.map(([, q], i) => `${q} as b${i}`).join(', ')}`)).rows[0];
       const missing = BRIDGES.filter((_, i) => granted[`b${i}`] !== true).map(([, q]) => q.replace(/has_\w+_privilege\(|\)$/g, ''));
@@ -220,8 +223,10 @@ async function main() {
       // has no member-ID foreign keys.
       const wider = (await db.query(`select has_table_privilege('vehiclecomparo_owner', 'foundation.members', 'select') as vc_read,
           has_table_privilege('palimpath_owner', 'foundation.members', 'select') as pp_read,
-          has_table_privilege('palimpath_owner', 'foundation.members', 'references') as pp_refs`)).rows[0];
-      expect(`no app owner may read the guest list; Palimpath may not reference it (${JSON.stringify(wider)})`, !wider.vc_read && !wider.pp_read && !wider.pp_refs);
+          has_table_privilege('palimpath_owner', 'foundation.members', 'references') as pp_refs,
+          has_function_privilege('palimpath_owner', 'public.current_email()', 'execute') or has_function_privilege('palimpath_owner', 'public.my_member()', 'execute') as pp_wrappers`)).rows[0];
+      expect(`no app owner may read the guest list; Palimpath may not reference it, nor call the public wrappers (${JSON.stringify(wider)})`,
+        !wider.vc_read && !wider.pp_read && !wider.pp_refs && !wider.pp_wrappers);
     } catch (e) {
       expect(`0006's route and bridges (${(e as Error).message})`, false);
     }
@@ -336,6 +341,42 @@ async function main() {
     } catch (e) {
       expect(`the route as foundation_owner (${(e as Error).message})`, false);
     } finally { await db.query('rollback to savepoint handed'); }
+    // The adopted guest-list functions the apps call (design §5.3): VehicleComparo's, so absent from an empty
+    // database. Stand-ins shaped like its 0002 (security definer, execute revoked from everyone but signed-in
+    // visitors) let the handover's bridge, and undo's, be rehearsed here.
+    await db.query('savepoint adopted');
+    try {
+      const ADOPTED = ['public.is_member()', 'public.can_administer()'];
+      const none = { foundation: [], palimpath: [], vehiclecomparo: [] };
+      const map = { schemas: { ...none, foundation: ['foundation'] }, publicObjects: { ...none, foundation: [...PUBLIC_WRAPPERS, 'is_member', 'can_administer'] }, ledgers: OWNERSHIP.ledgers };
+      const bridged = async () => (await db.query(`select f, has_function_privilege('palimpath_owner', f::regprocedure, 'execute') as pp,
+          has_function_privilege('vehiclecomparo_owner', f::regprocedure, 'execute') as vc, pg_get_userbyid(p.proowner) as owner
+        from unnest($1::text[]) f join pg_proc p on p.oid = f::regprocedure order by f`, [ADOPTED])).rows;
+      for (const [name, role] of [['is_member', "true"], ['can_administer', "false"]]) {
+        await db.query(`create function public.${name}() returns boolean language sql stable security definer set search_path = '' as $f$ select ${role} $f$`);
+        await db.query(`revoke execute on function public.${name}() from public, anon`);
+        await db.query(`grant execute on function public.${name}() to authenticated`);
+      }
+      const before = await bridged();
+      for (const s of handoverSql(map)) await db.query(s);
+      const after = await bridged();
+      expect(`the handover adopts ${after.length}/2 guest-list functions and bridges both app owners onto them (before: ${before.filter((r) => r.pp || r.vc).length} bridged; after: ${after.map((r) => `${r.f} ${r.owner} pp=${r.pp} vc=${r.vc}`).join(', ')})`,
+        before.length === 2 && before.every((r) => !r.pp && !r.vc) && after.length === 2 && after.every((r) => r.owner === 'foundation_owner' && r.pp && r.vc));
+      // Run again: nothing changes, nothing fails.
+      for (const s of handoverSql(map)) await db.query(s);
+      const acl = async () => (await db.query(`select string_agg(proacl::text, ' ' order by oid) as a from pg_proc where oid = any ($1::regprocedure[])`, [ADOPTED])).rows[0].a;
+      const once = await acl();
+      for (const s of handoverSql(map)) await db.query(s);
+      expect('a second handover changes nothing on them', once === await acl());
+      for (const s of undoSql(map)) await db.query(s);
+      const undone = await bridged();
+      expect(`undo takes the bridge back and returns them to postgres (${undone.map((r) => `${r.f} ${r.owner} pp=${r.pp} vc=${r.vc}`).join(', ')})`,
+        undone.length === 2 && undone.every((r) => r.owner === 'postgres' && !r.pp && !r.vc));
+      for (const s of undoSql(map)) await db.query(s);
+      expect('a second undo changes nothing and fails nothing', JSON.stringify(await bridged()) === JSON.stringify(undone));
+    } catch (e) {
+      expect(`the adopted guest-list functions' bridge (${(e as Error).message})`, false);
+    } finally { await db.query('rollback to savepoint adopted'); }
 
     // The private guest list (0.4.0): an email is seen only by its owner and by the people who manage the list.
     await db.query('savepoint private');

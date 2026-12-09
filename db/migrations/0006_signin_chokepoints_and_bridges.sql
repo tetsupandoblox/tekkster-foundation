@@ -48,3 +48,9 @@ grant usage on schema foundation to palimpath_owner, vehiclecomparo_owner;
 grant references on foundation.members to vehiclecomparo_owner;
 grant execute on function foundation.is_member(), foundation.my_member(), foundation.current_email(), foundation.directory()
   to palimpath_owner, vehiclecomparo_owner;
+-- The public wrappers: VehicleComparo's own functions call them (Palimpath's don't). Only signed-in visitors may
+-- run them otherwise (0001).
+grant execute on function public.current_email(), public.my_member() to vehiclecomparo_owner;
+-- The adopted guest-list functions (public.is_member(), public.can_administer()) are VehicleComparo-born: they
+-- don't exist on an empty database, so their bridge is granted by db:roles' handover, as their new owner
+-- (src/db/roles.ts), not here.

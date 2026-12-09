@@ -276,8 +276,41 @@ begin
   end if;
 end $unbridge$`;
 
+// The adopted guest-list functions the apps call (design §5.2, §5.3), by their full signature. VehicleComparo
+// wrote them and revoked execute from everyone but signed-in visitors, so once each app's own functions belong to
+// its owner role, those that call these need the bridge. No foundation migration can grant it: on an empty
+// database they don't exist. So their new owner grants it here, right after adopting them, as itself.
+// Each is skipped where it doesn't exist (scratch, a future app's own database) or isn't foundation_owner's (yet),
+// and where both app owners already hold it: a second run changes nothing.
+const ADOPTED_CALLED = ['public.is_member()', 'public.can_administer()'];
+const ADOPTED_LOOP = (body: string) => `declare
+  f text;
+  p regprocedure;
+begin
+  foreach f in array array[${ADOPTED_CALLED.map((f) => `'${f}'`).join(', ')}] loop
+    if to_regprocedure(f) is not null then
+      p := to_regprocedure(f);
+      if exists (select 1 from pg_proc where oid = p and proowner = to_regrole('foundation_owner'))${body}
+      end if;
+    end if;
+  end loop;
+end`;
+const ADOPTED_BRIDGE = [
+  'set role foundation_owner',
+  `do $adopted$
+${ADOPTED_LOOP(`
+         and not (has_function_privilege('palimpath_owner', p, 'execute') and has_function_privilege('vehiclecomparo_owner', p, 'execute')) then
+        execute format('grant execute on function %s to palimpath_owner, vehiclecomparo_owner', p);`)} $adopted$`,
+  'reset role',
+];
+// Undo takes back exactly that grant, while foundation_owner still owns each one (so undo before any handover, or
+// twice, changes nothing), as master holding foundation_owner's rights (so it is revoked as the grantor).
+const ADOPTED_UNBRIDGE = `do $unadopted$
+${ADOPTED_LOOP(` then
+        execute format('revoke execute on function %s from palimpath_owner, vehiclecomparo_owner', p);`)} $unadopted$`;
+
 export function handoverSql(map: OwnershipMap): string[] {
-  return [...entriesSql(map, (o) => `${o}_owner`), ...CHOKEPOINT_BRIDGE];
+  return [...entriesSql(map, (o) => `${o}_owner`), ...CHOKEPOINT_BRIDGE, ...ADOPTED_BRIDGE];
 }
 
 // Master may step into each owner but doesn't inherit its rights, and changing an owned object's owner needs
@@ -287,6 +320,7 @@ export function undoSql(map: OwnershipMap): string[] {
   return [
     ...OWNERS.map((o) => `grant ${o}_owner to postgres with inherit true`),
     CHOKEPOINT_UNBRIDGE,
+    ADOPTED_UNBRIDGE,
     ...entries,
     ...OWNERS.map((o) => `grant ${o}_owner to postgres with inherit false`),
   ];

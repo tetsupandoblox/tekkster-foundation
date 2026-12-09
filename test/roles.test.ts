@@ -225,7 +225,7 @@ test('handover names every entry of the map exactly once, each handed to its own
     for (const n of OWNERSHIP.publicObjects[o]) assert.equal(count(sql, `'${n}'`), 1, `public.${n}`);
   }
   // One statement per entry, each naming its owner as the target.
-  const stmts = handoverSql(OWNERSHIP).filter((x) => x.startsWith('do '));
+  const stmts = handoverSql(OWNERSHIP).filter((x) => x.startsWith('do $handover$'));
   assert.equal(stmts.length, owned(OWNERSHIP).length);
   for (const o of OWNERS)
     for (const n of [...OWNERSHIP.schemas[o], ...OWNERSHIP.publicObjects[o]]) {
@@ -247,7 +247,7 @@ test('handover resolves names at run time and refuses a name that matches no obj
 });
 
 test('undo mirrors the handover: the same entries, in the same order, back to postgres', () => {
-  const h = handoverSql(OWNERSHIP).filter((s) => s.startsWith('do ')), u = undoSql(OWNERSHIP);
+  const h = handoverSql(OWNERSHIP).filter((s) => s.startsWith('do $handover$')), u = undoSql(OWNERSHIP);
   const entries = u.filter((s) => s.startsWith('do $handover$'));
   assert.equal(entries.length, h.length);
   entries.forEach((s, i) => assert.equal(s, h[i].replace(/target constant text := '\w+_owner'/, "target constant text := 'postgres'")));
@@ -404,4 +404,47 @@ test('parseRolesArgs: the five commands, --scratch, and new-password names a dep
   for (const bad of [[], ['drop'], ['new-password'], ['new-password', 'postgres'], ['fingerprint'], ['fingerprint', 'other'], ['setup', 'extra'], ['setup', '--live'],
     ['fingerprint', 'palimpath', 'extra'], ['new-password', 'palimpath_deploy', '--live'], ['handover', '--scratch', '--force']])
     assert.ok('problem' in parseRolesArgs(bad), JSON.stringify(bad));
+});
+
+// The adopted guest-list functions the apps call (design §5.2, §5.3): VehicleComparo wrote them, so no foundation
+// migration can grant on them (they don't exist on an empty database). Their new owner grants the bridge in the
+// handover, right after adopting them; skipped where they don't exist.
+const ADOPTED_CALLED = ['is_member', 'can_administer'];
+
+test('the adopted functions the apps call are adopted ones (ADOPTED_PUBLIC), and named by their full signature', () => {
+  for (const f of ADOPTED_CALLED) assert.ok(ADOPTED_PUBLIC.includes(f), f);
+  const at = handoverSql(OWNERSHIP).findIndex((s) => s.startsWith('do $adopted$'));
+  const a = handoverSql(OWNERSHIP)[at];
+  for (const f of ADOPTED_CALLED) assert.match(a, new RegExp(`'public\\.${f}\\(\\)'`));
+});
+
+test('handover grants execute on the adopted functions to both app owners, as foundation_owner, after they have moved', () => {
+  const h = handoverSql(OWNERSHIP);
+  const at = h.findIndex((s) => s.startsWith('do $adopted$'));
+  assert.ok(at > 0, 'the adopted bridge is there');
+  assert.equal(h[at - 1], 'set role foundation_owner', 'granted as the new owner');
+  assert.equal(h[at + 1], 'reset role');
+  const a = h[at];
+  assert.match(a, /grant execute on function %s to palimpath_owner, vehiclecomparo_owner/);
+  assert.equal((a.match(/\bgrant\b/g) ?? []).length, 1, 'nothing else is granted');
+  // Skipped where the function doesn't exist (an empty database), or isn't foundation_owner's yet; idempotent.
+  assert.match(a, /to_regprocedure\(f\) is not null/);
+  assert.match(a, /proowner = to_regrole\('foundation_owner'\)/);
+  assert.match(a, /not \(has_function_privilege\('palimpath_owner', p, 'execute'\) and has_function_privilege\('vehiclecomparo_owner', p, 'execute'\)\)/);
+  const lastFoundation = Math.max(...OWNERSHIP.publicObjects.foundation.map((n) => h.findIndex((s) => s.includes(`entry constant text := '${n}'`))));
+  assert.ok(at > lastFoundation, 'after every adopted entry has moved');
+});
+
+test('undo revokes exactly the adopted bridge, before ownership goes back, and only where it was handed over', () => {
+  const u = undoSql(OWNERSHIP);
+  const at = u.findIndex((s) => s.startsWith('do $unadopted$'));
+  assert.ok(at >= 0, 'the adopted bridge is revoked');
+  const un = u[at];
+  assert.match(un, /revoke execute on function %s from palimpath_owner, vehiclecomparo_owner/);
+  assert.equal((un.match(/\brevoke\b/g) ?? []).length, 1, 'only what the handover granted');
+  for (const f of ADOPTED_CALLED) assert.match(un, new RegExp(`'public\\.${f}\\(\\)'`));
+  assert.match(un, /to_regprocedure\(f\) is not null/);
+  assert.match(un, /proowner = to_regrole\('foundation_owner'\)/);
+  assert.ok(at > u.lastIndexOf('grant foundation_owner to postgres with inherit true'), 'after master may act as foundation_owner');
+  assert.ok(at < u.findIndex((s) => s.startsWith('do $handover$')), 'before the entries');
 });
