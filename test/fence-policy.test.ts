@@ -181,3 +181,98 @@ test('fence(dir, FOUNDATION_POLICY) gives exactly foundationFence(dir)', () => {
   const empty = dir({});
   assert.deepEqual(fence(empty, FOUNDATION_POLICY), foundationFence(empty));
 });
+
+// Fix round 1 (task review): four bypasses, each reproduction now a hostile test; plus what a second adversarial
+// pass found around the fixes (identifier $ signs, "" inside identifiers, U& strings and names, E-string bodies).
+const HOSTILE_R1: [string, string][] = [
+  // 1. A comment marker inside a $body$, a "quoted name" or an E'string' must not start a comment.
+  ['-- inside a dollar body', 'select $$--$$; delete from foundation.members;'],
+  ['-- inside a quoted name', 'create table palimpath."a--" (id int); delete from foundation.members;'],
+  ['/* */ split across two quoted names', 'create table palimpath."/*" (id int); delete from foundation.members; create table palimpath."*/" (id int);'],
+  ['an E-string with a backslash-escaped quote', "select E'\\' -- '; delete from foundation.members;"],
+  ["an E-string where '' and \\' both escape", "select E'x''\\' -- '; delete from foundation.members;"],
+  ['statistics named in a reads schema, on an own table', 'create statistics foundation.s on a, b from palimpath.t;'],
+  ['-- after a "" escaped quote in a name', 'create table palimpath."a""--" (id int); delete from foundation.members;'],
+  ['-- inside a U& string', "select U&'--'; delete from foundation.members;"],
+  ['a $tag$ that is really part of a name', 'create table palimpath.x$a$ (id int); delete from foundation.members; create table palimpath.y$a$ (id int);'],
+  ['nested dollar tags, different tags', 'select $a$ $b$ -- $a$; delete from foundation.members; select $b$ x $b$;'],
+  ['a U& name', 'delete from U&"\\0066oundation".members;'],
+  ['" on " inside a quoted policy name', 'create policy "x on palimpath" on foundation.members using (true);'],
+  ['security definer after an E-string body holding a ;', "create function palimpath.f() returns void language sql as E'select 1 \\'; ' security definer;"],
+  ['standard_conforming_strings off', 'set standard_conforming_strings = off;'],
+  // 2. Statement forms that reached a reads schema.
+  ['truncate, second name', 'truncate palimpath.t, foundation.members;'],
+  ['drop table, second name', 'drop table palimpath.t, foundation.members;'],
+  ['drop function list, second name after an argument list', 'drop function palimpath.f(int, text), foundation.g();'],
+  ['create unlogged table', 'create unlogged table foundation.x (id int);'],
+  ['create temp table', 'create temp table foundation.x (id int);'],
+  ['create global temporary table', 'create global temporary table foundation.x (id int);'],
+  ['create recursive view', 'create recursive view foundation.v (n) as select 1;'],
+  ['create or replace trigger', 'create or replace trigger t before insert on foundation.members for each row execute function palimpath.f();'],
+  ['create constraint trigger', 'create constraint trigger t after insert on foundation.members for each row execute function palimpath.f();'],
+  ['an unnamed index', 'create index on foundation.members (id);'],
+  ['create index concurrently if not exists', 'create unique index concurrently if not exists i on foundation.members (id);'],
+  ['drop index', 'drop index foundation.members_pkey;'],
+  ['drop index concurrently', 'drop index concurrently if exists foundation.members_pkey;'],
+  ['alter index', 'alter index foundation.members_pkey rename to x;'],
+  ['alter routine', 'alter routine foundation.f() owner to anon;'],
+  ['create statistics', 'create statistics foundation.s on id, email from foundation.members;'],
+  ['create statistics on a reads table', 'create statistics palimpath.s on id, email from foundation.members;'],
+  ['create collation', "create collation foundation.c (locale = 'C');"],
+  ['create operator class', 'create operator class foundation.c for type int using btree as operator 1 <;'],
+  ['create text search configuration', 'create text search configuration foundation.c (copy = simple);'],
+  ['create rule on a reads table', 'create rule r as on insert to foundation.members do instead nothing;'],
+  ['create cast (global)', 'create cast (int as palimpath.d) with inout;'],
+  ['create language (global)', 'create trusted language plx handler palimpath.h;'],
+  ['drop owned', 'drop owned by anon;'],
+  ['reassign owned', 'reassign owned by anon to palimpath_owner;'],
+  ['alter system', "alter system set log_statement = 'none';"],
+  ['select into a new table in a reads schema', 'select 1 as id into foundation.copy_of_members;'],
+  ['select into unlogged table', 'select * into unlogged table foundation.x from palimpath.t;'],
+  ['moving an own table into a reads schema', 'alter table palimpath.t set schema foundation;'],
+  ['a partition of a reads table', 'create table palimpath.p partition of foundation.members for values in (1);'],
+  ['inherits from a reads table', 'create table palimpath.c (x int) inherits (palimpath.t, foundation.members);'],
+  ['alter table inherit a reads table', 'alter table palimpath.t inherit foundation.members;'],
+  // 3. Generic SET spellings of role and session_authorization.
+  ['set "role" =', 'set "role" = postgres;'],
+  ['set session_authorization =', "set session_authorization = 'postgres';"],
+  ['set local session_authorization', "set local session_authorization to 'postgres';"],
+  ['set session "role"', 'set session "role" to postgres;'],
+  ['reset "role"', 'reset "role";'],
+  ['reset session_authorization', 'reset session_authorization;'],
+  // 4. search_path: exactly '' and nothing after it.
+  ["security definer with set search_path = '', public", "create function palimpath.f() returns int language sql security definer set search_path = '', public as $$ select 1 $$;"],
+  ["set search_path = '', public", "set search_path = '', public;"],
+  ["set search_path = '''' (a quote, not empty)", "set search_path = '''';"],
+  ['set "search_path"', 'set "search_path" = public;'],
+  ['set_config of search_path', "select set_config('search_path', 'public', false);"],
+];
+for (const [what, sql] of HOSTILE_R1)
+  test(`review round 1, refused: ${what}`, () => assert.ok(failuresOf(sql).length >= 1, `expected a failure for: ${sql}`));
+
+const ALLOWED_R1 = [
+  'create unlogged table palimpath.x (id int);',
+  'create index on palimpath.t (id);',
+  'create unique index concurrently if not exists i on palimpath.t (id);',
+  'create or replace trigger t before insert on palimpath.t for each row execute function palimpath.f();',
+  'drop index palimpath.i;',
+  'truncate palimpath.t, only palimpath_ops.u restart identity;',
+  'drop table if exists palimpath.a, palimpath_ops.b;',
+  'drop function palimpath.f(numeric(10,2), text), palimpath.g();',
+  'alter table only palimpath.t add column x int;',
+  'create rule r as on insert to palimpath.t do instead nothing;',
+  'create statistics palimpath.s on a, b from palimpath.t;',
+  'create table palimpath."odd ""name"" on foundation" (id int);',
+  "select E'it\\'s fine';",
+  'create function palimpath.f() returns int language sql set search_path = \'\' security definer as $f$ select $g$ x $g$::text::int $f$;',
+  "update palimpath.t set \"role\" = 'x';",
+  "create function palimpath.f() returns trigger language plpgsql set search_path = '' as $$ declare n int; begin select count(*) into n from palimpath.t; select 'x' into new.label; return new; end $$;",
+  'select 1 as id into palimpath_ops.snapshot;',
+  'alter table palimpath.t set schema palimpath_ops;',
+  'create table palimpath.c (x int) inherits (palimpath.t);',
+  "create function palimpath.f() returns int language sql set search_path = '' as $$ -- not: delete from foundation.members\n select 1 $$;",
+  'create trigger t before truncate on palimpath.t for each statement execute function palimpath.f();',
+  'create operator class palimpath.c for type int using btree as operator 1 <;',
+];
+for (const sql of ALLOWED_R1)
+  test(`review round 1, allowed: ${sql}`, () => assert.deepEqual(failuresOf(sql), []));

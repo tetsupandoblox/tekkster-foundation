@@ -39,16 +39,47 @@ export interface MigrationPolicy {
 export const FOUNDATION_POLICY: MigrationPolicy = { own: ['foundation'], publicNames: [...PUBLIC_WRAPPERS, ...ADOPTED_PUBLIC], reads: [] };
 const FOUNDATION_PUBLIC_NAMES = new Set([...PUBLIC_WRAPPERS, ...ADOPTED_PUBLIC]);
 
-// Removes -- and /* */ comments (nested, as Postgres reads them), but never inside a 'quoted string' (so
-// "select '--'; …" can't hide what follows). A block comment becomes a space: DELETE/**/FROM reads as DELETE FROM.
-export function stripComments(sql: string): string {
-  let out = '', inString = false;
+// Characters that continue an unquoted name (so "x$a$" is one name, not the start of a $a$ body).
+const NAME_CHAR = /[A-Za-z0-9_$\u0080-\uffff]/;
+// If a quoted token starts at i, its kind and where it ends: a 'string' (E'...' reads backslash escapes), a
+// "quoted name" ("" is a quote inside it), or a $tag$ body $tag$ (inner is the body, without its tags).
+function quotedAt(sql: string, i: number): { kind: 'string' | 'name' | 'dollar'; end: number; tag?: string; inner?: [number, number] } | null {
+  const ch = sql[i];
+  if (ch === "'" || ch === '"') {
+    const backslashes = ch === "'" && /[eE]/.test(sql[i - 1] ?? '') && !NAME_CHAR.test(sql[i - 2] ?? '');
+    let j = i + 1;
+    while (j < sql.length) {
+      if (backslashes && sql[j] === '\\') { j += 2; continue; }
+      if (sql[j] === ch) { if (sql[j + 1] === ch) { j += 2; continue; } return { kind: ch === "'" ? 'string' : 'name', end: j + 1 }; }
+      j++;
+    }
+    return { kind: ch === "'" ? 'string' : 'name', end: sql.length };
+  }
+  if (ch === '$' && !NAME_CHAR.test(sql[i - 1] ?? '')) {
+    const tag = sql.slice(i).match(/^\$(?:[A-Za-z_\u0080-\uffff][\w\u0080-\uffff]*)?\$/);
+    if (tag) {
+      const close = sql.indexOf(tag[0], i + tag[0].length);
+      return { kind: 'dollar', tag: tag[0], end: close === -1 ? sql.length : close + tag[0].length, inner: [i + tag[0].length, close === -1 ? sql.length : close] };
+    }
+  }
+  return null;
+}
+
+// Reads SQL the way Postgres does: strings, quoted names and $tag$ bodies are tokens, and comment markers inside
+// them are not comments. Removes -- and /* */ comments (nested, as Postgres reads them; a block comment becomes a
+// space, so DELETE/**/FROM reads as DELETE FROM). A $tag$ body is read the same way, as the SQL it usually is.
+// With maskNames, a quoted name keeps its quotes but every character other than a letter, digit or _ becomes _,
+// so no ";", " on ", "." or "--" inside a name can be mistaken for SQL.
+function readSql(sql: string, maskNames: boolean): string {
+  let out = '';
   for (let i = 0; i < sql.length; i++) {
     const ch = sql[i];
-    if (inString) {
-      out += ch;
-      if (ch === "'" && sql[i + 1] === "'") { out += sql[++i]; continue; }
-      if (ch === "'") inString = false;
+    const q = quotedAt(sql, i);
+    if (q) {
+      if (q.kind === 'dollar') out += q.tag + readSql(sql.slice(q.inner![0], q.inner![1]), maskNames) + (q.inner![1] < sql.length ? q.tag : '');
+      else if (q.kind === 'name' && maskNames) out += '"' + sql.slice(i + 1, q.end - 1).replace(/[^A-Za-z0-9_]/g, '_') + '"';
+      else out += sql.slice(i, q.end);
+      i = q.end - 1;
     } else if (ch === '-' && sql[i + 1] === '-') {
       while (i < sql.length && sql[i] !== '\n') i++;
       out += '\n';
@@ -61,11 +92,16 @@ export function stripComments(sql: string): string {
       i--;
       out += ' ';
     } else {
-      if (ch === "'") inString = true;
       out += ch;
     }
   }
   return out;
+}
+
+// Removes -- and /* */ comments, but never inside a 'string', a "quoted name" or a $tag$ body (so
+// "select '--'; …" or "select $$--$$; …" can't hide what follows).
+export function stripComments(sql: string): string {
+  return readSql(sql, false);
 }
 
 // Reads a before-the-gate.json manifest: [{ "file": "0001_x.sql", "sha256": "<64 hex>" }]. [] when absent.
@@ -89,8 +125,22 @@ const isFoundationPublicName = (name: string) => {
   return n.startsWith('public.') && FOUNDATION_PUBLIC_NAMES.has(n.slice('public.'.length).split('(')[0]);
 };
 
-const OBJECT_KINDS = 'table|function|procedure|materialized\\s+view|view|type|domain|aggregate|sequence|schema|event\\s+trigger|publication|subscription|server|foreign\\s+table';
+// Object kinds judged by their own name. (Longer spellings first: "materialized view" before "view".)
+const OBJECT_KINDS = 'table|function|procedure|routine|materialized\\s+view|view|type|domain|aggregate|sequence|schema|event\\s+trigger|publication|subscription|server|foreign\\s+table|statistics|collation|conversion|operator\\s+class|operator\\s+family|operator|text\\s+search\\s+(?:parser|dictionary|configuration|template)';
+// What may stand between create and the kind: "or replace", "global temp", "unlogged", "recursive", "unique".
+const CREATE_PREFIX = '(?:or\\s+replace\\s+)?(?:(?:global|local)\\s+)?(?:(?:temp|temporary|unlogged)\\s+)?(?:recursive\\s+)?(?:unique\\s+)?';
 const NAME = '((?:"[^"]+"|\\w+)(?:\\s*\\.\\s*(?:"[^"]+"|\\w+))?)';
+// Every name in a comma list ("drop table a, b", "truncate a, only b", "drop function f(int, text), g()"):
+// argument lists are removed first, so their commas don't split it.
+function namesInList(list: string): string[] {
+  let s = list, before;
+  do { before = s; s = s.replace(/\([^()]*\)/g, ' '); } while (s !== before);
+  return s.split(',').map((item) => item.trim().replace(/^only\s+/i, '').match(new RegExp(`^${NAME}`))?.[1]).filter((n): n is string => !!n);
+}
+// Global settings a migration may never change: each is the setting, quoted or not.
+const setting = (name: string) => `(?:"${name}"|\\b${name}\\b)`;
+// search_path set to exactly '' and nothing after it ('', public and '''' are not empty).
+const EMPTY_PATH = `\\s*(?:=|to)\\s*''(?!\\s*[,'])`;
 // Words that follow "update" without naming a table: "do update set", "for update of", "for update nowait",
 // "for update skip locked", and a trigger's timing ("before update on t", "or update on t").
 const SQL_WORDS_AFTER_UPDATE = new Set(['set', 'of', 'nowait', 'skip', 'on', 'or']);
@@ -113,27 +163,16 @@ function isLeaverDeletion(sql: string, at: number, verb: string, name: string): 
   return !isDoBlock && !!where && /\b(?:old|new)\s*\./i.test(where[1]);
 }
 
-// The statement that starts at `at`, up to its ending ';', reading past 'strings' and $tag$ bodies. The bodies
-// are left out, so a function's attributes (security definer, set search_path) are read from its header only.
+// The statement that starts at `at`, up to its ending ';', reading past strings, quoted names and $tag$ bodies.
+// The bodies are left out, so a function's attributes (security definer, set search_path) are read from its
+// header only.
 function statementHeader(sql: string, at: number): string {
   let out = '';
   for (let i = at; i < sql.length; i++) {
-    const ch = sql[i];
-    if (ch === ';') break;
-    if (ch === "'") {
-      let j = i + 1;
-      while (j < sql.length && !(sql[j] === "'" && sql[j + 1] !== "'")) j += sql[j] === "'" ? 2 : 1;
-      out += sql.slice(i, j + 1); i = j;
-      continue;
-    }
-    const tag = ch === '$' ? sql.slice(i).match(/^\$(?:[A-Za-z_]\w*)?\$/) : null;
-    if (tag) {
-      const close = sql.indexOf(tag[0], i + tag[0].length);
-      i = close === -1 ? sql.length : close + tag[0].length - 1;
-      out += ' ';
-      continue;
-    }
-    out += ch;
+    if (sql[i] === ';') break;
+    const q = quotedAt(sql, i);
+    if (q) { out += q.kind === 'dollar' ? ' ' : sql.slice(i, q.end); i = q.end - 1; continue; }
+    out += sql[i];
   }
   return out;
 }
@@ -174,7 +213,7 @@ export function fence(dir: string, policy: MigrationPolicy): { checked: number; 
       fail('listed as applied before the gate, but its fingerprint no longer matches, so it is judged like any other file');
     }
     checked++;
-    const sql = stripComments(bytes.toString('utf8'));
+    const sql = readSql(bytes.toString('utf8'), true);
 
     // 1. Public names: only those this owner may name, quoted or not; and never schema public itself.
     for (const [, name] of sql.matchAll(/"?\bpublic"?\s*\.\s*"?(\w+)"?/gi))
@@ -183,8 +222,15 @@ export function fence(dir: string, policy: MigrationPolicy): { checked: number; 
     const withoutDefaults = sql.replace(/alter\s+default\s+privileges[^;]*/gi, '');
     if (/\bschema\s+"?public"?\b/i.test(withoutDefaults)) fail('touches schema public');
 
-    // 2. Every name fully qualified; default privileges only in schemas it owns.
-    if (/\bsearch_path\s*(=|to)(?!\s*'')/i.test(sql)) fail("sets a search_path other than '' (names must be fully qualified)");
+    // 2. Every name fully qualified (search_path exactly ''); strings read the standard way; default privileges
+    // only in schemas it owns.
+    if (new RegExp(`${setting('search_path')}(?!${EMPTY_PATH})\\s*(?:=|to)`, 'i').test(sql)) fail("sets a search_path other than '' (names must be fully qualified)");
+    if (new RegExp(setting('standard_conforming_strings'), 'i').test(sql)) fail('changes standard_conforming_strings (how every string is read)');
+    for (const [call, literal] of sql.matchAll(/\bset_config\s*\(\s*('(?:[^']|'')*')?/gi)) {
+      const param = literal?.slice(1, -1).toLowerCase();
+      if (!param || ['search_path', 'role', 'session_authorization', 'standard_conforming_strings'].includes(param))
+        fail(`uses ${call.replace(/\s+/g, ' ')}… (search_path, role and session settings are the runner's)`);
+    }
     for (const d of sql.match(/alter\s+default\s+privileges[^;]*/gi) ?? []) {
       const list = d.match(/\bin\s+schema\s+((?:"[^"]+"|\w+)(?:\s*,\s*(?:"[^"]+"|\w+))*)/i);
       const schemas = list ? list[1].split(',').map(unquote) : [];
@@ -192,26 +238,48 @@ export function fence(dir: string, policy: MigrationPolicy): { checked: number; 
         fail(`"alter default privileges" outside ${owned} (would affect other owners too)`);
     }
 
-    // 3. Nothing that reaches past its target: no cascade, and the foundation's public tables and views are never dropped.
+    // 3. No cascade: it could reach objects of other owners that depend on the target.
     if (/\bcascade\b/i.test(sql)) fail('uses cascade (it could drop objects of other owners that depend on the target)');
-    for (const [, name] of sql.matchAll(new RegExp(`\\bdrop\\s+(?:materialized\\s+view|view|table)\\s+(?:if\\s+exists\\s+)?${NAME}`, 'gi')))
-      if (!isInside(name) || isFoundationPublicName(name)) fail(`drops ${unquote(name)}, outside ${owned}`);
 
-    // 4. Objects by name; indexes, triggers, policies and rules by the table they sit on; comments by their object.
-    for (const [, name] of sql.matchAll(new RegExp(`\\b(?:create|alter|drop)\\s+(?:or\\s+replace\\s+)?(?:unique\\s+)?(?:${OBJECT_KINDS})\\s+(?:if\\s+(?:not\\s+)?exists\\s+)?${NAME}`, 'gi'))) {
+    // 4. Objects by name (every name in a drop list); indexes, triggers, policies and rules by the table they sit
+    // on; statistics also by their table; comments by their object.
+    for (const name of [...sql.matchAll(new RegExp(`\\b(?:create|alter)\\s+${CREATE_PREFIX}(?:${OBJECT_KINDS})\\s+(?:if\\s+(?:not\\s+)?exists\\s+)?(?:only\\s+)?${NAME}|\\balter\\s+index\\s+(?:if\\s+exists\\s+)?${NAME}`, 'gi'))]
+      .map((m) => m[1] ?? m[2])) {
       if (isPublicQualified(name) && !ownsPublic) continue; // judged by rule 1, quoted or not
       if (!isInside(name)) fail(`creates/changes ${unquote(name)}, outside ${owned}`);
     }
-    for (const [, on] of sql.matchAll(new RegExp(`\\b(?:create|alter|drop)\\s+(?:unique\\s+)?(?:constraint\\s+)?(?:index|trigger|policy|rule)\\s+(?:if\\s+(?:not\\s+)?exists\\s+)?[\\w"]+[^;]*?\\bon\\s+${NAME}`, 'gi')))
-      if (!isInside(on)) fail(`puts an index, trigger, policy or rule on ${unquote(on)}, outside ${owned}`);
+    for (const [, kind, list] of sql.matchAll(new RegExp(`\\bdrop\\s+(${OBJECT_KINDS}|index)\\s+(?:concurrently\\s+)?(?:if\\s+exists\\s+)?([^;]*)`, 'gi'))) {
+      const tableOrView = /table|view/i.test(kind); // the foundation's public tables and views are never dropped
+      for (const name of namesInList(list)) {
+        if (isPublicQualified(name) && !ownsPublic && !tableOrView) continue; // judged by rule 1
+        if (!isInside(name) || (tableOrView && isFoundationPublicName(name))) fail(`drops ${unquote(name)}, outside ${owned}`);
+      }
+    }
+    const sitsOn = [
+      ...sql.matchAll(new RegExp(`\\b(?:create|alter|drop)\\s+(?:or\\s+replace\\s+)?(?:unique\\s+)?(?:constraint\\s+)?(?:index|trigger|policy)\\b[^;]*?\\bon\\s+(?:only\\s+)?${NAME}`, 'gi')),
+      ...sql.matchAll(new RegExp(`\\bcreate\\s+(?:or\\s+replace\\s+)?rule\\s+\\S+\\s+as\\s+on\\s+\\w+\\s+to\\s+(?:only\\s+)?${NAME}`, 'gi')),
+      ...sql.matchAll(new RegExp(`\\b(?:alter|drop)\\s+rule\\s+(?:if\\s+exists\\s+)?\\S+\\s+on\\s+${NAME}`, 'gi')),
+      ...sql.matchAll(new RegExp(`\\bcreate\\s+statistics\\b[^;]*?\\bfrom\\s+(?:only\\s+)?${NAME}`, 'gi')),
+    ];
+    for (const [, on] of sitsOn)
+      if (!isInside(on)) fail(`puts an index, trigger, policy, rule or statistics on ${unquote(on)}, outside ${owned}`);
     for (const [, kind, target] of sql.matchAll(/\bcomment\s+on\s+(materialized\s+view|foreign\s+table|event\s+trigger|\w+)\s+([^;]*?)\s+is\b/gi)) {
       const m = /^(?:policy|trigger|rule|constraint)$/i.test(kind) ? target.match(new RegExp(`\\bon\\s+${NAME}`, 'i')) : target.match(new RegExp(`^${NAME}`));
       if (m && !isInside(m[1])) fail(`comments on ${unquote(m[1])}, outside ${owned}`);
     }
+    // Routes that create or move a table into another schema, or tie one to another owner's table.
+    const intoOrUnder: string[] = [
+      ...[...sql.matchAll(new RegExp(`\\bselect\\b[^;]*?\\binto\\s+(?:strict\\s+)?(?:(?:temp|temporary|unlogged)\\s+)?(?:table\\s+)?${NAME}`, 'gi'))]
+        .map((m) => m[1]).filter((n) => n.includes('.') && !/^(?:new|old)\s*\./i.test(n)), // plpgsql "into n", "into new.x": variables
+      ...[...sql.matchAll(new RegExp(`\\b(?:set\\s+schema|partition\\s+of|inherit)\\s+${NAME}`, 'gi'))].map((m) => m[1]),
+      ...[...sql.matchAll(/\binherits\s*\(([^)]*)\)/gi)].flatMap((m) => namesInList(m[1])),
+    ];
+    for (const name of intoOrUnder)
+      if (!isInside(name)) fail(`creates, moves or ties a table to ${unquote(name)}, outside ${owned}`);
 
-    // 5. Data changes: only inside.
+    // 5. Data changes: only inside (every name a truncate lists).
     const dataChanges = [
-      ...sql.matchAll(new RegExp(`\\b(insert\\s+into|delete\\s+from|truncate(?:\\s+table)?|update|merge\\s+into)\\s+(?:only\\s+)?${NAME}`, 'gi')),
+      ...sql.matchAll(new RegExp(`\\b(insert\\s+into|delete\\s+from|update|merge\\s+into)\\s+(?:only\\s+)?${NAME}`, 'gi')),
       ...sql.matchAll(new RegExp(`\\b(copy)\\s+${NAME}\\s*(?:\\([^)]*\\))?\\s+from\\b`, 'gi')),
     ];
     for (const m of dataChanges) {
@@ -219,6 +287,11 @@ export function fence(dir: string, policy: MigrationPolicy): { checked: number; 
       if (/^update$/i.test(verb) && SQL_WORDS_AFTER_UPDATE.has(unquote(name))) continue; // "do update set", "for update of"
       if (!isInside(name) && !(leaverExceptionApplies && isLeaverDeletion(sql, m.index!, verb, name)))
         fail(`changes data in ${unquote(name)} (${verb.toLowerCase().replace(/\s+/g, ' ')}), outside ${owned}`);
+    }
+    for (const [, list] of sql.matchAll(/\btruncate\s+(?:table\s+)?([^;]*)/gi)) {
+      if (/^(?:on|or)\b/i.test(list)) continue; // a trigger's event: "before truncate on t", "or truncate"
+      for (const name of namesInList(list))
+        if (!isInside(name)) fail(`changes data in ${unquote(name)} (truncate), outside ${owned}`);
     }
 
     // 6. Grants and revokes: only on what it owns; never role membership. (Default privileges: rule 2.)
@@ -237,23 +310,26 @@ export function fence(dir: string, policy: MigrationPolicy): { checked: number; 
       }
     }
 
-    // 7. Extensions and roles are set up by hand, with a phrasebook; never by a migration.
-    for (const [, verb, kind, name] of sql.matchAll(new RegExp(`\\b(create|alter|drop)\\s+(extension|role|user|group)\\b(?:\\s+if\\s+(?:not\\s+)?exists)?\\s*${NAME}?`, 'gi')))
-      fail(`${verb.toLowerCase()} ${kind.toLowerCase()} ${name ? unquote(name) : '(unnamed)'}: extensions and roles are set up by hand, never by a migration`);
+    // 7. Extensions, roles and everything else that belongs to the whole database (casts, languages, tablespaces,
+    // system settings, ownership sweeps) are set up by hand, with a phrasebook; never by a migration.
+    for (const [, verb, kind, name] of sql.matchAll(new RegExp(`\\b(create|alter|drop)\\s+(?:or\\s+replace\\s+)?(?:trusted\\s+)?(?:procedural\\s+)?(extension|role|user|group|cast|language|transform|access\\s+method|tablespace|database|system|foreign\\s+data\\s+wrapper)\\b(?:\\s+if\\s+(?:not\\s+)?exists)?\\s*${NAME}?`, 'gi')))
+      fail(`${verb.toLowerCase()} ${kind.toLowerCase().replace(/\s+/g, ' ')} ${name ? unquote(name) : '(unnamed)'}: set up by hand, never by a migration`);
+    for (const [stmt] of sql.matchAll(/\b(?:drop|reassign)\s+owned\b/gi))
+      fail(`uses "${stmt.toLowerCase().replace(/\s+/g, ' ')}" (reaches every object a role owns, in every schema)`);
 
-    // 8. The runner owns the role bracket: no set role, reset role, set session authorization, or set_config of either.
-    for (const m of sql.matchAll(/\bset\s+(?:(?:local|session)\s+)?role\b/gi))
+    // 8. The runner owns the role bracket: no set role / session_authorization (in any spelling), and no reset.
+    for (const m of sql.matchAll(new RegExp(`\\bset\\s+(?:(?:local|session)\\s+)?(?:${setting('role')}|${setting('session_authorization')})`, 'gi')))
       if (!UPDATE_SET_BEFORE.test(sql.slice(Math.max(0, m.index! - 200), m.index!)))
         fail(`uses "${m[0].toLowerCase().replace(/\s+/g, ' ')}" (the runner owns the role bracket)`);
-    for (const [stmt] of sql.matchAll(/\breset\s+(?:role|session\s+authorization)\b|\bset\s+(?:(?:local|session)\s+)?session\s+authorization\b|\bset_config\s*\(\s*'(?:role|session_authorization)'/gi))
+    for (const [stmt] of sql.matchAll(new RegExp(`\\breset\\s+(?:${setting('role')}|${setting('session_authorization')}|session\\s+authorization\\b|all\\b)|\\bset\\s+(?:(?:local|session)\\s+)?session\\s+authorization\\b`, 'gi')))
       fail(`uses "${stmt.toLowerCase().replace(/\s+/g, ' ')}" (the runner owns the role bracket)`);
 
-    // 9. A security definer function always has set search_path = '' (and an alter never resets it).
-    for (const m of sql.matchAll(new RegExp(`\\b(create\\s+(?:or\\s+replace\\s+)?|alter\\s+)(?:function|procedure)\\s+${NAME}`, 'gi'))) {
+    // 9. A security definer function always has set search_path = '' exactly (and an alter never resets it).
+    for (const m of sql.matchAll(new RegExp(`\\b(create\\s+(?:or\\s+replace\\s+)?|alter\\s+)(?:function|procedure|routine)\\s+${NAME}`, 'gi'))) {
       const header = statementHeader(sql, m.index!);
-      if (/\bsecurity\s+definer\b/i.test(header) && !/\bset\s+search_path\s*(?:=|to)\s*''/i.test(header))
+      if (/\bsecurity\s+definer\b/i.test(header) && !new RegExp(`\\bset\\s+${setting('search_path')}${EMPTY_PATH}`, 'i').test(header))
         fail(`${unquote(m[2])} is security definer without set search_path = ''`);
-      if (/^alter/i.test(m[1]) && /\breset\s+(?:search_path|all)\b/i.test(header))
+      if (/^alter/i.test(m[1]) && new RegExp(`\\breset\\s+(?:${setting('search_path')}|all\\b)`, 'i').test(header))
         fail(`${unquote(m[2])} resets its search path (a security definer function must keep set search_path = '')`);
     }
   }
