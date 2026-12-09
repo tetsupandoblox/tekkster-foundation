@@ -276,3 +276,53 @@ const ALLOWED_R1 = [
 ];
 for (const sql of ALLOWED_R1)
   test(`review round 1, allowed: ${sql}`, () => assert.deepEqual(failuresOf(sql), []));
+
+// Fix round 2 (re-review): string-literal bodies, quoted or concatenated set_config, and statements that act
+// on another owner's table without changing its rows.
+const HOSTILE_R2: [string, string][] = [
+  // A. A function or DO body written as a 'string' is refused outright: bodies are $tag$ only.
+  ['a string body with a block comment', "create function palimpath.f() returns void language sql as 'delete/**/from foundation.members'; select palimpath.f();"],
+  ['a string body with a line comment', "create function palimpath.f() returns void language sql as 'delete --x\n from foundation.members'; select palimpath.f();"],
+  ['an E-string body with an escape', "create function palimpath.f() returns void language sql as E'delete\\x20from foundation.members';"],
+  ['a U& string body', "create procedure palimpath.p() language sql as U&'select 1';"],
+  ['a string DO body', "do 'begin delete/**/from foundation.members; end';"],
+  ['a string DO body with a language first', "do language plpgsql E'begin null; end';"],
+  ['a string body on a second line', "create or replace function palimpath.f() returns int language sql\nas\n'select 1';"],
+  // B, C. set_config in any spelling, and only with a whole literal first argument.
+  ['quoted set_config', "select pg_catalog.\"set_config\"('role', 'postgres', false);"],
+  ['set_config with a concatenated role', "select set_config('rol' || 'e', 'postgres', false);"],
+  ['set_config with a concatenated search_path', "select set_config('search_' || 'path', 'public', false);"],
+  ['set_config with an E-string name', "select set_config(E'role', 'postgres', false);"],
+  // D. Acting on another owner's table without changing its rows.
+  ['refresh materialized view', 'refresh materialized view foundation.mv;'],
+  ['refresh materialized view concurrently', 'refresh materialized view concurrently foundation.mv;'],
+  ['lock table', 'lock table foundation.members in access exclusive mode;'],
+  ['lock, second name, no "table"', 'lock palimpath.t, foundation.members;'],
+  ['security label', "security label on table foundation.members is 'x';"],
+  ['security label for a provider', "security label for selinux on column foundation.members.email is 'x';"],
+  ['cluster', 'cluster foundation.members using members_pkey;'],
+  ['reindex table', 'reindex table foundation.members;'],
+  ['reindex (options) index concurrently', 'reindex (verbose) index concurrently foundation.members_pkey;'],
+  ['reindex schema', 'reindex schema foundation;'],
+  ['an update of a table quoted as "to"', 'update "to" set x = 1;'],
+];
+for (const [what, sql] of HOSTILE_R2)
+  test(`review round 2, refused: ${what}`, () => assert.ok(failuresOf(sql).length >= 1, `expected a failure for: ${sql}`));
+
+const ALLOWED_R2 = [
+  "select set_config('request.jwt.claims', '{}', true);",
+  "select pg_catalog.set_config('app.x', 'y', true);",
+  'refresh materialized view concurrently palimpath.mv;',
+  'lock table palimpath.t, palimpath_ops.u in share mode;',
+  "security label on table palimpath.t is 'x';",
+  'reindex table palimpath.t;',
+  "select x.lock, y from palimpath.t x, palimpath.u y;",
+  "create function palimpath.f(a text default 'x') returns text language sql set search_path = '' as $$ select cast(a as text) $$;",
+  "insert into palimpath.t (id) values (1) on conflict do nothing;",
+  'create policy p on palimpath.t for update to authenticated using (true) with check (true);',
+  'create policy p on palimpath.t for update using (true);',
+  'create policy p on palimpath.t for update with check (true);',
+  'select t.lock from palimpath.t t;',
+];
+for (const sql of ALLOWED_R2)
+  test(`review round 2, allowed: ${sql}`, () => assert.deepEqual(failuresOf(sql), []));

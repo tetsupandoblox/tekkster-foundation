@@ -6,8 +6,9 @@
 // is the second line.
 //
 // What it reads: object statements (create / alter / drop of every object kind), indexes, triggers, policies
-// and rules by the table they sit on, comments, grants and revokes, and data changes (insert / update / delete /
-// truncate / merge / copy ... from) — wherever they appear, function and DO bodies included. Every owner is
+// and rules by the table they sit on, comments and security labels, refresh / lock / cluster / reindex, grants and
+// revokes, and data changes (insert / update / delete / truncate / merge / copy ... from) — wherever they appear,
+// function and DO bodies included. Bodies must be $tag$ … $tag$ (a 'string' body is refused: it isn't read as SQL). Every owner is
 // refused: extensions and roles (set up by hand), role membership grants, stepping into another role (the runner
 // owns that bracket), and a security definer function without set search_path = ''. A schema the policy only
 // reads (a foreign key target, a function it calls, a type) is never the target of a change.
@@ -142,8 +143,9 @@ const setting = (name: string) => `(?:"${name}"|\\b${name}\\b)`;
 // search_path set to exactly '' and nothing after it ('', public and '''' are not empty).
 const EMPTY_PATH = `\\s*(?:=|to)\\s*''(?!\\s*[,'])`;
 // Words that follow "update" without naming a table: "do update set", "for update of", "for update nowait",
-// "for update skip locked", and a trigger's timing ("before update on t", "or update on t").
-const SQL_WORDS_AFTER_UPDATE = new Set(['set', 'of', 'nowait', 'skip', 'on', 'or']);
+// "for update skip locked", a trigger's timing ("before update on t", "or update on t"), and a policy's command
+// ("for update to role", "for update using (…)", "for update with check (…)"). Only when unquoted: "to" is a name.
+const SQL_WORDS_AFTER_UPDATE = new Set(['set', 'of', 'nowait', 'skip', 'on', 'or', 'to', 'using', 'with']);
 // An update's own set clause ("update t set role = …", "do update set role = …") names a column, not SET ROLE.
 const UPDATE_SET_BEFORE = new RegExp(`(?:\\bupdate\\s+(?:only\\s+)?${NAME}(?:\\s+(?:as\\s+)?\\w+)?|\\bdo\\s+update)\\s*$`, 'i');
 // The one data change allowed outside schema foundation: leaving deletes the person's sign-in records (§7.6):
@@ -226,7 +228,8 @@ export function fence(dir: string, policy: MigrationPolicy): { checked: number; 
     // only in schemas it owns.
     if (new RegExp(`${setting('search_path')}(?!${EMPTY_PATH})\\s*(?:=|to)`, 'i').test(sql)) fail("sets a search_path other than '' (names must be fully qualified)");
     if (new RegExp(setting('standard_conforming_strings'), 'i').test(sql)) fail('changes standard_conforming_strings (how every string is read)');
-    for (const [call, literal] of sql.matchAll(/\bset_config\s*\(\s*('(?:[^']|'')*')?/gi)) {
+    // set_config in any spelling: its first argument must be one whole plain literal (not 'rol' || 'e', not E'…').
+    for (const [call, literal] of sql.matchAll(/(?:"set_config"|\bset_config\b)\s*\(\s*(?:('(?:[^']|'')*')(?=\s*,))?/gi)) {
       const param = literal?.slice(1, -1).toLowerCase();
       if (!param || ['search_path', 'role', 'session_authorization', 'standard_conforming_strings'].includes(param))
         fail(`uses ${call.replace(/\s+/g, ' ')}… (search_path, role and session settings are the runner's)`);
@@ -263,10 +266,21 @@ export function fence(dir: string, policy: MigrationPolicy): { checked: number; 
     ];
     for (const [, on] of sitsOn)
       if (!isInside(on)) fail(`puts an index, trigger, policy, rule or statistics on ${unquote(on)}, outside ${owned}`);
-    for (const [, kind, target] of sql.matchAll(/\bcomment\s+on\s+(materialized\s+view|foreign\s+table|event\s+trigger|\w+)\s+([^;]*?)\s+is\b/gi)) {
+    for (const [, kind, target] of sql.matchAll(/\b(?:comment|security\s+label(?:\s+for\s+(?:"[^"]+"|\w+))?)\s+on\s+(materialized\s+view|foreign\s+table|event\s+trigger|\w+)\s+([^;]*?)\s+is\b/gi)) {
       const m = /^(?:policy|trigger|rule|constraint)$/i.test(kind) ? target.match(new RegExp(`\\bon\\s+${NAME}`, 'i')) : target.match(new RegExp(`^${NAME}`));
-      if (m && !isInside(m[1])) fail(`comments on ${unquote(m[1])}, outside ${owned}`);
+      if (m && !isInside(m[1])) fail(`comments on or labels ${unquote(m[1])}, outside ${owned}`);
     }
+    // Acting on another owner's table without changing its rows: refresh, lock, cluster, reindex.
+    const actsOn: string[] = [
+      ...[...sql.matchAll(new RegExp(`\\brefresh\\s+materialized\\s+view\\s+(?:concurrently\\s+)?${NAME}`, 'gi'))].map((m) => m[1]),
+      ...[...sql.matchAll(new RegExp(`\\breindex\\s+(?:\\([^)]*\\)\\s*)?(?:table|index|schema|system|database)\\s+(?:concurrently\\s+)?${NAME}`, 'gi'))].map((m) => m[1]),
+      // lock and cluster are also column names, so only schema-qualified names count (a bare one can't resolve
+      // under the empty search path anyway).
+      ...[...sql.matchAll(/\block\s+(?:table\s+)?([^;]*)/gi)].flatMap((m) => namesInList(m[1])).filter((n) => n.includes('.')),
+      ...[...sql.matchAll(new RegExp(`\\bcluster\\s+(?:verbose\\s+)?(?:${NAME}|\\S+\\s+on\\s+${NAME})`, 'gi'))].map((m) => m[2] ?? m[1]).filter((n) => n.includes('.')),
+    ];
+    for (const name of actsOn)
+      if (!isInside(name)) fail(`refreshes, locks, clusters or reindexes ${unquote(name)}, outside ${owned}`);
     // Routes that create or move a table into another schema, or tie one to another owner's table.
     const intoOrUnder: string[] = [
       ...[...sql.matchAll(new RegExp(`\\bselect\\b[^;]*?\\binto\\s+(?:strict\\s+)?(?:(?:temp|temporary|unlogged)\\s+)?(?:table\\s+)?${NAME}`, 'gi'))]
@@ -284,7 +298,7 @@ export function fence(dir: string, policy: MigrationPolicy): { checked: number; 
     ];
     for (const m of dataChanges) {
       const [, verb, name] = m;
-      if (/^update$/i.test(verb) && SQL_WORDS_AFTER_UPDATE.has(unquote(name))) continue; // "do update set", "for update of"
+      if (/^update$/i.test(verb) && !name.includes('"') && SQL_WORDS_AFTER_UPDATE.has(unquote(name))) continue; // "do update set", "for update of"
       if (!isInside(name) && !(leaverExceptionApplies && isLeaverDeletion(sql, m.index!, verb, name)))
         fail(`changes data in ${unquote(name)} (${verb.toLowerCase().replace(/\s+/g, ' ')}), outside ${owned}`);
     }
@@ -331,7 +345,12 @@ export function fence(dir: string, policy: MigrationPolicy): { checked: number; 
         fail(`${unquote(m[2])} is security definer without set search_path = ''`);
       if (/^alter/i.test(m[1]) && new RegExp(`\\breset\\s+(?:${setting('search_path')}|all\\b)`, 'i').test(header))
         fail(`${unquote(m[2])} resets its search path (a security definer function must keep set search_path = '')`);
+      if (/^create/i.test(m[1]) && /\bas\s+(?:[eE]|[uU]&)?'/.test(header))
+        fail(`${unquote(m[2])} has a 'string' body: write bodies as $$ … $$ (a string body is not read like SQL)`);
     }
+    // 10. A DO body is a $$ … $$ body too, never a 'string'.
+    if (/\bdo\s+(?:language\s+(?:"[^"]+"|\w+)\s+)?(?:[eE]|[uU]&)?'/i.test(sql))
+      fail("has a DO block with a 'string' body: write it as do $$ … $$ (a string body is not read like SQL)");
   }
   return { checked, skipped, failures };
 }
