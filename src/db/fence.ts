@@ -13,14 +13,15 @@
 // owns that bracket), and a security definer function without set search_path = ''. A schema the policy only
 // reads (a foreign key target, a function it calls, a type) is never the target of a change.
 //
-// One data change outside foundation is allowed, for FOUNDATION_POLICY only: deleting a leaver's sign-in
-// records (auth.users, and since 0.5.0 their own logins in auth.identities), only from a trigger for the person
-// who leaves (§7.6). (Task 3 of the migration-safety plan retires it.) What no static reader can see: SQL built
-// at run time (execute format(...)). That relies on review, the database's own lock, and on the empty search
+// No data change outside the owner's schemas is ever allowed, for any policy. (Leaving deletes sign-in records
+// through the master-owned chokepoint, §5.7; the foundation's 0001–0005, which did it directly, were applied before
+// the gate: db/migrations/before-the-gate.json fingerprints them.) A DO block has exactly one allowed shape (rule
+// 10). What no static reader can see: SQL built at run time (execute format(...)). That relies on review, the database's own lock, and on the empty search
 // path the runner sets, which makes any unqualified name fail.
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 // The public names that are compatibility wrappers for the foundation (§15.4).
 export const PUBLIC_WRAPPERS = ['members', 'current_email', 'my_member', 'member_directory', 'hook_before_user_created', 'leave_guest_list'];
@@ -37,7 +38,11 @@ export interface MigrationPolicy {
   beforeTheGate?: { file: string; sha256: string }[];   // skipped only while bytes match
 }
 
-export const FOUNDATION_POLICY: MigrationPolicy = { own: ['foundation'], publicNames: [...PUBLIC_WRAPPERS, ...ADOPTED_PUBLIC], reads: [] };
+// The foundation's 0001–0005 were applied before the gate existed: skipped while their bytes match (design §5.4).
+export const FOUNDATION_POLICY: MigrationPolicy = {
+  own: ['foundation'], publicNames: [...PUBLIC_WRAPPERS, ...ADOPTED_PUBLIC], reads: [],
+  beforeTheGate: readBeforeTheGate(fileURLToPath(new URL('../../db/migrations/before-the-gate.json', import.meta.url))),
+};
 const FOUNDATION_PUBLIC_NAMES = new Set([...PUBLIC_WRAPPERS, ...ADOPTED_PUBLIC]);
 
 // Characters that continue an unquoted name (so "x$a$" is one name, not the start of a $a$ body).
@@ -121,17 +126,35 @@ function blankStrings(sql: string): string {
   return out;
 }
 
-// A DO statement's header, from "do" to its $tag$ body or its ';': does it hold a 'string' (E'…', U&'…' too)?
-function doHeaderHasString(code: string, at: number): boolean {
-  for (let i = at; i < code.length; i++) {
-    if (code[i] === ';') return false;
+// Is position `at` inside a "quoted name"? (Names are masked to letters, digits and _, so "do" may be one.)
+function insideQuotedName(code: string, at: number): boolean {
+  for (let i = 0; i < at; i++) {
     const q = quotedAt(code, i);
     if (!q) continue;
-    if (q.kind === 'string') return true;
-    if (q.kind === 'dollar') return false;
+    if (q.kind === 'dollar') { i += q.tag!.length - 1; continue; } // a body is read as SQL: step inside it
+    if (q.end > at) return q.kind === 'name';
     i = q.end - 1;
   }
   return false;
+}
+
+// After "do": [language <bare word | "quoted name">] $tag$ … $tag$ [language <…>, if not given before], then ';'
+// or the end of the text. Strings are blanked in `code`, but their quotes remain, so any string token is refused.
+function isAllowedDoShape(code: string, from: number): boolean {
+  let i = from, language = false;
+  const space = () => { while (i < code.length && /\s/.test(code[i])) i++; };
+  const languageClause = () => {
+    const m = code.slice(i).match(/^language\s+(?:"\w*"|[A-Za-z_\u0080-\uffff][\w$\u0080-\uffff]*)/i);
+    if (!m || language) return false;
+    language = true; i += m[0].length; space(); return true;
+  };
+  space();
+  languageClause();
+  const body = /\s/.test(code[i - 1] ?? '') || i === from ? quotedAt(code, i) : null;
+  if (!body || body.kind !== 'dollar') return false;
+  i = body.end; space();
+  if (/^language\b/i.test(code.slice(i)) && !languageClause()) return false;
+  return i >= code.length || code[i] === ';';
 }
 
 // The same SQL with every $tag$ delimiter (opening and closing, at every depth) turned to spaces, so a $ left
@@ -193,24 +216,6 @@ const EMPTY_PATH = `\\s*(?:=|to)\\s*''(?!\\s*[,'])`;
 const SQL_WORDS_AFTER_UPDATE = new Set(['set', 'of', 'nowait', 'skip', 'on', 'or', 'to', 'using', 'with']);
 // An update's own set clause ("update t set role = …", "do update set role = …") names a column, not SET ROLE.
 const UPDATE_SET_BEFORE = new RegExp(`(?:\\bupdate\\s+(?:only\\s+)?${NAME}(?:\\s+(?:as\\s+)?\\w+)?|\\bdo\\s+update)\\s*$`, 'i');
-// The one data change allowed outside schema foundation: leaving deletes the person's sign-in records (§7.6):
-// their account (auth.users) and, since 0.5.0, their own logins (auth.identities) on an account shared with another.
-// Only inside a function's body, never a DO block (which runs once, for everyone, as the migration runs), and
-// only with a where clause that names the row being changed (old. or new.): so only a trigger, firing for the
-// one person who leaves, can do it.
-const LEAVER_TABLES = new Set(['auth.users', 'auth.identities']);
-function isLeaverDeletion(sql: string, at: number, verb: string, name: string): boolean {
-  if (!/^delete\s+from$/i.test(verb) || !LEAVER_TABLES.has(unquote(name))) return false;
-  const body = [...sql.matchAll(/\$\$[\s\S]*?\$\$/g)].find((m) => at > m.index! && at < m.index! + m[0].length);
-  if (!body) return false;
-  // A DO block: "do" (and its language, quoted or not, however much space) stands right before the body.
-  const isDoBlock = /\bdo\s*(?:language\s+(?:"[^"]+"|\w+)\s*)?$/i.test(sql.slice(0, body.index!));
-  const end = sql.indexOf(';', at);
-  const statement = sql.slice(at, end === -1 || end > body.index! + body[0].length ? body.index! + body[0].length : end);
-  const where = statement.match(/\bwhere\b([\s\S]*)/i);
-  return !isDoBlock && !!where && /\b(?:old|new)\s*\./i.test(where[1]);
-}
-
 // The statement that starts at `at`, up to its ending ';', reading past strings, quoted names and $tag$ bodies.
 // The bodies are left out, so a function's attributes (security definer, set search_path) are read from its
 // header only.
@@ -230,7 +235,6 @@ export function fence(dir: string, policy: MigrationPolicy): { checked: number; 
   const own = policy.own.map((s) => s.toLowerCase()).filter((s) => !MASTER_OWNED_SCHEMAS.includes(s));
   const publicNames = new Set((policy.publicNames ?? []).map((n) => n.toLowerCase()));
   const ownsPublic = !!policy.ownsPublic;
-  const leaverExceptionApplies = policy === FOUNDATION_POLICY;
   const owned = `what it owns (${[...own, ...(ownsPublic ? ['its public names'] : []), ...(publicNames.size ? ['its named public objects'] : [])].join(', ') || 'nothing'})`;
 
   // Inside = a schema it owns, a public name on its list, or (ownsPublic) any public name but the foundation's.
@@ -249,8 +253,11 @@ export function fence(dir: string, policy: MigrationPolicy): { checked: number; 
   try { files = readdirSync(dir).filter((f) => f.endsWith('.sql')).sort(); } catch { /* missing folder = no files */ }
   if (files.length === 0) failures.push(`no ${policy.own.join('/') || 'public'} migrations found in ${dir}`);
   const before = new Map((policy.beforeTheGate ?? []).map((e) => [e.file, e.sha256.toLowerCase()]));
-  for (const f of before.keys())
-    if (!files.includes(f)) failures.push(`before-the-gate lists ${f}, which is not in the migrations folder`);
+  // A manifest describes the folder that holds its files: there, a listed file that is gone is a failure. (A folder
+  // holding none of them, such as a test fixture, is another folder, and is simply judged.)
+  if ([...before.keys()].some((f) => files.includes(f)))
+    for (const f of before.keys())
+      if (!files.includes(f)) failures.push(`before-the-gate lists ${f}, which is not in the migrations folder`);
 
   let checked = 0;
   for (const f of files) {
@@ -348,7 +355,7 @@ export function fence(dir: string, policy: MigrationPolicy): { checked: number; 
     for (const m of dataChanges) {
       const [, verb, name] = m;
       if (/^update$/i.test(verb) && !name.includes('"') && SQL_WORDS_AFTER_UPDATE.has(unquote(name))) continue; // "do update set", "for update of"
-      if (!isInside(name) && !(leaverExceptionApplies && isLeaverDeletion(sql, m.index!, verb, name)))
+      if (!isInside(name))
         fail(`changes data in ${unquote(name)} (${verb.toLowerCase().replace(/\s+/g, ' ')}), outside ${owned}`);
     }
     for (const [, list] of sql.matchAll(/\btruncate\s+(?:table\s+)?([^;]*)/gi)) {
@@ -397,12 +404,13 @@ export function fence(dir: string, policy: MigrationPolicy): { checked: number; 
       if (/^create/i.test(m[1]) && /\bas\s+(?:e|u&)?'/i.test(statementHeader(code, m.index!)))
         fail(`${unquote(m[2])} has a 'string' body: write bodies as $$ … $$ (a string body is not read like SQL)`);
     }
-    // 10. A DO body is a $$ … $$ body too, never a 'string'. A DO statement is "do" followed by "language" or its
-    // body (so "on conflict do update / do nothing" is not one). Its header, up to the $tag$ body or the ';', may hold
-    // no string at all: not the body, and not the language either (do language 'plpgsql' E'…' is a string body).
-    for (const m of code.matchAll(/\bdo(?=\s*['$]|\s+(?:e|u&)'|\s+language\b)/gi))
-      if (doHeaderHasString(code, m.index!))
-        fail("has a DO block with a 'string' in it: write it as do language plpgsql $$ … $$ (a string body is not read like SQL)");
+    // 10. A DO block has one shape only (a whitelist, so no spelling of a string body can slip through):
+    //   do [language <bare word | "quoted name">] $tag$ … $tag$ [language <bare word | "quoted name">] ;
+    // "do" is a reserved word, so outside a quoted name it is a DO statement, an "on conflict do …" or a rule's
+    // "do [also | instead] …". The last two are told apart by the word after "do".
+    for (const m of code.matchAll(/\bdo\b(?!\s+(?:update|nothing|instead|also|notify|select|insert|delete|values|with)\b|\s*\()/gi))
+      if (!insideQuotedName(code, m.index!) && !isAllowedDoShape(code, m.index! + 2))
+        fail('has a DO block in another shape: DO blocks must be do [language x] $tag$ … $tag$');
 
     // 11. No U&"…" names: their escapes are never decoded here, so "set\005fconfig" could hide any name. (A $ that
     // closes a $tag$ body is not part of a name, so it doesn't hide the U&"…" written straight after it.)
@@ -412,6 +420,6 @@ export function fence(dir: string, policy: MigrationPolicy): { checked: number; 
 }
 
 // The foundation's own fence, kept for older imports: fence(dir, FOUNDATION_POLICY).
-export function foundationFence(dir: string): { checked: number; failures: string[] } {
+export function foundationFence(dir: string): { checked: number; skipped: string[]; failures: string[] } {
   return fence(dir, FOUNDATION_POLICY);
 }

@@ -126,7 +126,7 @@ test('allowed: what 0001 really does stays allowed', () => {
 test("the foundation's real migrations pass their own fence", async () => {
   const { FOUNDATION_DIR } = await import('../src/db/connect.ts');
   const r = foundationFence(FOUNDATION_DIR);
-  assert.ok(r.checked >= 1);
+  assert.ok(r.checked + r.skipped.length >= 1); // 0001–0005 are before the gate (skipped while their bytes match)
   assert.deepEqual(r.failures, []);
 });
 
@@ -136,8 +136,9 @@ test('trigger events are not data changes', () => {
   assert.deepEqual(refused('create trigger t before insert or update or delete on foundation.members for each row execute function foundation.f();'), []);
   assert.deepEqual(refused('create trigger t after update on foundation.members for each row execute function foundation.f();'), []);
 });
-test('leaving may delete sign-in records, and only delete them', () => {
-  assert.deepEqual(refused('create function foundation.f() returns trigger language plpgsql as $$ begin delete from auth.users u where u.email = old.email; return null; end $$;'), []);
+// Fix round 5 of migration safety: the leaver exception is gone; leaving goes through the master-owned chokepoint.
+test('sign-in records are never changed by a migration, not even by a leaving trigger', () => {
+  assert.ok(refused('create function foundation.f() returns trigger language plpgsql as $$ begin delete from auth.users u where u.email = old.email; return null; end $$;').length >= 1);
   assert.ok(refused('create function foundation.f() returns void language sql as $$ update auth.users set email = null $$;').length >= 1);
   assert.ok(refused('create function foundation.f() returns void language sql as $$ insert into auth.users (id) values (null) $$;').length >= 1);
   assert.ok(refused('create function foundation.f() returns void language sql as $$ delete from auth.identities $$;').length >= 1);
@@ -159,9 +160,9 @@ test('a sign-in deletion in a DO block, or one not tied to the row being changed
 
 // foundation 0.5.0 (M5): leaving deletes the leaver's own logins (auth.identities) where an account also holds
 // another login, under exactly the same rule as auth.users: a function body, a where clause naming old./new.
-test("leaving may delete the leaver's own logins (auth.identities), under the same rule", () => {
+test("the leaver's own logins (auth.identities) are never changed by a migration either", () => {
   const body = (stmt: string) => `create function foundation.f() returns trigger language plpgsql as $$ begin ${stmt}; return null; end $$;`;
-  assert.deepEqual(refused(body("delete from auth.identities i where lower(i.identity_data ->> 'email') = old.email")), []);
+  assert.ok(refused(body("delete from auth.identities i where lower(i.identity_data ->> 'email') = old.email")).length >= 1);
   assert.ok(refused(body('delete from auth.identities')).length >= 1, 'no where clause');
   assert.ok(refused(body("delete from auth.identities i where i.provider = 'google'")).length >= 1, 'a where clause naming no old./new.');
   assert.ok(refused("do $$ begin delete from auth.identities i where i.user_id = old.id; end $$;").length >= 1, 'inside a DO block');

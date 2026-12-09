@@ -1,0 +1,22 @@
+[
+  {
+    "file": "0001_identity.sql",
+    "sha256": "42642dd0ea04b5099f297158debb4a70f34381ff5ff637e0a2d622f385f9d898"
+  },
+  {
+    "file": "0002_server_reach_and_anon.sql",
+    "sha256": "4a382969ac0b2e3f987c13d2bed61fae81c067cbf12d8745dac30019fdda9437"
+  },
+  {
+    "file": "0003_former_guests.sql",
+    "sha256": "51be057340f7c2e2ca6b5e39b44107e48c2ef97d00f4b68d45e23b7eec0d613c"
+  },
+  {
+    "file": "0004_private_guest_list.sql",
+    "sha256": "6d4ee97b26266a320037317f4e9a1867e6edb0c41440914641875ad54e78f55c"
+  },
+  {
+    "file": "0005_member_id_fixed_precise_leaving.sql",
+    "sha256": "42c480b28db26206eec140236e9600a7ee8575a4a4618ca3c3cc2e14915f8a30"
+  }
+]

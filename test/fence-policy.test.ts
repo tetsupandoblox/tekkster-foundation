@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -140,9 +140,17 @@ test('beforeTheGate: a listed file with its fingerprint is skipped; one changed 
   assert.ok(changed.failures.some((m) => /0001_old\.sql.*fingerprint no longer matches/.test(m)), changed.failures.join('\n'));
   assert.ok(changed.failures.some((m) => /0001_old\.sql.*cascade/.test(m)), changed.failures.join('\n'));
 });
-test('beforeTheGate: a manifest entry with no such file is a failure', () => {
-  const r = fence(dir({ '0001_a.sql': 'create table palimpath.t (id int);' }), { ...PAL, beforeTheGate: [{ file: '0009_gone.sql', sha256: sha256('x') }] });
+// A manifest describes one folder: the folder that holds its files. There, a listed file that is gone is a failure.
+// A folder holding none of its files is another folder (a test fixture, say), and is simply judged.
+test('beforeTheGate: in the folder it describes, a manifest entry with no such file is a failure', () => {
+  const body = 'create table palimpath.t (id int);';
+  const r = fence(dir({ '0001_a.sql': body }), { ...PAL, beforeTheGate: [{ file: '0001_a.sql', sha256: sha256(body) }, { file: '0009_gone.sql', sha256: sha256('x') }] });
   assert.ok(r.failures.some((m) => /0009_gone\.sql/.test(m)), r.failures.join('\n'));
+});
+test('beforeTheGate: a folder holding none of the listed files is judged, with no manifest failure', () => {
+  const r = fence(dir({ '0001_a.sql': 'create table palimpath.t (id int);' }), { ...PAL, beforeTheGate: [{ file: '0009_gone.sql', sha256: sha256('x') }] });
+  assert.deepEqual(r.failures, []);
+  assert.equal(r.checked, 1);
 });
 test('readBeforeTheGate: [] when absent; the entries when present; loud when malformed', () => {
   const d = dir({ 'good.json': JSON.stringify([{ file: '0001_a.sql', sha256: sha256('a') }]), 'bad.json': JSON.stringify([{ file: '0001_a.sql' }]) });
@@ -389,13 +397,79 @@ for (const sql of LEAVER_IN_DO)
       assert.ok(failuresOf(recase(sql), FOUNDATION_POLICY).length >= 1, `expected a failure for: ${recase(sql)}`);
   });
 
+// Fix round 5. F: a DO statement is allowed in one shape only (a whitelist):
+//   do [language <bare word | "quoted name">] $tag$ … $tag$ [language <bare word | "quoted name">] ;
+// H: the leaver-deletion exception is gone; nothing outside the owner's schemas changes data, for any policy.
+const HOSTILE_R5: [string, string][] = [
+  ['do language $l$…$l$ with a string body (the reproduction)', "do language $l$plpgsql$l$ E'begin delete\\x20from foundation.members; end';"],
+  ['do language $l$…$l$ before a $$ body', 'do language $l$plpgsql$l$ $$ begin perform 1; end $$;'],
+  ['do $$ … $$ language $l$…$l$', 'do $$ begin perform 1; end $$ language $l$plpgsql$l$;'],
+  ['do with two bodies', 'do $$ begin perform 1; end $$ $x$ begin perform 1; end $x$;'],
+  ['do $$ … $$ with a string after it', "do $$ begin perform 1; end $$ 'x';"],
+  ['do with language twice', 'do language plpgsql $$ begin perform 1; end $$ language plpgsql;'],
+  ['do with no body', 'do language plpgsql;'],
+];
+for (const [what, sql] of HOSTILE_R5)
+  test(`review round 5, refused: ${what}`, () => assert.ok(failuresOf(sql).length >= 1, `expected a failure for: ${sql}`));
+
+const ALLOWED_R5 = [
+  'do $x$ begin perform 1; end $x$;',
+  'do language "plpgsql" $$ begin perform 1; end $$;',
+  'do\n  language plpgsql\n  $$ begin perform 1; end $$\n;',
+  'do /* note */ $$ begin perform 1; end $$;',
+  'create rule r as on insert to palimpath.t do instead nothing;',
+  'create rule r as on update to palimpath.t do also (select 1);',
+  'select 1 as "do";',
+];
+for (const sql of ALLOWED_R5)
+  test(`review round 5, allowed: ${sql}`, () => assert.deepEqual(failuresOf(sql), []));
+
+// H: the three ways the old exception could be borrowed, and the trigger it was made for: all refused now.
+const LEAVER_BORROWED = [
+  'do language $l$plpgsql$l$ $$ begin delete from auth.users where id = old.id; end $$;',
+  'do $x$ begin execute $$ delete from auth.users where id = old.id $$; end $x$;',
+  "create function foundation.f() returns void language sql set search_path = '' as $$ delete from auth.users old where old.id is not null $$; select foundation.f();",
+  "create function foundation.f() returns trigger language plpgsql set search_path = '' as $$ begin delete from auth.users u where u.email = old.email; return null; end $$;",
+  "create function foundation.f() returns trigger language plpgsql set search_path = '' as $$ begin delete from auth.identities i where i.user_id = old.id; return null; end $$;",
+];
+for (const sql of LEAVER_BORROWED)
+  test(`review round 5, refused for the foundation: ${sql.slice(0, 90)}`, () => {
+    for (const recase of [(s: string) => s, (s: string) => s.toUpperCase(), titleCase])
+      assert.ok(failuresOf(recase(sql), FOUNDATION_POLICY).length >= 1, `expected a failure for: ${recase(sql)}`);
+  });
+
+// The foundation's own 0001–0005 were applied before the gate: a committed manifest lists them, they are skipped
+// while their bytes match, and one changed byte gets a file judged (and refused, for its sign-in deletions).
+test("the foundation's real folder: 0 failures, 0001–0005 skipped by the committed manifest", async () => {
+  const { FOUNDATION_DIR } = await import('../src/db/connect.ts');
+  const listed = readBeforeTheGate(join(FOUNDATION_DIR, 'before-the-gate.json')).map((e) => e.file);
+  assert.deepEqual(listed, ['0001_identity.sql', '0002_server_reach_and_anon.sql', '0003_former_guests.sql',
+    '0004_private_guest_list.sql', '0005_member_id_fixed_precise_leaving.sql']);
+  assert.deepEqual(FOUNDATION_POLICY.beforeTheGate, readBeforeTheGate(join(FOUNDATION_DIR, 'before-the-gate.json')));
+  const r = fence(FOUNDATION_DIR, FOUNDATION_POLICY);
+  assert.deepEqual(r.failures, []);
+  assert.deepEqual(r.skipped, listed);
+  assert.equal(r.checked, readdirSync(FOUNDATION_DIR).filter((f) => f.endsWith('.sql')).length - 5);
+});
+test("the foundation's real folder: one changed byte in 0005 and it is judged and refused", async () => {
+  const { FOUNDATION_DIR } = await import('../src/db/connect.ts');
+  const d = mkdtempSync(join(tmpdir(), 'tf-fence-real-'));
+  cpSync(FOUNDATION_DIR, d, { recursive: true });
+  const f = join(d, '0005_member_id_fixed_precise_leaving.sql');
+  writeFileSync(f, readFileSync(f, 'utf8') + ' ');
+  const r = foundationFence(d);
+  assert.ok(r.failures.some((m) => /^0005_.*fingerprint no longer matches/.test(m)), r.failures.join('\n'));
+  assert.ok(r.failures.some((m) => /^0005_.*changes data in auth\./.test(m)), r.failures.join('\n'));
+  assert.ok(r.failures.every((m) => m.startsWith('0005_')), r.failures.join('\n'));
+});
+
 // Keywords are case-blind in Postgres, so every hostile statement above stays refused in upper case and in Title
 // Case. (Names and strings change case too: the gate judges names case-blind, so they stay hostile.)
 const titleCase = (sql: string) => sql.replace(/[A-Za-z]+/g, (w) => w[0].toUpperCase() + w.slice(1).toLowerCase());
 const EVERY_HOSTILE: string[] = [
   ...SEVEN.map(([sql]) => sql), ...NEW_RULES.map(([, sql]) => sql),
   ...HOSTILE_R1.map(([, sql]) => sql), ...HOSTILE_R2.map(([, sql]) => sql), ...HOSTILE_R3.map(([, sql]) => sql),
-  ...HOSTILE_R4.map(([, sql]) => sql),
+  ...HOSTILE_R4.map(([, sql]) => sql), ...HOSTILE_R5.map(([, sql]) => sql),
 ];
 for (const [label, recase] of [['UPPER CASE', (s: string) => s.toUpperCase()], ['Title Case', titleCase]] as const)
   test(`every hostile statement is still refused in ${label}`, () => {
