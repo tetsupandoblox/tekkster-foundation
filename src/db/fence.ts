@@ -207,6 +207,11 @@ function namesInList(list: string): string[] {
   return s.split(',').map((item) => item.trim().replace(/^only\s+/i, '').match(new RegExp(`^${NAME}`))?.[1]).filter((n): n is string => !!n);
 }
 // Global settings a migration may never change: each is the setting, quoted or not.
+// Transaction control in every spelling Postgres reads (rule 12). commit/rollback cover "commit prepared",
+// "commit and chain", "rollback to [savepoint]" and "rollback prepared".
+const TRANSACTION_CONTROL = new RegExp(
+  '(?<!\\.\\s*)(?<!\\bon\\s+)\\b(commit|rollback|abort|savepoint|release|start\\s+transaction|prepare\\s+transaction|'
+  + 'begin\\s+(?:transaction|work|isolation|read|not|deferrable)|end\\s+(?:transaction|work))\\b', 'gi');
 const setting = (name: string) => `(?:"${name}"|\\b${name}\\b)`;
 // search_path set to exactly '' and nothing after it ('', public and '''' are not empty).
 const EMPTY_PATH = `\\s*(?:=|to)\\s*''(?!\\s*[,'])`;
@@ -415,6 +420,15 @@ export function fence(dir: string, policy: MigrationPolicy): { checked: number; 
     // 11. No U&"…" names: their escapes are never decoded here, so "set\005fconfig" could hide any name. (A $ that
     // closes a $tag$ body is not part of a name, so it doesn't hide the U&"…" written straight after it.)
     if (/(?<![\w$])u&"/i.test(blankDollarTags(code))) fail('uses a U&"…" name (write the name plainly)');
+
+    // 12. The runner owns the transaction: one file, one transaction, stepped into the owner. A migration that
+    // commits, rolls back, or opens or ends its own would split that bracket. Read in bodies too (a DO block or
+    // procedure that commits is refused; none exist). Bare begin / end; stay allowed: plpgsql blocks use them,
+    // and the runner's after-file check catches a top-level end;. A qualified column (t.commit), a "quoted name"
+    // and a temp table's "on commit" are names, not statements.
+    for (const m of code.matchAll(TRANSACTION_CONTROL))
+      if (!insideQuotedName(code, m.index!))
+        fail(`uses "${m[1].toLowerCase().replace(/\s+/g, ' ')}" (the runner owns the transaction: a migration never commits, rolls back, or opens or ends its own)`);
   }
   return { checked, skipped, failures };
 }

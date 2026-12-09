@@ -31,19 +31,48 @@ export function sha256Of(path: string): string {
 // The migration files in a folder, in the order they apply. Only .sql files: a manifest or note is not one.
 export const migrationFiles = (dir: string): string[] => readdirSync(dir).filter((f) => f.endsWith('.sql')).sort();
 
+// The folder read once: each migration's bytes and their fingerprint. The runner judges and runs exactly these
+// bytes, so a file edited while the gate was reading can never run unjudged.
+export type Snapshot = { file: string; bytes: Buffer; sha256: string }[];
+export function snapshotOf(dir: string): Snapshot {
+  return migrationFiles(dir).map((file) => {
+    const bytes = readFileSync(join(dir, file));
+    return { file, bytes, sha256: sha256OfBytes(bytes) };
+  });
+}
+
+// After the gate has read the folder: is it still exactly the snapshot? Any file changed, appeared or vanished
+// means the gate may have judged other bytes than the ones that would run.
+export function snapshotProblems(dir: string, snapshot: Snapshot): string[] {
+  const problems: string[] = [];
+  const now = new Map(snapshotOf(dir).map((f) => [f.file, f.sha256]));
+  const then = new Set(snapshot.map((f) => f.file));
+  for (const { file, sha256 } of snapshot) {
+    if (!now.has(file)) problems.push(`${file} vanished while the gate was reading the folder: run again`);
+    else if (now.get(file) !== sha256) problems.push(`${file} changed while the gate was reading it (the gate may have judged other bytes): run again`);
+  }
+  for (const file of now.keys()) if (!then.has(file)) problems.push(`${file} appeared while the gate was reading the folder: run again`);
+  return problems;
+}
+
 // Every way the ledger and the folder disagree: an applied file changed or missing, a new file sorting before
 // the last applied one (it would run out of order, after files that were written assuming it didn't exist),
 // or rows with no fingerprint yet (filled once by db:roles --fingerprint, in the handover).
 export function fingerprintProblems(dir: string, ledger: { filename: string; fingerprint: string | null }[]): string[] {
+  return fingerprintProblemsIn(snapshotOf(dir), dir, ledger);
+}
+
+// The same, judged on a snapshot (dir only names the folder in messages).
+export function fingerprintProblemsIn(snapshot: Snapshot, dir: string, ledger: { filename: string; fingerprint: string | null }[]): string[] {
   const problems: string[] = [];
-  const onDisk = migrationFiles(dir);
-  const present = new Set(onDisk);
+  const onDisk = snapshot.map((f) => f.file);
+  const shaOf = new Map(snapshot.map((f) => [f.file, f.sha256]));
   const applied = new Set(ledger.map((r) => r.filename));
   const unfingerprinted: string[] = [];
   for (const { filename, fingerprint } of [...ledger].sort((a, b) => (a.filename < b.filename ? -1 : 1))) {
-    if (!present.has(filename)) { problems.push(`${filename} was applied but is missing from ${dir}`); continue; }
+    if (!shaOf.has(filename)) { problems.push(`${filename} was applied but is missing from ${dir}`); continue; }
     if (fingerprint === null) { unfingerprinted.push(filename); continue; }
-    if (sha256Of(join(dir, filename)) !== fingerprint.toLowerCase())
+    if (shaOf.get(filename) !== fingerprint.toLowerCase())
       problems.push(`${filename} has changed since it was applied (its bytes no longer match the ledger's fingerprint): put it back, and make the change in a new file`);
   }
   if (unfingerprinted.length)
@@ -93,9 +122,21 @@ export function fileStepSql(owner: string, ledger: string) {
   return {
     enter: ['begin', `set local role ${owner}_owner`, "set local search_path = ''"],
     expectedRole: `${owner}_owner`,
+    // Run before and after the file: who we are, and which transaction we're in (its own id, never reused).
+    check: 'select current_user as role, pg_current_xact_id()::text as tx',
     record: `insert into ${ledger} (filename, fingerprint, applied_by) values ($1, $2, $3)`,
     appliedBy: `${owner}_deploy`,
   };
+}
+
+// Compares the check before the file with the check after it. A file that ends the transaction (a top-level
+// "end;", which the gate can't tell from plpgsql's) lands later statements in a new one, outside the step-in:
+// refuse before recording it. (What it committed stays committed; the gate refuses every other spelling.)
+export function afterFileProblem(before: { role: string; tx: string }, after: { role: string; tx: string }, expectedRole: string): string | null {
+  if (before.role !== expectedRole) return `couldn't step into ${expectedRole} (still ${before.role})`;
+  if (after.tx !== before.tx) return "the file ended the runner's transaction (a top-level end; or commit): whatever it committed stays; fix the file";
+  if (after.role !== expectedRole) return `the file changed the role (now ${after.role}, expected ${expectedRole})`;
+  return null;
 }
 
 // npm run db:migrate -- --until 0017_x.sql. A bare --until reads as '' (which names no file, so it's refused).

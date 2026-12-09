@@ -424,6 +424,64 @@ const ALLOWED_R5 = [
 for (const sql of ALLOWED_R5)
   test(`review round 5, allowed: ${sql}`, () => assert.deepEqual(failuresOf(sql), []));
 
+// Fix round 6 (Task 2's review): the runner owns the transaction. A migration that commits, rolls back or opens
+// its own would split the runner's one-file-one-transaction bracket (and leave the role step-in behind).
+// Bare begin / end; stay allowed (plpgsql bodies use them); the runner's after-file check catches a top-level end;.
+// A procedure whose body commits is refused too (none exist; recorded in the Task 2 report).
+const HOSTILE_R6: [string, string][] = [
+  ['commit', 'create table palimpath.a (id int); commit; delete from foundation.members;'],
+  ['commit work', 'commit work;'],
+  ['commit transaction', 'commit transaction;'],
+  ['commit and chain', 'commit and chain;'],
+  ['commit prepared', "commit prepared 'x';"],
+  ['rollback', 'rollback;'],
+  ['rollback to savepoint', 'savepoint s; create table palimpath.a (id int); rollback to savepoint s;'],
+  ['rollback to (short)', 'rollback to s;'],
+  ['rollback prepared', "rollback prepared 'x';"],
+  ['abort', 'abort;'],
+  ['start transaction', 'start transaction;'],
+  ['begin transaction', 'begin transaction;'],
+  ['begin work', 'begin work;'],
+  ['begin isolation level', 'begin isolation level serializable;'],
+  ['begin read write', 'begin read write;'],
+  ['begin not deferrable', 'begin not deferrable;'],
+  ['end transaction', 'end transaction;'],
+  ['end work', 'end work;'],
+  ['savepoint', 'savepoint s;'],
+  ['release savepoint', 'release savepoint s;'],
+  ['release (short)', 'release s;'],
+  ['prepare transaction', "prepare transaction 'x';"],
+  ['commit inside a DO block', 'do $$ begin commit; end $$;'],
+  ['commit inside a procedure body', "create procedure palimpath.p() language plpgsql set search_path = '' as $$ begin commit; end $$;"],
+  ['rollback after an exception handler', 'do $$ begin perform 1; exception when others then rollback; end $$;'],
+  ['commit after a comment', 'create table palimpath.a (id int);/* x */commit;'],
+  ['commit on its own line, odd spacing', 'create table palimpath.a (id int)\n;\n\tcommit\n;'],
+];
+for (const [what, sql] of HOSTILE_R6)
+  test(`review round 6, refused (transaction control): ${what}`, () =>
+    assert.ok(failuresOf(sql).some((m) => /transaction/.test(m)), `expected a transaction-control failure for: ${sql}\n${failuresOf(sql).join('\n')}`));
+
+const ALLOWED_R6 = [
+  'do $$ begin perform 1; end $$;',
+  'do $$ begin perform 1; exception when others then raise notice $m$x$m$; end $$;',
+  "create function palimpath.f() returns int language plpgsql set search_path = '' as $$ begin if true then return 1; end if; return 0; end $$;",
+  'do $$ begin loop exit; end loop; end $$;',
+  "select 'commit; rollback; abort; savepoint s;';",
+  '-- commit; rollback;\nselect 1;',
+  '/* begin transaction; end work; */ select 1;',
+  'create table palimpath.t ("commit" int, "release" text, "abort" bool, "savepoint" int);',
+  'create table palimpath.c (id int, commit_note text, released_at timestamptz, rollback_reason text);',
+  'select t.commit, t.release from palimpath.t t;',
+];
+for (const sql of ALLOWED_R6)
+  test(`review round 6, allowed: ${sql.slice(0, 90)}`, () => assert.deepEqual(failuresOf(sql), []));
+
+test("review round 6: a temp table's on commit is a clause, not transaction control (refused for its name, not for that)", () => {
+  const f = failuresOf('create temp table palimpath_x (id int) on commit drop;');
+  assert.ok(f.length >= 1, 'a temp table is still refused');
+  assert.ok(!f.some((m) => /owns the transaction/.test(m)), f.join('\n'));
+});
+
 // H: the three ways the old exception could be borrowed, and the trigger it was made for: all refused now.
 const LEAVER_BORROWED = [
   'do language $l$plpgsql$l$ $$ begin delete from auth.users where id = old.id; end $$;',
@@ -469,7 +527,7 @@ const titleCase = (sql: string) => sql.replace(/[A-Za-z]+/g, (w) => w[0].toUpper
 const EVERY_HOSTILE: string[] = [
   ...SEVEN.map(([sql]) => sql), ...NEW_RULES.map(([, sql]) => sql),
   ...HOSTILE_R1.map(([, sql]) => sql), ...HOSTILE_R2.map(([, sql]) => sql), ...HOSTILE_R3.map(([, sql]) => sql),
-  ...HOSTILE_R4.map(([, sql]) => sql), ...HOSTILE_R5.map(([, sql]) => sql),
+  ...HOSTILE_R4.map(([, sql]) => sql), ...HOSTILE_R5.map(([, sql]) => sql), ...HOSTILE_R6.map(([, sql]) => sql),
 ];
 for (const [label, recase] of [['UPPER CASE', (s: string) => s.toUpperCase()], ['Title Case', titleCase]] as const)
   test(`every hostile statement is still refused in ${label}`, () => {
