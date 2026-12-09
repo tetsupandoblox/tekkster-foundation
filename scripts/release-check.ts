@@ -4,9 +4,10 @@
 //   4. nothing personal in any tracked file (src/checks/personal.ts)
 //   5. nothing personal in the whole history: signers and every line ever added (src/checks/history.ts)
 //   6. every sunset tag is in docs/sunset-register.md, and every entry still has its tag (src/checks/sunset.ts)
+//   7. every Supabase-specific word in src/, db/, scripts/ sits in a tagged file or an allow-listed one (src/checks/sunset.ts)
 import { spawnSync, execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { checkNothingPersonal, checkPublicHistory, checkSunsetRegister, type CheckResult } from '../src/checks/index.ts';
+import { checkNothingPersonal, checkPublicHistory, checkSunsetRegister, checkSupabaseSweep, type CheckResult } from '../src/checks/index.ts';
 
 const results: CheckResult[] = [];
 
@@ -31,6 +32,7 @@ const tracked = execFileSync('git', ['ls-files'], { encoding: 'utf8' }).split('\
 results.push(checkNothingPersonal('.', tracked));
 results.push(checkPublicHistory('.'));
 results.push(checkSunsetRegister('.'));
+results.push(checkSupabaseSweep('.'));
 
 let ok = true;
 for (const r of results) {

@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { readFileSync } from 'node:fs';
-import { checkSunsetRegister, parseRegister, tagsIn } from '../src/checks/sunset.ts';
+import { checkSunsetRegister, checkSupabaseSweep, parseRegister, SWEEP_ALLOW, tagsIn } from '../src/checks/sunset.ts';
 import { onSupabaseProblem } from '../src/db/roles.ts';
 
 // The tag is built in pieces here so this test file never reads as a tag itself.
@@ -120,4 +120,58 @@ test('onSupabaseProblem: one read-only catalog query, and null when everything i
   assert.equal(seen.length, 1);
   assert.match(seen[0], /^\s*select\b/i);
   assert.doesNotMatch(seen[0], /\b(insert|update|delete|create|alter|drop|grant|revoke)\b/i);
+});
+
+// ---- the sweep ----
+const T = tag('leaving-supabase');
+test('sweep: an untagged hit is red, naming file, line and pattern', () => {
+  const r = checkSupabaseSweep(repo({ 'src/a.ts': `${T}\ngrant x to anon;\n`, 'src/b.ts': 'const a = 1;\nconst b = "service_role";\n' }), []);
+  assert.equal(r.ok, false);
+  assert.match(lines(r), /untagged: src\/b\.ts:2 \(service_role\)/);
+  assert.doesNotMatch(lines(r), /untagged: .*src\/a\.ts/);
+});
+test('sweep: every pattern in the brief hits', () => {
+  const words = ['select auth.users', 'authenticated', 'anon', 'service_role', 'request.jwt.claims', 'supabase_auth_admin', 'hook_before_user_created',
+    '`${role}.${suffix}`', 'postgres.<ref>', 'db/supabase-ca.crt'];
+  for (const w of words) {
+    const r = checkSupabaseSweep(repo({ 'src/b.ts': `x ${w} y\n` }), []);
+    assert.equal(r.ok, false, `${w} should hit`);
+  }
+});
+test('sweep: a tagged file is green', () => {
+  const r = checkSupabaseSweep(repo({ 'src/a.ts': `${T}\ngrant x to anon;\n` }), []);
+  assert.equal(r.ok, true, lines(r));
+});
+test('sweep: an allow-listed file is green', () => {
+  const r = checkSupabaseSweep(repo({ 'db/migrations/0001_x.sql': 'grant x to anon;\n' }), [{ file: 'db/migrations/0001_x.sql', reason: 'fingerprinted migration; listed in register entry 6' }]);
+  assert.equal(r.ok, true, lines(r));
+});
+test('sweep: a stale allow-list entry (no hit left) is red', () => {
+  const r = checkSupabaseSweep(repo({ 'src/a.ts': `${T}\nanon\n`, 'src/clean.ts': 'export {};\n' }), [{ file: 'src/clean.ts', reason: 'was once needed' }]);
+  assert.equal(r.ok, false);
+  assert.match(lines(r), /stale: src\/clean\.ts/);
+});
+test('sweep: an allow-list entry without a reason is red', () => {
+  const r = checkSupabaseSweep(repo({ 'src/a.ts': 'anon\n' }), [{ file: 'src/a.ts', reason: ' ' }]);
+  assert.equal(r.ok, false);
+  assert.match(lines(r), /gives a reason/);
+});
+test('sweep: zero hits overall is red (a check that saw nothing)', () => {
+  const r = checkSupabaseSweep(repo({ 'src/a.ts': 'export {};\n' }), []);
+  assert.equal(r.ok, false);
+  assert.match(lines(r), /❌ the sweep found/);
+});
+test('sweep: anonymous, authenticate(), authenticated_at, author. and oauth.x do not hit', () => {
+  const r = checkSupabaseSweep(repo({ 'src/a.ts': 'const anonymous = 1; authenticate(); const authenticated_at = 2; author.name; oauth.token; anonymize(); myauth.x;\n' }), []);
+  assert.match(lines(r), /❌ the sweep found/, 'no hit at all');
+  assert.match(lines(r), /0 hit line/);
+});
+test('sweep: tests and docs are not scanned', () => {
+  const r = checkSupabaseSweep(repo({ 'src/a.ts': `${T}\nanon\n`, 'test/t.ts': 'anon\n', 'docs/x.md': 'service_role\n' }), []);
+  assert.equal(r.ok, true, lines(r));
+});
+test('sweep: the real repo is green, with a reason on every allow-list entry', () => {
+  const r = checkSupabaseSweep('.');
+  assert.equal(r.ok, true, lines(r));
+  assert.ok(SWEEP_ALLOW.length > 0 && SWEEP_ALLOW.every((a) => a.reason.length > 10));
 });
