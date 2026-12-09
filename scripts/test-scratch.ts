@@ -2,7 +2,7 @@
 // Supabase project takes (spec §6.3 rule 6). Everything happens in ONE transaction that is always rolled
 // back, so the scratch database is left exactly as it was. Run: npm run test:scratch
 import { readFileSync } from 'node:fs';
-import { addMadeUpSignIn, applyFoundationMigrations, openScratch } from '../src/db/index';
+import { addMadeUpSignIn, applyFoundationMigrations, handoverSql, openScratch, OWNERSHIP, PUBLIC_WRAPPERS, setupSql } from '../src/db/index';
 import { checkFoundationDatabase, checkFoundationIdentity, type CheckResult } from '../src/checks/index';
 
 const VERSION = JSON.parse(readFileSync('package.json', 'utf8')).version as string;
@@ -152,15 +152,190 @@ async function main() {
     await db.query('rollback to savepoint oldstamp');
     expect(`0004 refuses while an app's trigger on the guest list still writes added_by (${stampRefusal ? 'refused' : 'NOT refused'})`, /scratch_stamp/.test(stampRefusal) && /added_by/.test(stampRefusal));
 
-    // The rest of the foundation (0004 on), then a second run that finds nothing left to do.
+    // The rest of the foundation before the gate (0004, 0005).
     try {
-      const rest = await applyFoundationMigrations(db, { version: VERSION, mode: 'caller' });
-      expect(`the rest of the foundation migrations applied: ${rest.applied.join(', ') || 'none'}`, rest.applied.includes('0004_private_guest_list.sql'));
-      const again = await applyFoundationMigrations(db, { version: VERSION, mode: 'caller' });
-      expect('a second run applies nothing', again.applied.length === 0 && again.already.length === 3 + rest.applied.length);
+      const rest = await applyFoundationMigrations(db, { version: VERSION, mode: 'caller', upTo: '0005_member_id_fixed_precise_leaving.sql' });
+      expect(`the foundation migrations before the gate applied: ${rest.applied.join(', ') || 'none'}`,
+        rest.applied.join(',') === '0004_private_guest_list.sql,0005_member_id_fixed_precise_leaving.sql');
     } catch (e) {
-      expect(`the rest of the foundation migrations applied (${(e as Error).message})`, false);
+      expect(`the foundation migrations before the gate applied (${(e as Error).message})`, false);
     }
+
+    // 0006 (migration-safety design §5.7): "who am I" and leaving go through the master-owned sign-in
+    // chokepoints, and the app owners get their bridges. It refuses to start until db:roles has made the
+    // chokepoints, so the order on scratch is the live order: 0001–0005, db:roles setup, then 0006.
+    // Their outside (signature, result, security mode, settings, owner, grants) must not change: only the body.
+    const SIGNIN_FUNCS = ['foundation.current_email()', 'foundation.forget_sign_in()'];
+    const outside = async () => (await db.query(`select p.oid::regprocedure::text as f, pg_get_function_result(p.oid) as result,
+        p.prosecdef, p.provolatile, p.proconfig, p.prolang, pg_get_userbyid(p.proowner) as owner, p.proacl::text as acl
+      from pg_proc p where p.oid = any ($1::regprocedure[]) order by 1`, [SIGNIN_FUNCS])).rows;
+    const outsideBefore = await outside();
+    let refusal0006 = '';
+    await db.query('savepoint no_chokepoints');
+    try {
+      // A scratch database that has seen a committed db:roles run would hide the refusal: take it away here.
+      await db.query('drop schema if exists foundation_signin cascade');
+      await applyFoundationMigrations(db, { version: VERSION, mode: 'caller' });
+    } catch (e) { refusal0006 = (e as Error).message; }
+    await db.query('rollback to savepoint no_chokepoints');
+    expect(`0006 refuses to start before db:roles has made the chokepoints (${refusal0006.slice(0, 90) || 'NOT refused'})`,
+      /^0006_/.test(refusal0006) && /run db:roles first/.test(refusal0006));
+    try {
+      for (const s of setupSql()) await db.query(s);
+      const six = await applyFoundationMigrations(db, { version: VERSION, mode: 'caller' });
+      expect(`after db:roles setup, 0006 applies: ${six.applied.join(', ') || 'none'}`, six.applied.join(',') === '0006_signin_chokepoints_and_bridges.sql');
+      const again = await applyFoundationMigrations(db, { version: VERSION, mode: 'caller' });
+      expect(`a second run applies nothing (${again.already.length} already applied)`, again.applied.length === 0 && again.already.length === 6);
+    } catch (e) {
+      expect(`after db:roles setup, 0006 applies (${(e as Error).message})`, false);
+    }
+    try {
+      // The app owners' new execute bridge on current_email() is 0006's own addition, checked below: set aside here.
+      const BRIDGED = /^(palimpath_owner|vehiclecomparo_owner)=/;
+      const withoutBridges = (rows: Record<string, unknown>[]) => rows.map((r) => ({
+        ...r, acl: String(r.acl).replace(/^\{|\}$/g, '').split(',').filter((a) => !BRIDGED.test(a)).join(',') }));
+      const outsideAfter = await outside();
+      const was = JSON.stringify(withoutBridges(outsideBefore)), now = JSON.stringify(withoutBridges(outsideAfter));
+      expect(`current_email() and forget_sign_in() keep their signature, result, security mode, settings, owner and grants (${outsideAfter.length}/2 compared${was === now ? '' : `; was ${was}, now ${now}`})`,
+        outsideAfter.length === 2 && was === now);
+      const bodies = (await db.query(`select p.oid::regprocedure::text as f, p.prosrc from pg_proc p where p.oid = any ($1::regprocedure[]) order by 1`, [SIGNIN_FUNCS])).rows;
+      const body = (f: string) => (bodies.find((r) => r.f === f)?.prosrc ?? '') as string;
+      expect('current_email() asks the chokepoint, and reads no sign-in table itself',
+        /foundation_signin\.my_verified_email\(\)/.test(body('foundation.current_email()')) && !/auth\./.test(body('foundation.current_email()')));
+      expect('leaving asks the chokepoint with the leaver\'s ID and address, and deletes nothing itself',
+        /foundation_signin\.forget_sign_in_records\(\s*old\.id\s*,\s*old\.email\s*\)/.test(body('foundation.forget_sign_in()')) && !/delete|auth\./i.test(body('foundation.forget_sign_in()')));
+      // The bridges (design §5.2), granted by the foundation onto its own objects. Positive count: every one seen.
+      const BRIDGES: [string, string][] = [
+        ['palimpath_owner', "has_schema_privilege('palimpath_owner', 'foundation', 'usage')"],
+        ['vehiclecomparo_owner', "has_schema_privilege('vehiclecomparo_owner', 'foundation', 'usage')"],
+        ['vehiclecomparo_owner', "has_table_privilege('vehiclecomparo_owner', 'foundation.members', 'references')"],
+        ...['palimpath_owner', 'vehiclecomparo_owner'].flatMap((r) =>
+          ['foundation.is_member()', 'foundation.my_member()', 'foundation.current_email()', 'foundation.directory()']
+            .map((f): [string, string] => [r, `has_function_privilege('${r}', '${f}', 'execute')`])),
+      ];
+      const granted = (await db.query(`select ${BRIDGES.map(([, q], i) => `${q} as b${i}`).join(', ')}`)).rows[0];
+      const missing = BRIDGES.filter((_, i) => granted[`b${i}`] !== true).map(([, q]) => q.replace(/has_\w+_privilege\(|\)$/g, ''));
+      expect(`the app owners' bridges are granted (${BRIDGES.length - missing.length}/${BRIDGES.length}${missing.length ? `; missing ${missing.join('; ')}` : ''})`, missing.length === 0);
+      // ...and nothing wider: reading the guest list (and so its emails) is no bridge, for either app; Palimpath
+      // has no member-ID foreign keys.
+      const wider = (await db.query(`select has_table_privilege('vehiclecomparo_owner', 'foundation.members', 'select') as vc_read,
+          has_table_privilege('palimpath_owner', 'foundation.members', 'select') as pp_read,
+          has_table_privilege('palimpath_owner', 'foundation.members', 'references') as pp_refs`)).rows[0];
+      expect(`no app owner may read the guest list; Palimpath may not reference it (${JSON.stringify(wider)})`, !wider.vc_read && !wider.pp_read && !wider.pp_refs);
+    } catch (e) {
+      expect(`0006's route and bridges (${(e as Error).message})`, false);
+    }
+    // "Who am I" gives exactly what 0001's body gave, for every kind of visitor: 0001's query, run here verbatim,
+    // is the reference.
+    await db.query('savepoint whoami');
+    try {
+      const OLD_BODY = `select lower(trim(i.identity_data ->> 'email')) as e from auth.identities i
+        where i.user_id = auth.uid() and i.provider in ('google', 'azure') and coalesce((i.identity_data ->> 'email_verified')::boolean, false)
+        order by i.created_at, i.id limit 1`;
+      const login = (user: string, provider: string, email: string, verified: boolean) => db.query(
+        `insert into auth.identities (provider_id, user_id, identity_data, provider, last_sign_in_at, created_at, updated_at)
+         values ($1, $2, $3, $4, now(), now(), now())`,
+        [`made-up-${provider}-${verified}-${user}`, user, JSON.stringify({ sub: `made-up-${user}`, email, email_verified: verified }), provider]);
+      const unverified = await addMadeUpSignIn(db, 'whoami-unverified@scratch-test.example.com');
+      await db.query('update auth.identities set identity_data = identity_data || \'{"email_verified": false}\' where user_id = $1', [unverified]);
+      const github = await addMadeUpSignIn(db, 'whoami-github@scratch-test.example.com');
+      await db.query("update auth.identities set provider = 'github', provider_id = 'made-up-gh-' || user_id where user_id = $1", [github]);
+      const linked = await addMadeUpSignIn(db, ' WhoAmI-Linked@scratch-test.example.com');
+      await login(linked, 'azure', 'whoami-second@scratch-test.example.com', true);
+      const visitors: [string, string | null][] = [
+        ['the owner', userId], ['an unverified login', unverified], ['a provider other than Google or Microsoft', github],
+        ['an account with two logins (spacing and capitals in the address)', linked], ['a sign-in with no account', '00000000-0000-4000-8000-0000000000aa'],
+        ['no sign-in at all', null],
+      ];
+      const same: string[] = [], differ: string[] = [];
+      let answered = 0;
+      for (const [label, sub] of visitors) {
+        await db.query('savepoint v');
+        try {
+          await db.query("select set_config('request.jwt.claims', $1, true)", [sub ? JSON.stringify({ sub, email: OWNER }) : '']);
+          const want = ((await db.query(OLD_BODY)).rows[0]?.e ?? null) as string | null;
+          // foundation.current_email() is the server's (no visitor may call it); visitors call the public wrapper.
+          const e = (await db.query('select foundation.current_email() as e')).rows[0].e;
+          await db.query('set local role authenticated');
+          const got = { e, p: (await db.query('select public.current_email() as p')).rows[0].p };
+          if (want !== null) answered++;
+          (got.e === want && got.p === want ? same : differ).push(`${label}: ${want ?? 'nobody'}${got.e === want ? '' : ` → ${got.e}`}`);
+        } finally { await db.query('rollback to savepoint v'); }
+      }
+      expect(`"who am I" answers exactly as before for every kind of visitor (${same.length}/${visitors.length} the same, ${answered} with an address${differ.length ? `; different: ${differ.join('; ')}` : ''})`,
+        differ.length === 0 && same.length === visitors.length && answered >= 2);
+    } catch (e) {
+      expect(`"who am I" answers exactly as before (${(e as Error).message})`, false);
+    } finally { await db.query('rollback to savepoint whoami'); }
+    // forget_sign_in_records never trusts its caller (design §5.7): run as foundation_owner, the only role that may.
+    await db.query('savepoint forget');
+    try {
+      const tryAsFoundation = async (sql: string, params: unknown[]) => {
+        await db.query('savepoint f');
+        try { await db.query('set local role foundation_owner'); await db.query(sql, params); return ''; }
+        catch (e) { return (e as Error).message; } finally { await db.query('rollback to savepoint f'); }
+      };
+      const CURRENT = 'forget-current@scratch-test.example.com';
+      const currentUser = await addMadeUpSignIn(db, CURRENT);
+      const currentId = (await db.query(`insert into public.members (email, name) values ($1, 'Made-up current guest') returning id`, [CURRENT])).rows[0].id as string;
+      const formerId = (await db.query('select foundation.add_former_guest() as id')).rows[0].id as string;
+      const signIns = async () => Number((await db.query('select (select count(*) from auth.users) + (select count(*) from auth.identities) as n')).rows[0].n);
+      const before = await signIns();
+      const FORGET = 'select foundation_signin.forget_sign_in_records($1::uuid, $2)';
+      const currentGuest = await tryAsFoundation(FORGET, [currentId, CURRENT]);
+      expect(`forget_sign_in_records refuses a current guest's ID (${currentGuest || 'NOT refused'})`, /not a former guest/.test(currentGuest));
+      const pairedWithCurrent = await tryAsFoundation(FORGET, [formerId, ` ${CURRENT.toUpperCase()} `]);
+      expect(`...and a former guest's ID paired with a current guest's address (${pairedWithCurrent || 'NOT refused'})`, /belongs to a current guest/.test(pairedWithCurrent));
+      const noAddress = await tryAsFoundation(FORGET, [formerId, ' ']);
+      expect(`...and an empty address (${noAddress || 'NOT refused'})`, /no address given/.test(noAddress));
+      const kept = Number((await db.query('select count(*) as n from auth.identities where user_id = $1', [currentUser])).rows[0].n);
+      expect(`...and deletes nothing when it refuses (${before} → ${await signIns()} sign-in rows; the current guest's login kept: ${kept === 1})`, (await signIns()) === before && kept === 1);
+      // The only caller is foundation_owner: a signed-in visitor, or the server, can't run it at all.
+      for (const role of ['authenticated', 'service_role']) {
+        await db.query('savepoint r');
+        let denied = '';
+        try { await db.query(`set local role ${role}`); await db.query(FORGET, [formerId, 'x@scratch-test.example.com']); }
+        catch (e) { denied = (e as Error).message; } finally { await db.query('rollback to savepoint r'); }
+        expect(`${role} can't run forget_sign_in_records (${denied.slice(0, 60) || 'NOT refused'})`, /permission denied/.test(denied));
+      }
+    } catch (e) {
+      expect(`forget_sign_in_records refuses (${(e as Error).message})`, false);
+    } finally { await db.query('rollback to savepoint forget'); }
+    // After the handover (L3) the two functions belong to foundation_owner. Rehearsed here: the route must still
+    // work as that owner, with nothing but its execute grant on the chokepoints.
+    await db.query('savepoint handed');
+    try {
+      // The real handover (db:roles, L3), for the foundation's part: on an empty database neither app exists yet.
+      const none = { foundation: [], palimpath: [], vehiclecomparo: [] };
+      for (const s of handoverSql({ schemas: { ...none, foundation: ['foundation'] }, publicObjects: { ...none, foundation: [...PUBLIC_WRAPPERS] }, ledgers: OWNERSHIP.ledgers }))
+        await db.query(s);
+      const owners = (await db.query(`select string_agg(distinct pg_get_userbyid(p.proowner), ',') as o from pg_proc p where p.oid = any ($1::regprocedure[])`,
+        [[...SIGNIN_FUNCS, 'public.current_email()', 'public.leave_guest_list(uuid)']])).rows[0].o;
+      if (owners !== 'foundation_owner') throw new Error(`the handover left them owned by ${owners}`);
+      await db.query('savepoint v');
+      let me = '';
+      try {
+        await db.query('set local role authenticated');
+        await db.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify({ sub: userId, email: OWNER })]);
+        me = (await db.query('select public.current_email() as e')).rows[0].e ?? '';
+      } finally { await db.query('rollback to savepoint v'); }
+      const LEAVER = 'handed-leaver@scratch-test.example.com';
+      const leaverUser = await addMadeUpSignIn(db, LEAVER);
+      await db.query('savepoint l');
+      // As the guest list's new owner (master has only a read on it now, and no app rules on an empty database
+      // decide who may add or make whom leave).
+      await db.query('set local role foundation_owner');
+      const leaverId = (await db.query(`insert into public.members (email, name) values ($1, 'Made-up leaver') returning id`, [LEAVER])).rows[0].id;
+      await db.query('select public.leave_guest_list($1)', [leaverId]);
+      await db.query('release savepoint l');
+      await db.query('reset role');
+      const left = Number((await db.query('select (select count(*) from auth.users where id = $1) + (select count(*) from auth.identities where user_id = $1) as n', [leaverUser])).rows[0].n);
+      const ownerKept = Number((await db.query('select count(*) as n from auth.identities where user_id = $1', [userId])).rows[0].n);
+      expect(`owned by foundation_owner, "who am I" still answers (${me === OWNER ? 'the owner' : me || 'nobody'}) and leaving still forgets only the leaver (${left} of theirs left; owner's kept: ${ownerKept === 1})`,
+        me === OWNER && left === 0 && ownerKept === 1);
+    } catch (e) {
+      expect(`the route as foundation_owner (${(e as Error).message})`, false);
+    } finally { await db.query('rollback to savepoint handed'); }
 
     // The private guest list (0.4.0): an email is seen only by its owner and by the people who manage the list.
     await db.query('savepoint private');
