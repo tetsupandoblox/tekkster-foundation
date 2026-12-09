@@ -121,6 +121,35 @@ function blankStrings(sql: string): string {
   return out;
 }
 
+// A DO statement's header, from "do" to its $tag$ body or its ';': does it hold a 'string' (E'…', U&'…' too)?
+function doHeaderHasString(code: string, at: number): boolean {
+  for (let i = at; i < code.length; i++) {
+    if (code[i] === ';') return false;
+    const q = quotedAt(code, i);
+    if (!q) continue;
+    if (q.kind === 'string') return true;
+    if (q.kind === 'dollar') return false;
+    i = q.end - 1;
+  }
+  return false;
+}
+
+// The same SQL with every $tag$ delimiter (opening and closing, at every depth) turned to spaces, so a $ left
+// behind is only ever part of a name.
+function blankDollarTags(sql: string): string {
+  let out = '';
+  for (let i = 0; i < sql.length; i++) {
+    const q = quotedAt(sql, i);
+    if (!q) { out += sql[i]; continue; }
+    if (q.kind === 'dollar') {
+      const closed = q.inner![1] < sql.length;
+      out += ' '.repeat(q.tag!.length) + blankDollarTags(sql.slice(q.inner![0], q.inner![1])) + (closed ? ' '.repeat(q.tag!.length) : '');
+    } else out += sql.slice(i, q.end);
+    i = q.end - 1;
+  }
+  return out;
+}
+
 // Reads a before-the-gate.json manifest: [{ "file": "0001_x.sql", "sha256": "<64 hex>" }]. [] when absent.
 export function readBeforeTheGate(path: string): { file: string; sha256: string }[] {
   let text: string;
@@ -174,7 +203,8 @@ function isLeaverDeletion(sql: string, at: number, verb: string, name: string): 
   if (!/^delete\s+from$/i.test(verb) || !LEAVER_TABLES.has(unquote(name))) return false;
   const body = [...sql.matchAll(/\$\$[\s\S]*?\$\$/g)].find((m) => at > m.index! && at < m.index! + m[0].length);
   if (!body) return false;
-  const isDoBlock = /\bdo\s*(?:language\s+\w+\s*)?$/i.test(sql.slice(Math.max(0, body.index! - 40), body.index!));
+  // A DO block: "do" (and its language, quoted or not, however much space) stands right before the body.
+  const isDoBlock = /\bdo\s*(?:language\s+(?:"[^"]+"|\w+)\s*)?$/i.test(sql.slice(0, body.index!));
   const end = sql.indexOf(';', at);
   const statement = sql.slice(at, end === -1 || end > body.index! + body[0].length ? body.index! + body[0].length : end);
   const where = statement.match(/\bwhere\b([\s\S]*)/i);
@@ -367,12 +397,16 @@ export function fence(dir: string, policy: MigrationPolicy): { checked: number; 
       if (/^create/i.test(m[1]) && /\bas\s+(?:e|u&)?'/i.test(statementHeader(code, m.index!)))
         fail(`${unquote(m[2])} has a 'string' body: write bodies as $$ … $$ (a string body is not read like SQL)`);
     }
-    // 10. A DO body is a $$ … $$ body too, never a 'string'.
-    if (/\bdo\s+(?:language\s+(?:"[^"]+"|\w+)\s+)?(?:e|u&)?'/i.test(code))
-      fail("has a DO block with a 'string' body: write it as do $$ … $$ (a string body is not read like SQL)");
+    // 10. A DO body is a $$ … $$ body too, never a 'string'. A DO statement is "do" followed by "language" or its
+    // body (so "on conflict do update / do nothing" is not one). Its header, up to the $tag$ body or the ';', may hold
+    // no string at all: not the body, and not the language either (do language 'plpgsql' E'…' is a string body).
+    for (const m of code.matchAll(/\bdo(?=\s*['$]|\s+(?:e|u&)'|\s+language\b)/gi))
+      if (doHeaderHasString(code, m.index!))
+        fail("has a DO block with a 'string' in it: write it as do language plpgsql $$ … $$ (a string body is not read like SQL)");
 
-    // 11. No U&"…" names: their escapes are never decoded here, so "set\005fconfig" could hide any name.
-    if (/(?<![\w$])u&"/i.test(code)) fail('uses a U&"…" name (write the name plainly)');
+    // 11. No U&"…" names: their escapes are never decoded here, so "set\005fconfig" could hide any name. (A $ that
+    // closes a $tag$ body is not part of a name, so it doesn't hide the U&"…" written straight after it.)
+    if (/(?<![\w$])u&"/i.test(blankDollarTags(code))) fail('uses a U&"…" name (write the name plainly)');
   }
   return { checked, skipped, failures };
 }

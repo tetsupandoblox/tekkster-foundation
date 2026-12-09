@@ -351,12 +351,51 @@ const ALLOWED_R3 = [
 for (const sql of ALLOWED_R3)
   test(`review round 3, allowed: ${sql}`, () => assert.deepEqual(failuresOf(sql), []));
 
+// Fix round 4: a DO block's language named as a 'string' (do language 'plpgsql' E'…'), and a U&"…" name written
+// straight after a closing $tag$.
+const HOSTILE_R4: [string, string][] = [
+  ["do language 'plpgsql' E'…'", "do language 'plpgsql' E'begin delete\\x20from foundation.members; end';"],
+  ["do language 'plpgsql' '…'", "do language 'plpgsql' 'begin delete from foundation.members; end';"],
+  ["do language \"plpgsql\" '…'", "do language \"plpgsql\" 'begin delete from foundation.members; end';"],
+  ["do '…' language plpgsql (language after the body)", "do 'begin delete from foundation.members; end' language plpgsql;"],
+  ["do language 'plpgsql' $$ … $$ (a string in the header at all)", "do language 'plpgsql' $$ begin perform 1; end $$;"],
+  ["do language U&'plpgsql' $$ … $$", "do language U&'plpgsql' $$ begin perform 1; end $$;"],
+  ['U&"…" straight after a closing $$', 'select $$ $$U&"x";'],
+  ['U&"…" straight after a closing $tag$', 'select $t$ $t$U&"foundatio\\006e".members;'],
+];
+for (const [what, sql] of HOSTILE_R4)
+  test(`review round 4, refused: ${what}`, () => assert.ok(failuresOf(sql).length >= 1, `expected a failure for: ${sql}`));
+
+const ALLOWED_R4 = [
+  'do $$ begin perform 1; end $$;',
+  'do language plpgsql $$ begin perform 1; end $$;',
+  'do $$ begin perform 1; end $$ language plpgsql;',
+  "insert into palimpath.t (id, note) values (1, 'a') on conflict (id) do update set note = 'b';",
+  "insert into palimpath.t (id, note) values (1, 'a') on conflict do nothing;",
+  'select a$u&"x" from palimpath.t;',
+];
+for (const sql of ALLOWED_R4)
+  test(`review round 4, allowed: ${sql}`, () => assert.deepEqual(failuresOf(sql), []));
+
+// Found while fixing round 4: the leaver's deletion is allowed only from a function body, never a DO block; a quoted
+// language name, or a long gap before the body, must not make a DO block look like a function body.
+const LEAVER_IN_DO = [
+  'do language "plpgsql" $$ begin delete from auth.users where id = old.id; end $$;',
+  'do language\n\n\n                                                plpgsql $$ begin delete from auth.users where id = old.id; end $$;',
+];
+for (const sql of LEAVER_IN_DO)
+  test(`review round 4, refused for the foundation: the leaver's deletion in a DO block: ${sql.replace(/\s+/g, ' ')}`, () => {
+    for (const recase of [(s: string) => s, (s: string) => s.toUpperCase(), titleCase])
+      assert.ok(failuresOf(recase(sql), FOUNDATION_POLICY).length >= 1, `expected a failure for: ${recase(sql)}`);
+  });
+
 // Keywords are case-blind in Postgres, so every hostile statement above stays refused in upper case and in Title
 // Case. (Names and strings change case too: the gate judges names case-blind, so they stay hostile.)
 const titleCase = (sql: string) => sql.replace(/[A-Za-z]+/g, (w) => w[0].toUpperCase() + w.slice(1).toLowerCase());
 const EVERY_HOSTILE: string[] = [
   ...SEVEN.map(([sql]) => sql), ...NEW_RULES.map(([, sql]) => sql),
   ...HOSTILE_R1.map(([, sql]) => sql), ...HOSTILE_R2.map(([, sql]) => sql), ...HOSTILE_R3.map(([, sql]) => sql),
+  ...HOSTILE_R4.map(([, sql]) => sql),
 ];
 for (const [label, recase] of [['UPPER CASE', (s: string) => s.toUpperCase()], ['Title Case', titleCase]] as const)
   test(`every hostile statement is still refused in ${label}`, () => {
