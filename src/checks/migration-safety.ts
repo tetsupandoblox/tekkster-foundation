@@ -56,6 +56,10 @@ export async function checkMigrationSafety(db: pg.Client, map: OwnershipMap): Pr
     if (r.rolbypassrls || r.rolsuper || r.rolcreaterole || r.rolcreatedb || r.rolreplication) deployProblems.push(`${r.rolname}: has powers`);
     const member = (await rows(`select pg_get_userbyid(roleid) as role from pg_auth_members where member = (select oid from pg_roles where rolname = $1)`, [r.rolname])).map((m) => m.role as string);
     if (member.length !== 1 || member[0] !== own) deployProblems.push(`${r.rolname}: member of ${member.join(', ') || 'nothing'}, not just ${own}`);
+    // The step into its owner must be a step only (design §5.1): set true, inherit false, so the deploy login holds none of the owner's rights until it steps in.
+    const flags = (await rows(`select m.set_option, m.inherit_option from pg_auth_members m where m.member = (select oid from pg_roles where rolname = $1) and m.roleid = (select oid from pg_roles where rolname = $2)`, [r.rolname, own]))[0];
+    if (flags && flags.set_option !== true) deployProblems.push(`${r.rolname}: cannot step into ${own}`);
+    if (flags && flags.inherit_option !== false) deployProblems.push(`${r.rolname}: inherits ${own}'s rights`);
     const owned = Number((await rows(`select (select count(*) from pg_class where relowner = u.oid) + (select count(*) from pg_proc where proowner = u.oid)
       + (select count(*) from pg_namespace where nspowner = u.oid) as n from pg_roles u where u.rolname = $1`, [r.rolname]))[0].n);
     if (owned) deployProblems.push(`${r.rolname}: owns ${owned} object(s)`);
@@ -68,12 +72,18 @@ export async function checkMigrationSafety(db: pg.Client, map: OwnershipMap): Pr
   // 4. The bridges are exactly the listed ones. Missing: the listed right isn't held. Extra: an app owner (or, in
   // the foundation's schema, master) holds a right on something it doesn't own that isn't listed.
   const want = new Set(BRIDGES.map(key));
+  // Missing means no EXPLICIT entry for the named grantee (or it owns the thing): has_*_privilege would be
+  // satisfied through PUBLIC or another membership and hide a missing grant.
+  const explicit = new Set((await rows(`${ACL_ROWS} where r.rolname = any($1)`, [[...new Set(BRIDGES.map((b) => b.grantee))]]))
+    .map((g) => `${g.grantee} ${String(g.priv).toLowerCase()} on ${g.kind} ${g.obj}`));
   const missing: string[] = [];
   for (const b of BRIDGES) {
-    const fn = { schema: 'has_schema_privilege', table: 'has_table_privilege', function: 'has_function_privilege' }[b.kind];
-    const oid = { schema: 'to_regnamespace', table: 'to_regclass', function: 'to_regprocedure' }[b.kind];
-    const held = (await rows(`select ${fn}($1, ${oid}($2), $3) as ok`, [b.grantee, b.object, b.privilege]))[0].ok;
-    if (held !== true) missing.push(key(b));
+    if (explicit.has(key(b))) continue;
+    const ownerSql = { schema: `select pg_get_userbyid(nspowner) as o from pg_namespace where oid = to_regnamespace($1)`,
+      table: `select pg_get_userbyid(relowner) as o from pg_class where oid = to_regclass($1)`,
+      function: `select pg_get_userbyid(proowner) as o from pg_proc where oid = to_regprocedure($1)` }[b.kind];
+    const owner = (await rows(ownerSql, [b.object]))[0]?.o;
+    if (owner !== b.grantee) missing.push(key(b));
   }
   const held = await rows(`${ACL_ROWS} where r.rolname = any($1) and a.owner <> x.grantee and a.schema not in ('pg_catalog', 'information_schema')
     and (r.rolname <> 'postgres' or a.schema = 'foundation')`, [['palimpath_owner', 'vehiclecomparo_owner', 'postgres']]);
@@ -85,12 +95,14 @@ export async function checkMigrationSafety(db: pg.Client, map: OwnershipMap): Pr
   // (PUBLIC) or to the API roles. Read from the catalog: the default is what makes a function it creates locked.
   const defaultsBad: string[] = [];
   for (const o of OWNERS) {
-    const d = await rows(`select d.defaclacl is not null as has_acl,
+    const d = await rows(`select d.defaclnamespace = 0 as global, coalesce(n.nspname, '') as schema,
         (select string_agg(coalesce(g.rolname, 'PUBLIC'), ', ') from aclexplode(d.defaclacl) x left join pg_roles g on g.oid = x.grantee
           where x.grantee <> d.defaclrole and (x.grantee = 0 or g.rolname = any($2))) as open_to
-      from pg_default_acl d where d.defaclrole = (select oid from pg_roles where rolname = $1) and d.defaclobjtype = 'f' and d.defaclnamespace = 0`, [`${o}_owner`, PUBLIC_ROLES]);
-    if (!d.length) defaultsBad.push(`${o}_owner: no default set`);
-    else if (d[0].open_to) defaultsBad.push(`${o}_owner: new functions open to ${d[0].open_to}`);
+      from pg_default_acl d left join pg_namespace n on n.oid = d.defaclnamespace
+      where d.defaclrole = (select oid from pg_roles where rolname = $1) and d.defaclobjtype = 'f'`, [`${o}_owner`, PUBLIC_ROLES]);
+    // The owner-wide default must exist; schema-specific defaults add to it, so any of them open to everyone is red too.
+    if (!d.some((r) => r.global)) defaultsBad.push(`${o}_owner: no default set`);
+    for (const r of d) if (r.open_to) defaultsBad.push(`${o}_owner: new functions${r.global ? '' : ` in ${r.schema}`} open to ${r.open_to}`);
   }
   c.expect(`new functions start locked for each owner role (${OWNERS.length - defaultsBad.length}/${OWNERS.length}${defaultsBad.length ? `; wrong: ${defaultsBad.join('; ')}` : ''})`, defaultsBad.length === 0);
 
