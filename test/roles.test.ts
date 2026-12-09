@@ -14,7 +14,7 @@ const sasl = createRequire(import.meta.url)('pg/lib/crypto/sasl.js') as {
   continueSession(session: ScramSession, password: string, serverData: string): Promise<void>;
 };
 import {
-  fingerprintRows, handoverSql, onSupabaseProblem, OWNERS, parseRolesArgs, passwordSql, setupSql, splitSql, undoSql, type OwnershipMap,
+  fingerprintRows, handoverSql, newPasswordProblem, onSupabaseProblem, OWNERS, parseRolesArgs, passwordSql, setupSql, splitSql, undoSql, type OwnershipMap,
 } from '../src/db/roles.ts';
 import { OWNERSHIP } from '../db/roles/ownership.ts';
 import { ADOPTED_PUBLIC, PUBLIC_WRAPPERS } from '../src/db/fence.ts';
@@ -193,7 +193,7 @@ test('handover names every entry of the map exactly once, each handed to its own
     for (const n of OWNERSHIP.publicObjects[o]) assert.equal(count(sql, `'${n}'`), 1, `public.${n}`);
   }
   // One statement per entry, each naming its owner as the target.
-  const stmts = handoverSql(OWNERSHIP);
+  const stmts = handoverSql(OWNERSHIP).filter((x) => x.startsWith('do '));
   assert.equal(stmts.length, owned(OWNERSHIP).length);
   for (const o of OWNERS)
     for (const n of [...OWNERSHIP.schemas[o], ...OWNERSHIP.publicObjects[o]]) {
@@ -215,7 +215,7 @@ test('handover resolves names at run time and refuses a name that matches no obj
 });
 
 test('undo mirrors the handover: the same entries, in the same order, back to postgres', () => {
-  const h = handoverSql(OWNERSHIP), u = undoSql(OWNERSHIP);
+  const h = handoverSql(OWNERSHIP).filter((s) => s.startsWith('do ')), u = undoSql(OWNERSHIP);
   const entries = u.filter((s) => s.startsWith('do '));
   assert.equal(entries.length, h.length);
   entries.forEach((s, i) => assert.equal(s, h[i].replace(/target constant text := '\w+_owner'/, "target constant text := 'postgres'")));
@@ -232,6 +232,29 @@ test('undo lets master act as each owner only for its own transaction, and takes
     assert.ok(on >= 0 && on < firstEntry, `${o}: on before the entries`);
     assert.ok(off > lastEntry, `${o}: off after the entries`);
   }
+});
+
+// The chokepoints (master-owned) re-check the guest list; after the handover master no longer owns it, so the
+// foundation's owner grants master exactly that read, named as the chokepoints' bridge.
+const BRIDGE = ['set role foundation_owner', 'grant usage on schema foundation to postgres', 'grant select on foundation.members to postgres', 'reset role'];
+const UNBRIDGE = ['set role foundation_owner', 'revoke select on foundation.members from postgres', 'revoke usage on schema foundation from postgres', 'reset role'];
+const indexOfRun = (list: string[], run: string[]) => list.findIndex((_, i) => run.every((r, j) => list[i + j] === r));
+
+test("handover grants the chokepoints' bridge, as the guest list's new owner, after the foundation has moved", () => {
+  const h = handoverSql(OWNERSHIP);
+  const at = indexOfRun(h, BRIDGE);
+  assert.ok(at > 0, 'the bridge is there, granted as foundation_owner');
+  const lastFoundation = Math.max(...OWNERSHIP.schemas.foundation.concat(OWNERSHIP.publicObjects.foundation).map((n) => h.findIndex((s) => s.includes(`entry constant text := '${n}'`))));
+  assert.ok(at > lastFoundation, 'after every foundation entry');
+  assert.equal(h.filter((s) => / to postgres$/.test(s)).length, 2, 'master is granted nothing else');
+});
+
+test('undo revokes exactly the bridge the handover granted, before ownership goes back', () => {
+  const u = undoSql(OWNERSHIP);
+  const at = indexOfRun(u, UNBRIDGE);
+  assert.ok(at >= 0, 'the bridge is revoked, as foundation_owner');
+  assert.ok(at < u.findIndex((s) => s.startsWith('do ')), 'before the entries');
+  assert.equal(u.filter((s) => /^revoke /.test(s)).length, 2, 'only what the handover granted');
 });
 
 test('handover refuses a map with an unsafe name, a shared entry, or a reserved schema', () => {
@@ -285,6 +308,13 @@ test('passwordSql: deploy logins only, 32-byte hex passwords only', () => {
   for (const r of ['postgres', 'palimpath_owner', 'anon', 'other_deploy', "palimpath_deploy'; --"])
     assert.throws(() => passwordSql(r, PW), /deploy login/, r);
   for (const p of ['short', PW + '0', PW.toUpperCase(), "x'".repeat(32)]) assert.throws(() => passwordSql('palimpath_deploy', p), /32 random bytes/);
+});
+
+test('new-password: on live, only in a terminal a person reads; a rehearsal prints nothing secret', () => {
+  assert.equal(newPasswordProblem({ scratch: false, isTTY: true }), null);
+  assert.match(newPasswordProblem({ scratch: false, isTTY: false }) ?? '', /run it in your own terminal/);
+  assert.match(newPasswordProblem({ scratch: false, isTTY: undefined }) ?? '', /run it in your own terminal/);
+  assert.equal(newPasswordProblem({ scratch: true, isTTY: false }), null);
 });
 
 // ---- onSupabaseProblem ----

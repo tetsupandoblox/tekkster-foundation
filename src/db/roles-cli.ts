@@ -15,7 +15,7 @@ import { createInterface } from 'node:readline/promises';
 import type pg from 'pg';
 import { OWNERSHIP } from '../../db/roles/ownership';
 import { connectTo, describeDbError, envValue, FOUNDATION_DIR } from './connect';
-import { fingerprintRows, handoverSql, onSupabaseProblem, parseRolesArgs, passwordSql, setupSql, undoSql, type Owner, type RolesArgs } from './roles';
+import { fingerprintRows, handoverSql, newPasswordProblem, onSupabaseProblem, parseRolesArgs, passwordSql, setupSql, undoSql, type Owner, type RolesArgs } from './roles';
 import { liveTargetProblem, openScratch } from './scratch';
 
 const optionalEnv = (name: string): string | undefined => { try { return envValue(name); } catch { return undefined; } };
@@ -84,10 +84,9 @@ async function main() {
     masterUrl = envValue('SUPABASE_DB_URL');
     const problem = liveTargetProblem(masterUrl, envValue('NEXT_PUBLIC_SUPABASE_URL'));
     if (problem) { console.error(`❌ nothing written: ${problem}`); process.exitCode = 1; return; }
-    // A password nobody can see would be set and lost.
-    if (args.command === 'new-password' && !process.stdout.isTTY) {
-      console.error('❌ nothing written: new-password shows the password once, so it runs only in a terminal a person is reading');
-      process.exitCode = 1; return;
+    if (args.command === 'new-password') {
+      const notHere = newPasswordProblem({ scratch: false, isTTY: process.stdout.isTTY });
+      if (notHere) { console.error(`❌ ${notHere}`); process.exitCode = 1; return; }
     }
     db = await connectTo(masterUrl);
   }
@@ -126,7 +125,7 @@ async function main() {
       throw e;
     }
     console.log(`✅ ${args.command}: ${done} statement(s), committed.`);
-    if (secret && args.command === 'new-password') {
+    if (secret && args.command === 'new-password' && newPasswordProblem({ scratch: false, isTTY: process.stdout.isTTY }) === null) {
       console.log(`\nPaste this line into the app's .env.local (it is shown only this once; never on Vercel or GitHub):\n`);
       console.log(`${variableFor(args.role)}=${deployAddress(masterUrl!, args.role, secret)}\n`);
     }

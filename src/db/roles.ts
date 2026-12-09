@@ -247,8 +247,28 @@ function entriesSql(map: OwnershipMap, targetOf: (o: Owner) => string): string[]
   ]);
 }
 
+// The chokepoints' bridge (design §5.7). forget_sign_in_records is master's and re-checks the guest list itself;
+// once the handover gives the guest list to foundation_owner, master has no right left on it (Postgres moves the
+// old owner's rights to the new one). So its new owner grants master exactly that read, as itself, after it
+// owns it. Named, not left to Supabase's pg_read_all_data membership of master.
+// SUNSET(leaving-supabase): the re-check still relies on master skipping the guest list's row rules (Supabase
+// makes postgres bypassrls); on a database we control, the chokepoints fold back into foundation functions.
+const CHOKEPOINT_BRIDGE = [
+  'set role foundation_owner',
+  'grant usage on schema foundation to postgres',
+  'grant select on foundation.members to postgres',
+  'reset role',
+];
+// Undo takes back only that grant, before ownership goes back (after it, master owns the list again anyway).
+const CHOKEPOINT_UNBRIDGE = [
+  'set role foundation_owner',
+  'revoke select on foundation.members from postgres',
+  'revoke usage on schema foundation from postgres',
+  'reset role',
+];
+
 export function handoverSql(map: OwnershipMap): string[] {
-  return entriesSql(map, (o) => `${o}_owner`);
+  return [...entriesSql(map, (o) => `${o}_owner`), ...CHOKEPOINT_BRIDGE];
 }
 
 // Master may step into each owner but doesn't inherit its rights, and changing an owned object's owner needs
@@ -256,6 +276,7 @@ export function handoverSql(map: OwnershipMap): string[] {
 export function undoSql(map: OwnershipMap): string[] {
   const entries = entriesSql(map, () => 'postgres');
   return [
+    ...CHOKEPOINT_UNBRIDGE,
     ...OWNERS.map((o) => `grant ${o}_owner to postgres with inherit true`),
     ...entries,
     ...OWNERS.map((o) => `grant ${o}_owner to postgres with inherit false`),
@@ -279,6 +300,14 @@ export function passwordSql(role: string, password: string): string {
   if (!OWNERS.some((o) => role === `${o}_deploy`)) throw new Error(`new-password: ${JSON.stringify(role)} is not a deploy login (${OWNERS.map((o) => `${o}_deploy`).join(', ')})`);
   if (!/^[0-9a-f]{64}$/.test(password)) throw new Error('new-password: a password must be 32 random bytes, written as 64 lower-case hex characters');
   return `alter role ${role} with login password '${scramVerifier(password)}'`;
+}
+
+// new-password shows the password once. On live it runs only when a person is reading the terminal: run by an
+// agent, or piped to a file or log, the password (and the address line around it) would land where it must not,
+// or be set and lost. A scratch rehearsal is rolled back and prints nothing secret.
+export function newPasswordProblem(o: { scratch: boolean; isTTY: boolean | undefined }): string | null {
+  if (o.scratch || o.isTTY === true) return null;
+  return "nothing written: new-password shows the password once, so it runs only in a terminal a person is reading: run it in your own terminal";
 }
 
 // ---- Supabase only ----

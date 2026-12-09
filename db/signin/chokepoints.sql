@@ -39,8 +39,9 @@ grant execute on function foundation_signin.my_verified_email() to foundation_ow
 -- the address is on no current guest's row. So even a hostile foundation migration can't make it delete a
 -- current guest's sign-in. The two deletes are leaving's rules from foundation 0005, moved in unchanged, with the
 -- leaver's address (old.email there) now the checked argument.
--- SUNSET(leaving-supabase): its re-check reads foundation.members, which master stops owning at the handover; it
--- still can because Supabase makes master a member of pg_read_all_data (measured on scratch, 9 Dec).
+-- Its re-check reads foundation.members, which master stops owning at the handover: the handover then grants
+-- master exactly that read, as the list's new owner (the chokepoints' bridge, src/db/roles.ts).
+-- SUNSET(leaving-supabase): it still relies on master skipping the guest list's row rules (Supabase's bypassrls).
 create or replace function foundation_signin.forget_sign_in_records(member uuid, email text)
 returns void language plpgsql security definer set search_path = '' as $$
 declare
