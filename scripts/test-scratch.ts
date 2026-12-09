@@ -2,7 +2,7 @@
 // Supabase project takes (spec §6.3 rule 6). Everything happens in ONE transaction that is always rolled
 // back, so the scratch database is left exactly as it was. Run: npm run test:scratch
 import { readFileSync } from 'node:fs';
-import { addMadeUpSignIn, applyFoundationMigrations, handoverSql, openScratch, OWNERSHIP, PUBLIC_WRAPPERS, setupSql, undoSql } from '../src/db/index';
+import { addMadeUpSignIn, applyFoundationMigrations, handoverSql, onSupabaseProblem, openScratch, OWNERSHIP, PUBLIC_WRAPPERS, setupSql, undoSql } from '../src/db/index';
 import { rolesRehearsal } from './scratch-roles';
 import { snapshotRehearsal } from './scratch-snapshot';
 import { addSnapshotWorld, checkFoundationDatabase, checkFoundationIdentity, checkSnapshotCoverage, FOUNDATION_PROBES, snapshot, snapshotCoverage, snapshotDiff, type CheckResult, type Probe } from '../src/checks/index';
@@ -22,6 +22,9 @@ async function main() {
   const expect = (label: string, pass: boolean) => { ok &&= pass; console.log(`${pass ? '✅' : '❌'} ${label}`); };
   try {
     await db.query('begin');
+    // The Supabase-only guard (migration-safety design §5.8): scratch is Supabase, so it passes. The refusal's
+    // message is tested on a stubbed catalog (test/sunset.test.ts): Supabase's own roles can't be hidden on scratch.
+    expect('onSupabaseProblem(scratch) is null: scratch is Supabase', (await onSupabaseProblem(db)) === null);
     // 'commit' mode inside this open transaction must refuse before it touches anything: its commit would
     // otherwise save this transaction, and the scratch database would stop being empty.
     try {

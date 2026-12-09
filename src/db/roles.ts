@@ -80,6 +80,7 @@ function ledgerOid(owner: Owner): string {
 function ledgerSql(owner: Owner): string[] {
   const ledger = LEDGERS[owner];
   const [schema, table] = ledger.split('.');
+  // SUNSET(leaving-supabase): Supabase's pg_read_all_data membership of master is deliberately not relied on: each bridge is explicit (register entry 5).
   // Found through the catalog, never by naming schema.table: after the handover master has no rights on the app
   // schemas (only Supabase's pg_read_all_data, which db:roles must not lean on), and naming needs usage. The
   // alter and grant below name it only when something is missing, i.e. before the handover, while master owns it.
@@ -129,6 +130,7 @@ export function setupSql(): string[] {
   const sql: string[] = [];
   // 1. The roles, with no passwords (new-password sets each deploy login's, shown once).
   for (const o of OWNERS) sql.push(roleSql(`${o}_owner`, false), roleSql(`${o}_deploy`, true));
+  // SUNSET(leaving-supabase): master is the role named postgres: it may step into every owner (register entry 4).
   // 2. Each deploy login may only step into its own owner. Master may step into every owner (handover,
   // break-glass), never inheriting its rights by default.
   for (const o of OWNERS) {
@@ -329,6 +331,7 @@ export function handoverSql(map: OwnershipMap): string[] {
 
 // Master may step into each owner but doesn't inherit its rights, and changing an owned object's owner needs
 // them: so the undo inherits each owner for its own transaction only, and puts it back after.
+// SUNSET(leaving-supabase): undo hands everything back to the role named postgres (register entry 4).
 export function undoSql(map: OwnershipMap): string[] {
   const entries = entriesSql(map, () => 'postgres');
   return [
@@ -371,6 +374,38 @@ export function newPasswordProblem(o: { scratch: boolean; isTTY: boolean | undef
   return "nothing written: new-password shows the password once, so it runs only in a terminal a person is reading: run it in your own terminal";
 }
 
+// ---- one transaction ----
+
+// Every db:roles command is exactly one begin...commit (or begin...rollback, on scratch or on any error): it
+// applies completely or not at all (design §8). Kept apart from the command line so a test can watch the
+// statements go by. `plan` runs inside the transaction (fingerprint reads the ledger there); `describe` names a
+// failed statement for the error (never repeat a password statement: its text holds the verifier).
+export async function runAsOneTransaction(
+  db: Pick<pg.Client, 'query'>,
+  plan: () => Promise<{ sql: string[]; params?: unknown[][]; secret?: string }>,
+  opts: { rollbackAtEnd: boolean; describe: (index: number, sql: string) => string; failed: (what: string, e: unknown) => Error },
+): Promise<{ done: number; secret?: string }> {
+  await db.query('begin');
+  let done = 0;
+  try {
+    await db.query("set local search_path = ''");
+    const p = await plan();
+    for (const [i, sql] of p.sql.entries()) {
+      try {
+        await db.query(sql, p.params?.[i]);
+      } catch (e) {
+        throw opts.failed(opts.describe(i, sql), e);
+      }
+      done++;
+    }
+    await db.query(opts.rollbackAtEnd ? 'rollback' : 'commit');
+    return { done, secret: p.secret };
+  } catch (e) {
+    await db.query('rollback').catch(() => {});
+    throw e;
+  }
+}
+
 // ---- Supabase only ----
 
 // SUNSET(leaving-supabase): the installer stops on anything but Supabase (design §5.8, layer 4), so a move to a
@@ -381,14 +416,8 @@ export async function onSupabaseProblem(db: pg.Client): Promise<string | null> {
       to_regnamespace('auth') is not null as auth_schema,
       to_regclass('auth.identities') is not null as identities,
       exists (select 1 from pg_roles where rolname = 'supabase_auth_admin') as auth_admin`)).rows[0] as Record<string, boolean>;
-  const missing = [
-    !r.auth_schema && 'the auth schema',
-    !r.identities && 'auth.identities',
-    !r.auth_admin && "Supabase's sign-in service account (supabase_auth_admin)",
-  ].filter(Boolean);
-  if (!missing.length) return null;
-  return `this database doesn't look like Supabase (missing: ${missing.join(', ')}). Parts of the foundation exist only because we're on ` +
-    `Supabase: read docs/sunset-register.md, condition leaving-supabase, and follow its undo steps before going on`;
+  if (r.auth_schema && r.identities && r.auth_admin) return null;
+  return "This database isn't Supabase. Before going on, read docs/sunset-register.md, condition leaving-supabase: every entry there was built for Supabase and must be re-addressed.";
 }
 
 // ---- fingerprint (L4) ----

@@ -15,7 +15,7 @@ import { createInterface } from 'node:readline/promises';
 import type pg from 'pg';
 import { OWNERSHIP } from '../../db/roles/ownership';
 import { connectTo, describeDbError, envValue, FOUNDATION_DIR } from './connect';
-import { fingerprintRows, handoverSql, LEDGER_OWNER_SQL, newPasswordProblem, onSupabaseProblem, parseRolesArgs, passwordSql, setupSql, undoSql, type Owner, type RolesArgs } from './roles';
+import { fingerprintRows, handoverSql, LEDGER_OWNER_SQL, newPasswordProblem, onSupabaseProblem, parseRolesArgs, passwordSql, runAsOneTransaction, setupSql, undoSql, type Owner, type RolesArgs } from './roles';
 import { liveTargetProblem, openScratch } from './scratch';
 
 const optionalEnv = (name: string): string | undefined => { try { return envValue(name); } catch { return undefined; } };
@@ -29,6 +29,7 @@ const variableFor = (role: string) => (role === 'foundation_deploy' ? 'FOUNDATIO
 
 // The master address with its user and password swapped for the deploy login's (the pooler's user is
 // <role>.<project>; a direct address's is the bare role).
+// SUNSET(leaving-supabase): the pooler's user is <role>.<project-ref>; a direct address uses the bare role (register entry 3).
 function deployAddress(masterUrl: string, role: string, password: string): string {
   const u = new URL(masterUrl);
   const suffix = decodeURIComponent(u.username).split('.').slice(1).join('.');
@@ -96,33 +97,16 @@ async function main() {
     const notSupabase = await onSupabaseProblem(db);
     if (notSupabase) throw new Error(`nothing written: ${notSupabase}`);
     if (!args.scratch && !(await confirmLive(args.command))) { console.log('Nothing written (go was not typed).'); return; }
-    await db.query('begin');
-    let done = 0;
-    let secret: string | undefined;
-    try {
-      await db.query("set local search_path = ''");
-      const plan = await statementsFor(args, db);
-      secret = plan.secret;
-      for (const [i, sql] of plan.sql.entries()) {
-        try {
-          await db.query(sql, plan.params?.[i]);
-        } catch (e) {
-          // Never repeat a password statement: its text holds the verifier.
-          const what = args.command === 'new-password' ? 'the password statement' : `statement ${i + 1} (${sql.split('\n')[0].slice(0, 80)})`;
-          throw new Error(`${what} failed: ${describeDbError(e)}`);
-        }
-        done++;
-      }
-      if (args.scratch) {
-        await db.query('rollback');
-        console.log(`✅ rehearsed on scratch: ${args.command}, ${done} statement(s) ran, then all rolled back (scratch is unchanged).`);
-        if (secret) console.log('   (a rehearsal password was set and rolled back: nothing to paste)');
-        return;
-      }
-      await db.query('commit');
-    } catch (e) {
-      await db.query('rollback').catch(() => {});
-      throw e;
+    const { done, secret } = await runAsOneTransaction(db, () => statementsFor(args, db), {
+      rollbackAtEnd: args.scratch,
+      // Never repeat a password statement: its text holds the verifier.
+      describe: (i, sql) => (args.command === 'new-password' ? 'the password statement' : `statement ${i + 1} (${sql.split('\n')[0].slice(0, 80)})`),
+      failed: (what, e) => new Error(`${what} failed: ${describeDbError(e)}`),
+    });
+    if (args.scratch) {
+      console.log(`✅ rehearsed on scratch: ${args.command}, ${done} statement(s) ran, then all rolled back (scratch is unchanged).`);
+      if (secret) console.log('   (a rehearsal password was set and rolled back: nothing to paste)');
+      return;
     }
     console.log(`✅ ${args.command}: ${done} statement(s), committed.`);
     if (secret && args.command === 'new-password' && newPasswordProblem({ scratch: false, isTTY: process.stdout.isTTY }) === null) {

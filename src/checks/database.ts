@@ -6,6 +6,7 @@ import type pg from 'pg';
 import { type CheckResult, lineCollector } from './types';
 import { newerVersion } from '../version';
 
+// SUNSET(leaving-supabase): the visitors are Supabase's API roles, signed in through request.jwt.claims (register entry 6).
 type Visitor = { role: 'authenticated' | 'anon'; claims: Record<string, unknown> };
 type Rows = { rows: Record<string, unknown>[] } | { err: string };
 
@@ -227,6 +228,7 @@ export async function checkFoundationIdentity(db: pg.Client, member: { userId: s
     const guest = await ask(email), out = await ask('stranger@example.com');
     c.expect(`${fn} admits a guest and refuses a stranger ("guest list")`, JSON.stringify(guest) === '{}' && out?.error?.http_code === 403 && /guest list/i.test(out?.error?.message ?? ''));
   }
+  // SUNSET(leaving-supabase): probes supabase_auth_admin, Supabase's sign-in service account (register entry 7).
   const auth = await one(`select has_schema_privilege('supabase_auth_admin', 'foundation', 'usage') as u,
     has_table_privilege('supabase_auth_admin', 'foundation.members', 'select') as s,
     has_function_privilege('supabase_auth_admin', 'foundation.hook_before_user_created(jsonb)', 'execute') as x`);

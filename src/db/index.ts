@@ -8,6 +8,6 @@ export { deployAddressProblem, fingerprintProblems, planMigrations, sha256Of, ty
 export { connectFromEnv, connectTo, describeDbError, envValue, FOUNDATION_DIR, SUPABASE_CA_FILE } from './connect';
 export { addMadeUpSignIn, liveTargetProblem, looksLive, openScratch, projectRefOf, scratchProjectProblem, type ScratchFacts } from './scratch';
 export {
-  fingerprintRows, handoverSql, onSupabaseProblem, OWNERS, passwordSql, setupSql, splitSql, undoSql, type Owner, type OwnershipMap,
+  fingerprintRows, handoverSql, onSupabaseProblem, OWNERS, passwordSql, runAsOneTransaction, setupSql, splitSql, undoSql, type Owner, type OwnershipMap,
 } from './roles';
 export { OWNERSHIP } from '../../db/roles/ownership';

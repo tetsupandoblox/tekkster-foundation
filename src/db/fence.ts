@@ -28,6 +28,7 @@ export const PUBLIC_WRAPPERS = ['members', 'current_email', 'my_member', 'member
 // The guest-list rules VehicleComparo wrote, which the foundation adopts as they are (design §5.3).
 export const ADOPTED_PUBLIC = ['check_one_owner', 'guard_members', 'transfer_ownership', 'is_member', 'can_administer', 'can_manage_admins'];
 // Schemas owned by master (postgres), outside every owner's migrations: the sign-in chokepoints (design §5.7).
+// SUNSET(leaving-supabase): these schemas belong to the role named postgres (register entry 4).
 export const MASTER_OWNED_SCHEMAS = ['foundation_signin'];
 
 export interface MigrationPolicy {

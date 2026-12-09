@@ -15,6 +15,7 @@ import { FOUNDATION_DIR } from './connect';
 import { foundationFence } from './fence';
 import { newerVersion } from '../version';
 
+// SUNSET(leaving-supabase): the ledger revokes name Supabase's API roles anon and authenticated (register entry 6).
 const LEDGER = `
   create schema if not exists foundation;
   revoke all on schema foundation from public, anon;

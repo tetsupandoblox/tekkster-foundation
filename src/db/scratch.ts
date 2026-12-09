@@ -22,6 +22,7 @@ export function looksLive(f: ScratchFacts): string | null {
 
 // The Supabase project ID inside an API address (https://<ref>.supabase.co), a direct database address
 // (db.<ref>.supabase.co) or a pooler address (user postgres.<ref>).
+// SUNSET(leaving-supabase): the project ref is read out of Supabase's address spellings (register entry 3).
 export function projectRefOf(address: string): string | null {
   const m = address.match(/^https:\/\/([a-z0-9]+)\.supabase\.co\b/i)
     ?? address.match(/^postgres(?:ql)?:\/\/postgres\.([a-z0-9]+)[:@]/i)
@@ -56,6 +57,7 @@ export async function openScratch(opts: { liveUrl?: string } = {}): Promise<pg.C
 // A made-up signed-in person, for checks inside a transaction that is ALWAYS rolled back (spec §15.6: no
 // test accounts are added to the real sign-in system). Refuses any address that could be a real person's.
 // Returns the made-up sign-in user ID.
+// SUNSET(leaving-supabase): made-up sign-ins are rows in auth.users and auth.identities, Supabase's own tables (register entry 5).
 export async function addMadeUpSignIn(db: pg.Client, email: string): Promise<string> {
   if (!/@(?:[\w-]+\.)*example\.(?:com|org|net)$|\.invalid$/i.test(email)) throw new Error('made-up sign-ins must use an example.com or .invalid address');
   const id = (await db.query(`insert into auth.users (id, instance_id, aud, role, email, raw_app_meta_data, raw_user_meta_data, created_at, updated_at)

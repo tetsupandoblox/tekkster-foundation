@@ -14,7 +14,7 @@ const sasl = createRequire(import.meta.url)('pg/lib/crypto/sasl.js') as {
   continueSession(session: ScramSession, password: string, serverData: string): Promise<void>;
 };
 import {
-  CHOKEPOINTS_FILE, fingerprintRows, handoverSql, LEDGER_OWNER_SQL, newPasswordProblem, onSupabaseProblem, OWNERS, parseRolesArgs, passwordSql, setupSql, splitSql, undoSql, type OwnershipMap,
+  CHOKEPOINTS_FILE, fingerprintRows, handoverSql, LEDGER_OWNER_SQL, newPasswordProblem, onSupabaseProblem, OWNERS, parseRolesArgs, passwordSql, runAsOneTransaction, setupSql, splitSql, undoSql, type OwnershipMap,
 } from '../src/db/roles.ts';
 import { OWNERSHIP } from '../db/roles/ownership.ts';
 import { ADOPTED_PUBLIC, PUBLIC_WRAPPERS } from '../src/db/fence.ts';
@@ -381,10 +381,68 @@ test('onSupabaseProblem: anything missing → refuse, naming the register and th
   for (const missing of ['auth_schema', 'identities', 'auth_admin']) {
     const row = { auth_schema: true, identities: true, auth_admin: true, [missing]: false };
     const p = await onSupabaseProblem(fakeDb(row));
-    assert.ok(p, missing);
-    assert.match(p!, /docs\/sunset-register\.md/);
-    assert.match(p!, /leaving-supabase/);
+    assert.equal(p, "This database isn't Supabase. Before going on, read docs/sunset-register.md, condition leaving-supabase: every entry there was built for Supabase and must be re-addressed.", missing);
   }
+});
+
+// ---- every write is exactly one transaction (Review Focus 5) ----
+
+// A stub client that records every statement it is sent; `failAt` throws on that statement (1-based, counting begin).
+function recorder(failAt?: number) {
+  const calls: string[] = [];
+  return { calls, db: { query: async (sql: string) => { calls.push(sql); if (failAt === calls.length) throw new Error('boom'); return { rows: [] }; } } as never };
+}
+const OPTS = (rollbackAtEnd: boolean) => ({ rollbackAtEnd, describe: (i: number) => `statement ${i + 1}`, failed: (what: string, e: unknown) => new Error(`${what} failed: ${(e as Error).message}`) });
+const WRITES: [string, string[]][] = [
+  ['setup', setupSql()], ['handover', handoverSql(OWNERSHIP)], ['undo', undoSql(OWNERSHIP)], ['new-password', [passwordSql('palimpath_deploy', 'ab'.repeat(32))]],
+];
+const control = (calls: string[], word: string) => calls.filter((c) => c === word).length;
+
+for (const [name, sql] of WRITES) {
+  test(`db:roles ${name} is sent as exactly one begin...commit, every statement between`, async () => {
+    const r = recorder();
+    const out = await runAsOneTransaction(r.db, async () => ({ sql }), OPTS(false));
+    assert.equal(out.done, sql.length);
+    assert.equal(r.calls[0], 'begin');
+    assert.equal(r.calls[1], "set local search_path = ''");
+    assert.deepEqual(r.calls.slice(2, -1), sql);
+    assert.equal(r.calls.at(-1), 'commit');
+    assert.equal(control(r.calls, 'begin'), 1);
+    assert.equal(control(r.calls, 'commit'), 1);
+    assert.equal(control(r.calls, 'rollback'), 0);
+  });
+
+  test(`db:roles ${name}: an error part-way rolls back and commits nothing`, async () => {
+    // Fail on the last statement: begin, search_path, then n statements, so the last one is call n + 3.
+    const r = recorder(sql.length + 2);
+    await assert.rejects(runAsOneTransaction(r.db, async () => ({ sql }), OPTS(false)), /boom/);
+    assert.equal(control(r.calls, 'commit'), 0, 'nothing committed');
+    assert.equal(r.calls.at(-1), 'rollback', 'the last thing sent is the rollback');
+    assert.equal(control(r.calls, 'begin'), 1);
+  });
+}
+
+test('a failure at the first statement, and a failure while planning, also roll back with nothing committed', async () => {
+  const first = recorder(3);
+  await assert.rejects(runAsOneTransaction(first.db, async () => ({ sql: setupSql() }), OPTS(false)), /statement 1 failed/);
+  assert.deepEqual([first.calls.filter((c) => c === 'commit').length, first.calls.at(-1)], [0, 'rollback']);
+  const planning = recorder();
+  await assert.rejects(runAsOneTransaction(planning.db, async () => { throw new Error('no ledger'); }, OPTS(false)), /no ledger/);
+  assert.deepEqual([planning.calls.filter((c) => c === 'commit').length, planning.calls.at(-1)], [0, 'rollback']);
+});
+
+test('the scratch rehearsal runs everything and then rolls back, never commits', async () => {
+  const r = recorder();
+  const out = await runAsOneTransaction(r.db, async () => ({ sql: ['select 1', 'select 2'], secret: 's' }), OPTS(true));
+  assert.deepEqual([out.done, out.secret], [2, 's']);
+  assert.deepEqual(r.calls, ['begin', "set local search_path = ''", 'select 1', 'select 2', 'rollback']);
+});
+
+test('a failed statement is described by the caller, so a password statement is never repeated', async () => {
+  const r = recorder(3);
+  const pw = passwordSql('palimpath_deploy', 'ab'.repeat(32));
+  await assert.rejects(runAsOneTransaction(r.db, async () => ({ sql: [pw] }), { ...OPTS(false), describe: () => 'the password statement' }),
+    (e: Error) => /^the password statement failed/.test(e.message) && !e.message.includes('ab'.repeat(32)) && !e.message.includes('SCRAM'));
 });
 
 // ---- fingerprint ----

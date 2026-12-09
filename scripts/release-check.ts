@@ -3,9 +3,10 @@
 //   3. CHANGELOG.md has this version's entry, with all five module lines and an Upgrading line
 //   4. nothing personal in any tracked file (src/checks/personal.ts)
 //   5. nothing personal in the whole history: signers and every line ever added (src/checks/history.ts)
+//   6. every sunset tag is in docs/sunset-register.md, and every entry still has its tag (src/checks/sunset.ts)
 import { spawnSync, execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { checkNothingPersonal, checkPublicHistory, type CheckResult } from '../src/checks/index.ts';
+import { checkNothingPersonal, checkPublicHistory, checkSunsetRegister, type CheckResult } from '../src/checks/index.ts';
 
 const results: CheckResult[] = [];
 
@@ -29,6 +30,7 @@ results.push({ name: 'changelog', ok: entry !== '' && missing.length === 0, line
 const tracked = execFileSync('git', ['ls-files'], { encoding: 'utf8' }).split('\n').filter(Boolean);
 results.push(checkNothingPersonal('.', tracked));
 results.push(checkPublicHistory('.'));
+results.push(checkSunsetRegister('.'));
 
 let ok = true;
 for (const r of results) {

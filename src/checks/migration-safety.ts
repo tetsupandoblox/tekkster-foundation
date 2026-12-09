@@ -6,6 +6,7 @@ import { type CheckResult, lineCollector } from './types';
 import { BRIDGES, type Bridge } from '../db/bridges';
 import { OWNERS, type OwnershipMap } from '../db/roles';
 
+// SUNSET(leaving-supabase): anon, authenticated and service_role are Supabase's API roles (register entry 6).
 const PUBLIC_ROLES = ['anon', 'authenticated', 'service_role'];
 const NOT_EXT = (cls: string, oid: string) => `not exists (select 1 from pg_depend d where d.classid = '${cls}'::regclass and d.objid = ${oid} and d.deptype = 'e')`;
 const key = (b: Bridge) => `${b.grantee} ${b.privilege.toLowerCase()} on ${b.kind} ${b.object}`;
@@ -85,6 +86,7 @@ export async function checkMigrationSafety(db: pg.Client, map: OwnershipMap): Pr
     const owner = (await rows(ownerSql, [b.object]))[0]?.o;
     if (owner !== b.grantee) missing.push(key(b));
   }
+  // SUNSET(leaving-supabase): the check names the master role postgres, which Supabase calls its master (register entry 4).
   const held = await rows(`${ACL_ROWS} where r.rolname = any($1) and a.owner <> x.grantee and a.schema not in ('pg_catalog', 'information_schema')
     and (r.rolname <> 'postgres' or a.schema = 'foundation')`, [['palimpath_owner', 'vehiclecomparo_owner', 'postgres']]);
   const extra = held.map((g) => `${g.grantee} ${String(g.priv).toLowerCase()} on ${g.kind} ${g.obj}`).filter((k) => !want.has(k));
@@ -106,6 +108,7 @@ export async function checkMigrationSafety(db: pg.Client, map: OwnershipMap): Pr
   }
   c.expect(`new functions start locked for each owner role (${OWNERS.length - defaultsBad.length}/${OWNERS.length}${defaultsBad.length ? `; wrong: ${defaultsBad.join('; ')}` : ''})`, defaultsBad.length === 0);
 
+  // SUNSET(leaving-supabase): probes supabase_auth_admin, Supabase's sign-in service account (register entry 7).
   // 6. The sign-up hook's grant to Supabase's sign-in service survived the handover (Postgres keeps grants through
   // an owner change; this confirms it). Same three rights the identity check reads, plus the public hook if it exists.
   const hook = (await rows(`select has_schema_privilege('supabase_auth_admin', 'foundation', 'usage') as u,

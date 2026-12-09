@@ -84,6 +84,7 @@ export function fingerprintProblemsIn(snapshot: Snapshot, dir: string, ledger: {
   return problems;
 }
 
+// SUNSET(leaving-supabase): the pooler names a login <role>.<project-ref>, and the master is called postgres (register entries 3 and 4).
 // The migrations log in only as this owner's deploy user. Refuses master ('postgres', the master account,
 // in either Supabase spelling: 'postgres' direct, 'postgres.<project>' through the pooler), any login that
 // isn't a deploy login, and another owner's deploy login. Never repeats the address, password, host or

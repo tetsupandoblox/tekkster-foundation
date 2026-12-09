@@ -5,6 +5,7 @@ import { sharedCookieOptions } from '../cookie';
 
 // Talks to Supabase AS THE SIGNED-IN PERSON (their cookie), so the database's row rules apply.
 // Create a fresh client in every function that needs one — never share one.
+// SUNSET(leaving-supabase): one door: the server-side Supabase client factory (register entry 1).
 export async function createServerSupabase() {
   const cookieStore = await cookies();
   return createServerClient(

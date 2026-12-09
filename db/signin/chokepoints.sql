@@ -11,6 +11,7 @@
 -- SUNSET(leaving-supabase): on a database we control fully, the sign-in tables would grant foundation_owner the
 -- rights it needs, and both functions fold back into ordinary foundation functions (docs/sunset-register.md).
 
+-- SUNSET(leaving-supabase): the schema must be owned by the role named postgres, Supabase's master (register entry 4).
 create schema if not exists foundation_signin;
 -- Whoever owns the schema may drop anything in it: it must be master's. Stop if it already exists as anyone else's.
 do $owner$

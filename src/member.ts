@@ -15,6 +15,7 @@ import { normalizeEmail } from './email';
 
 export type MemberLookup<M> = { signedIn: boolean; email: string | null; member: M | null };
 
+// SUNSET(leaving-supabase): reads the signed-in person from Supabase Auth claims (register entry 1).
 export async function memberFor<M>(supabase: SupabaseClient): Promise<MemberLookup<M>> {
   const { data } = await supabase.auth.getClaims();
   if (!data?.claims) return { signedIn: false, email: null, member: null };

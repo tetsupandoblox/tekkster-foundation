@@ -62,6 +62,7 @@ export function createCookieBridge(request: NextRequest) {
 // A fresh sign-in-aware client for this one request (never shared), wired to the cookie bridge.
 // ⚠️ The caller must call memberFor(supabase) NEXT. Nothing may run between creating the client and
 // getClaims (inside memberFor): that call refreshes the session, and skipping it logs people out at random.
+// SUNSET(leaving-supabase): one door: the request-time Supabase client (register entry 1).
 export function proxySession(request: NextRequest) {
   const bridge = createCookieBridge(request);
   const supabase = createServerClient(

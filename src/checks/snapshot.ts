@@ -49,6 +49,7 @@ export const FOUNDATION_PROBES: Probe[] = [
   ...each('public.member_directory()', 'select name from public.member_directory() order by name'),
   ...eachAsOwner('foundation.may_read_member(member)', `select foundation.may_read_member('{member}') as m`),
   ...eachAsOwner('foundation.may_read_member(stranger)', `select foundation.may_read_member('{stranger}') as m`),
+  // SUNSET(leaving-supabase): the hook is run AS THE GUEST LIST'S OWNER ROLE, not as supabase_auth_admin, because master cannot impersonate supabase_auth_admin on Supabase (register entry 7).
   ...eachAsOwner('foundation.hook_before_user_created(member)', `select foundation.hook_before_user_created(${EVENT('member')}) as h`),
   ...eachAsOwner('foundation.hook_before_user_created(stranger)', `select foundation.hook_before_user_created(${EVENT('stranger')}) as h`),
   ...eachAsOwner('public.hook_before_user_created(stranger)', `select public.hook_before_user_created(${EVENT('stranger')}) as h`),
@@ -177,6 +178,7 @@ export async function snapshot(db: pg.Client, probes: Probe[], people: SnapshotP
   const formerId = (await db.query('select id from foundation.members where left_at is not null order by id limit 1')).rows[0]?.id as string | undefined;
   if (formerId) labels[formerId] = '<former guest>';
   const tableOwner = (await db.query(`select pg_get_userbyid(relowner) as o from pg_class where oid = 'foundation.members'::regclass`)).rows[0].o as string;
+  // SUNSET(leaving-supabase): the visitors are Supabase's API roles, signed in through request.jwt.claims (register entry 6).
   const roleOf = (v: Visitor) => (v === 'anon' ? 'anon' : v === 'server' ? 'service_role' : 'authenticated');
   const fill = (s: string, visitor: Visitor) => s.replace(/\{(owner|admin|member|stranger)(Id|Sub)?\}/g, (_, p, kind) => (kind === 'Id' ? ids[p] : kind === 'Sub' ? subs[p] : people[p as keyof SnapshotPeople]) ?? 'none')
     .replace(/\{formerId\}/g, formerId ?? 'none').replace(/\{role\}/g, roleOf(visitor)).replace(/\{memberId\}/g, ids.member ?? 'none').replace(/\{tableOwner\}/g, tableOwner);

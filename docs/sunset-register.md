@@ -1,0 +1,164 @@
+# Sunset register
+
+This file lists every piece of the foundation that exists only because the database lives on Supabase. Each one is a workaround, a name, or a bridge that a different database would not need, or would need differently.
+
+**Why it exists.** A workaround that nobody wrote down gets forgotten, and the day the database moves it quietly breaks something. So each piece is tagged in the code with a comment of the form `SUNSET(<condition>)`, and listed here with the steps to undo it. A check (`src/checks/sunset.ts`, run by `npm run release:check`) goes red if a tag has no entry here, or if an entry names a file that no longer holds its tag. The installers (`db:foundation`, `db:roles`) also refuse to run on a database that is not Supabase, and point here.
+
+**How to read it.** One condition today: `leaving-supabase`. Each entry has what it is, why it exists, the undo steps in order, the foundation files that hold its tag, and where the apps keep their own copy of the same dependency. The apps keep their own registers: the app-side files listed here are for finding them, and nothing in an app is tagged by the foundation.
+
+**Not in this file:** project addresses, project references, hostnames, emails and passwords. The pooler's login naming is written as `<role>.<project-ref>`, literally.
+
+**When you add a workaround for Supabase:** put the tag beside it, add or extend an entry here, and run `npm run release:check`.
+
+## Condition: leaving-supabase
+
+Moving to a database we control fully (self-hosted Postgres, or another host). Read every entry before the move. The order below is the order to undo them in, with entry 8 last: it is the guard that stops the installers, and it should stop them until the others are done.
+
+### 1. The Supabase client factories (the one door)
+
+**What it is.** The app talks to Supabase's sign-in and API through the client factories in this package: `createServerSupabase` (as the signed-in person, through their cookie), `createBrowserSupabase` (in the web page), `proxySession` (one fresh client per request in the proxy) and `memberFor`, which reads the signed-in person from Supabase Auth's claims.
+
+**Why it exists.** Sign-in, the session cookie and the API's row rules are all Supabase's. These four functions are the only places the foundation names Supabase's client library, so a replacement has one door to swap.
+
+**Undo, in order.**
+1. Pick the replacement sign-in system and write the same four functions against it. Keep the return shapes (`MemberLookup`, a client with `.from()` and `.rpc()`-style calls, or an agreed wrapper).
+2. Keep the shared cookie settings (`src/cookie.ts`); they are not Supabase's.
+3. Replace `memberFor`'s claims read with the new system's "who is signed in, and what is their verified email".
+4. Change each app's own calls (listed below) to go through the new factories.
+5. Re-run the apps' sign-in checks (sign in, sign out, a stranger refused).
+
+**Foundation files:** `src/supabase/server.ts`, `src/supabase/browser.ts`, `src/proxy.ts`, `src/member.ts`
+
+**App-side files (untagged; each app keeps its own register).**
+- VehicleComparo: `lib/current-member.ts`, `lib/people.ts`, `lib/supabase/admin.ts`, `app/auth/actions.ts`, `app/auth/callback/route.ts`, `app/login/LoginButton.tsx`, `app/vehicles/page.tsx`, `app/vehicles/new/actions.ts`, `app/admin/actions.ts`, `app/admin/page.tsx`, `app/api/keepalive/route.ts`
+- Palimpath: `lib/current-member.ts`, `app/auth/actions.ts`, `app/auth/callback/route.ts`, `app/auth/signout/route.ts`, `app/login/LoginButton.tsx`
+
+### 2. The pinned Supabase database certificate
+
+**What it is.** Every database connection checks the server's certificate against `db/supabase-ca.crt`, Supabase's own root certificate (valid to 2031-04-26).
+
+**Why it exists.** Supabase signs database certificates with its own root, not with a public one, so the connection can only be verified with this file.
+
+**Undo, in order.**
+1. Decide how the new database proves itself (a public certificate, or your own root).
+2. Replace the file, or switch the connection to the system's trusted roots, in `connectTo`.
+3. Delete `db/supabase-ca.crt` and the references to it, and the 2031 expiry note.
+4. Change each app's own database script the same way (listed below).
+
+**Foundation files:** `src/db/connect.ts`
+
+**Also (cannot carry a tag): the certificate file itself,** `db/supabase-ca.crt`.
+
+**App-side files.** VehicleComparo: `scripts/db.ts`. Palimpath: `scripts/db.ts`.
+
+### 3. The pooler's `<role>.<project-ref>` login naming, and the project ref
+
+**What it is.** Supabase's connection pooler expects the login name as `<role>.<project-ref>` (for example a deploy login becomes its role name, a dot, then the project's reference). A direct connection uses the bare role. Three places depend on it: the runner refuses the master login in either spelling, `db:roles new-password` builds a deploy login's address by swapping the user and keeping the suffix, and the scratch guard reads the project reference out of Supabase's address spellings to be sure scratch is not live.
+
+**Why it exists.** One pooler serves many projects, so it needs the project in the login name. A database we control has plain role names.
+
+**Undo, in order.**
+1. In `deployAddressProblem`, drop the dotted-suffix handling: the user is the role.
+2. In `deployAddress` (db:roles), stop copying a suffix.
+3. Replace `projectRefOf` with whatever tells two databases apart on the new host, or remove the same-project checks in `liveTargetProblem` and `scratchProjectProblem` if only one database exists.
+4. Update the tests that use dotted logins.
+
+**Foundation files:** `src/db/run.ts`, `src/db/roles-cli.ts`, `src/db/scratch.ts`
+
+**App-side files.** VehicleComparo: `scripts/migrate.ts`. Palimpath: `scripts/migrate.ts`. Their environment files name the pooler addresses; those are private and never listed here.
+
+### 4. Supabase's master role is named `postgres`
+
+**What it is.** The master login that runs `db:roles` and owns the sign-in chokepoints is the role called `postgres`. The name is hard-coded in:
+- the sign-in chokepoints file (the check that `foundation_signin` is owned by `postgres`);
+- the handover and undo (`grant <owner>_owner to postgres`, and "back to `postgres`");
+- the bridge list (`postgres` may read the guest list, for the chokepoints);
+- the migration-safety check (which grants to `postgres` it expects);
+- the fence's list of master-owned schemas (`foundation_signin`);
+- the runner's refusal of a master login.
+
+**Why it exists.** On Supabase the master is not a true superuser and is always called `postgres`. On another host the owner of the database may have another name, and may be a real superuser, which changes what it can do without a bridge.
+
+**Undo, in order.**
+1. Introduce one named constant for the master role, and replace the hard-coded name in each place above.
+2. Decide whether the new master is a superuser. If so, the bridges for master and the chokepoint re-check (entry 5) can go.
+3. Re-run the migration-safety check and the scratch rehearsal (`npm run test:scratch`) against a copy of the new database.
+4. Re-take the before-and-after snapshot (src/checks/snapshot.ts) to prove identical answers.
+
+**Foundation files:** `src/db/bridges.ts`, `src/db/roles.ts`, `src/db/fence.ts`, `src/db/run.ts`, `src/checks/migration-safety.ts`, `db/signin/chokepoints.sql`
+
+### 5. The two sign-in chokepoints, and everything they stand on
+
+**What it is.** Supabase's sign-in tables (`auth.users`, `auth.identities`) have row rules switched on, and master may delete from them but may not pass that right on. So the two things the foundation does with them stay with master, in a master-owned schema `foundation_signin`: reading your own verified address (`my_verified_email`), and forgetting a leaver's sign-in records (`forget_sign_in_records`). Several things hang off that:
+- **Master's bypass of row rules.** `forget_sign_in_records` re-checks the guest list itself, and relies on master skipping the guest list's row rules (Supabase gives `postgres` the `bypassrls` power). Tagged beside the handover's bridge in `src/db/roles.ts` and in the chokepoints file.
+- **The explicit bridge, not `pg_read_all_data`.** On Supabase, master is a member of `pg_read_all_data`, which would let it read everything. The foundation deliberately does not rely on it: after the handover, `foundation_owner` grants master exactly `usage` on schema `foundation` and `select` on the guest list, by name. Reason: on another host that membership is absent, and a hidden dependency on it would break the day we move. For the same reason, db:roles finds the migration ledgers through the catalog instead of naming them as master.
+- **Made-up sign-ins for tests.** The snapshot and scratch tests insert made-up rows into `auth.users` and `auth.identities`.
+- **The migrations' own use of those tables.** Applied foundation migrations 0001, 0003 and 0005 read or delete from them; 0006 creates the chokepoints' callers. Their bytes are fingerprinted and cannot be edited, so they carry no tag (0006 already did, before it was applied).
+
+**Why it exists.** Supabase's design: managed sign-in tables that master can touch only through its own limited rights.
+
+**Undo, in order.**
+1. Confirm what the new database's sign-in tables look like. If sign-in moves to another system, this whole entry becomes "where do verified emails and sign-in records live", and the two functions are rewritten against that.
+2. If the owner role can now read and delete the sign-in records directly, fold the two chokepoint functions back into ordinary `foundation` functions owned by `foundation_owner`. Do that in a new migration; never edit an applied one.
+3. Remove the schema `foundation_signin`, its two functions, and their grants (`db:roles undo` removes the bridge; the schema is dropped by hand, as master).
+4. Remove the master bridge on the guest list (`grant usage / select ... to postgres`) and the matching expectations in the bridge list and the migration-safety check.
+5. Update the test helper that makes made-up sign-ins (`addMadeUpSignIn`) to the new tables.
+6. Re-run the snapshot before and after, and the scratch tests.
+
+**Foundation files:** `db/signin/chokepoints.sql`, `db/migrations/0006_signin_chokepoints_and_bridges.sql`, `src/db/roles.ts`, `src/db/scratch.ts`
+
+**Untagged applied migrations that use the sign-in tables (do not edit):** `db/migrations/0001_identity.sql`, `db/migrations/0003_former_guests.sql`, `db/migrations/0005_member_id_fixed_precise_leaving.sql`.
+
+**App-side files.** VehicleComparo: `supabase/migrations/0006_hardening.sql`, `0007_review2.sql`, `0014_identity_google_or_microsoft.sql`, `scripts/preflight.ts`. Palimpath: `supabase/migrations/0001_palimpath_members.sql`, `scripts/db-checks.ts`.
+
+### 6. Supabase's API roles (`anon`, `authenticated`, `service_role`) and the claims
+
+**What it is.** Supabase's API runs each request as one of three database roles: signed-out visitors (`anon`), signed-in people (`authenticated`) and the server's secret key (`service_role`). It tells the database who is signed in by setting `request.jwt.claims`. The foundation's grants, revokes, row rules and tests are written in terms of those roles and that setting. The foundation's own ledger revokes name `anon` and `authenticated`, and the checks and the snapshot pretend to be each role by setting the claims.
+
+**Why it exists.** It is how Supabase's API (PostgREST) identifies callers to Postgres.
+
+**Undo, in order.**
+1. Decide what the new API layer's roles and "who am I" mechanism are (it may be the same three names, or one app role plus a session setting).
+2. Replace `current_email()` and any function reading the claims with the new mechanism, in a new migration.
+3. Replace the role names in the grants and revokes, also in new migrations (applied ones are not edited).
+4. Update the visitors in `src/checks/database.ts` and `src/checks/snapshot.ts`, and the roles in the migration-safety check.
+5. Re-run the snapshot and scratch tests.
+
+**Foundation files:** `src/db/migrate.ts`, `src/checks/migration-safety.ts`, `src/checks/snapshot.ts`, `src/checks/database.ts`
+
+**Untagged applied migrations that name these roles (do not edit):** `db/migrations/0001_identity.sql` to `0005_member_id_fixed_precise_leaving.sql`.
+
+**App-side files.** VehicleComparo: `supabase/migrations/0002_access.sql` to `0018_drop_email_stamps.sql` (most of them), `scripts/migrate.ts`, `scripts/preflight.ts`. Palimpath: `supabase/migrations/0001_palimpath_members.sql`, `scripts/db-checks.ts`, `scripts/migrate.ts`, `scripts/preflight.ts`.
+
+### 7. The sign-up hook and `supabase_auth_admin`
+
+**What it is.** Supabase's sign-in service runs as the role `supabase_auth_admin`, and calls the foundation's `hook_before_user_created` before it creates a new sign-in, so a stranger can be refused. The foundation grants that role what it needs (the schema, the guest list's read, the function's execute). Two checks read those grants. A third piece is a workaround: the snapshot cannot become `supabase_auth_admin` (master may not impersonate it on Supabase), so it runs the hook **as the guest list's owner role** instead. That tests the function's behaviour and the grant (read from the catalog), but not a real call by the service.
+
+**Why it exists.** It is Supabase's "hook" mechanism, and its service-account name.
+
+**Undo, in order.**
+1. Find the new system's equivalent: a pre-sign-up check, a database trigger on its user table, or an application-side check.
+2. Rewrite `hook_before_user_created` as that check, in a new migration, and remove the grants to `supabase_auth_admin`.
+3. Remove the hook probes in the migration-safety check, the identity check and the snapshot.
+4. If the new system lets master impersonate the caller, make the snapshot run the hook as that caller, so a real call is tested.
+5. Remove `public.hook_before_user_created`, the compatibility wrapper, once no app points at it.
+
+**Foundation files:** `src/checks/migration-safety.ts`, `src/checks/snapshot.ts`, `src/checks/database.ts`
+
+**Untagged applied migrations (do not edit):** `db/migrations/0001_identity.sql` (the hook and its grants).
+
+**App-side files.** VehicleComparo: `supabase/migrations/0003_signup_hook.sql`, `scripts/preflight.ts`. Palimpath: `scripts/db-checks.ts`.
+
+### 8. The guard: installers refuse any database that isn't Supabase
+
+**What it is.** `db:foundation` and `db:roles` first ask the database one read-only question: do the `auth` schema, `auth.identities` and the role `supabase_auth_admin` all exist? If not, they stop and point here.
+
+**Why it exists.** It is the "never forgotten" backstop. A move to another database cannot go through the installers without somebody first reading this register.
+
+**Undo, in order (last).**
+1. Work through entries 1 to 7 for the new database.
+2. Replace `onSupabaseProblem` with the check for the new platform (or remove it), and its tests.
+3. Take the tags off the pieces you have re-addressed. The register check will then tell you which entries are finished.
+4. When no `leaving-supabase` tag remains, delete this condition from the register.
+
+**Foundation files:** `src/db/roles.ts`, `src/db/cli.ts`

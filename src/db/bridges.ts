@@ -24,6 +24,7 @@ const FROM_0006: Bridge[] = [
   ...['current_email', 'my_member'].flatMap((f) => each(['vehiclecomparo_owner'], 'function', `public.${f}()`, ['EXECUTE'])),
 ];
 const ADOPTED: Bridge[] = ADOPTED_CALLED.flatMap((f) => each(APP_OWNERS, 'function', f, ['EXECUTE']));
+// SUNSET(leaving-supabase): the chokepoints run as master, which Supabase names postgres (register entry 4).
 const CHOKEPOINT_GUEST_LIST: Bridge[] = [
   ...each(['postgres'], 'schema', 'foundation', ['USAGE']),
   ...each(['postgres'], 'table', 'foundation.members', ['SELECT']),
