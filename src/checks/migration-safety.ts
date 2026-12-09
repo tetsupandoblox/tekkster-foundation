@@ -1,0 +1,149 @@
+// The migration-safety check (design §5.1, §5.2, §7): the owners, the roles, the bridges, the defaults and the
+// hook's grant are what the design says. Catalog SELECTS only: nothing is written, so it can run against live.
+// Positive counts: a line that looked at nothing is red. Never prints anything but names of roles and objects.
+import type pg from 'pg';
+import { type CheckResult, lineCollector } from './types';
+import { BRIDGES, type Bridge } from '../db/bridges';
+import { OWNERS, type OwnershipMap } from '../db/roles';
+
+const PUBLIC_ROLES = ['anon', 'authenticated', 'service_role'];
+const NOT_EXT = (cls: string, oid: string) => `not exists (select 1 from pg_depend d where d.classid = '${cls}'::regclass and d.objid = ${oid} and d.deptype = 'e')`;
+const key = (b: Bridge) => `${b.grantee} ${b.privilege.toLowerCase()} on ${b.kind} ${b.object}`;
+
+export async function checkMigrationSafety(db: pg.Client, map: OwnershipMap): Promise<CheckResult> {
+  const c = lineCollector();
+  const rows = async (sql: string, params: unknown[] = []) => (await db.query(sql, params)).rows as Record<string, any>[];
+
+  // 1. Owners as mapped: every object of every entry is owned by that entry's <owner>_owner.
+  let entries = 0, objects = 0;
+  const wrong: string[] = [];
+  for (const o of OWNERS) {
+    const want = `${o}_owner`;
+    const lookups: [string, string, unknown[]][] = [
+      ...map.schemas[o].map((s) => [`schema ${s}`, `
+        select pg_get_userbyid(nspowner) as owner from pg_namespace where nspname = $1
+        union all select pg_get_userbyid(c.relowner) from pg_class c where c.relnamespace = to_regnamespace($1)
+          and c.relkind in ('r','p','v','m','f','S') and ${NOT_EXT('pg_class', 'c.oid')}
+        union all select pg_get_userbyid(p.proowner) from pg_proc p where p.pronamespace = to_regnamespace($1) and ${NOT_EXT('pg_proc', 'p.oid')}`, [s]] as [string, string, unknown[]]),
+      ...map.publicObjects[o].map((n) => [`public.${n}`, `
+        select pg_get_userbyid(c.relowner) as owner from pg_class c where c.relnamespace = 'public'::regnamespace and c.relname = $1 and c.relkind in ('r','p','v','m','f','S')
+        union all select pg_get_userbyid(p.proowner) from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = $1`, [n]] as [string, string, unknown[]]),
+    ];
+    for (const [name, sql, params] of lookups) {
+      entries++;
+      const found = await rows(sql, params);
+      if (!found.length) wrong.push(`${name}: nothing found`);
+      objects += found.length;
+      for (const r of found) if (r.owner !== want) wrong.push(`${name}: ${r.owner}, not ${want}`);
+    }
+  }
+  c.expect(`every map entry is owned by its owner role (${entries} entries, ${objects} objects${wrong.length ? `; wrong: ${wrong.slice(0, 3).join('; ')}${wrong.length > 3 ? ` (+${wrong.length - 3})` : ''}` : ''})`,
+    entries > 0 && objects > entries && wrong.length === 0);
+
+  // 2. The owner roles: no login, no row-rule skipping, no superuser, no role creation (and none of the other powers).
+  const ownerRoles = await rows(`select rolname, rolcanlogin, rolbypassrls, rolsuper, rolcreaterole, rolcreatedb, rolreplication, rolinherit from pg_roles where rolname = any($1)`, [OWNERS.map((o) => `${o}_owner`)]);
+  const badOwners = ownerRoles.filter((r) => r.rolcanlogin || r.rolbypassrls || r.rolsuper || r.rolcreaterole || r.rolcreatedb || r.rolreplication || r.rolinherit)
+    .map((r) => `${r.rolname}: ${['rolcanlogin', 'rolbypassrls', 'rolsuper', 'rolcreaterole', 'rolcreatedb', 'rolreplication', 'rolinherit'].filter((k) => r[k]).join(', ')}`);
+  c.expect(`each owner role: no login, no row-rule skipping, no superuser, no role creation (${ownerRoles.length}/${OWNERS.length} found${badOwners.length ? `; wrong: ${badOwners.join('; ')}` : ''})`,
+    ownerRoles.length === OWNERS.length && badOwners.length === 0);
+
+  // 3. The deploy logins: login, no rights of their own, a member of exactly their owner.
+  const deployProblems: string[] = [];
+  const deployRoles = await rows(`select rolname, rolcanlogin, rolbypassrls, rolsuper, rolcreaterole, rolcreatedb, rolreplication from pg_roles where rolname = any($1)`, [OWNERS.map((o) => `${o}_deploy`)]);
+  for (const r of deployRoles) {
+    const own = r.rolname.replace(/_deploy$/, '_owner');
+    if (!r.rolcanlogin) deployProblems.push(`${r.rolname}: no login`);
+    if (r.rolbypassrls || r.rolsuper || r.rolcreaterole || r.rolcreatedb || r.rolreplication) deployProblems.push(`${r.rolname}: has powers`);
+    const member = (await rows(`select pg_get_userbyid(roleid) as role from pg_auth_members where member = (select oid from pg_roles where rolname = $1)`, [r.rolname])).map((m) => m.role as string);
+    if (member.length !== 1 || member[0] !== own) deployProblems.push(`${r.rolname}: member of ${member.join(', ') || 'nothing'}, not just ${own}`);
+    const owned = Number((await rows(`select (select count(*) from pg_class where relowner = u.oid) + (select count(*) from pg_proc where proowner = u.oid)
+      + (select count(*) from pg_namespace where nspowner = u.oid) as n from pg_roles u where u.rolname = $1`, [r.rolname]))[0].n);
+    if (owned) deployProblems.push(`${r.rolname}: owns ${owned} object(s)`);
+  }
+  const deployGrants = await rows(`${ACL_ROWS} where r.rolname = any($1)`, [OWNERS.map((o) => `${o}_deploy`)]);
+  if (deployGrants.length) deployProblems.push(`${deployGrants.length} grant(s) to a deploy login (${deployGrants.slice(0, 2).map((g) => `${g.grantee} ${g.priv} on ${g.obj}`).join('; ')})`);
+  c.expect(`each deploy login: login, no rights of its own, a member of exactly its owner (${deployRoles.length}/${OWNERS.length} found${deployProblems.length ? `; wrong: ${deployProblems.join('; ')}` : ''})`,
+    deployRoles.length === OWNERS.length && deployProblems.length === 0);
+
+  // 4. The bridges are exactly the listed ones. Missing: the listed right isn't held. Extra: an app owner (or, in
+  // the foundation's schema, master) holds a right on something it doesn't own that isn't listed.
+  const want = new Set(BRIDGES.map(key));
+  const missing: string[] = [];
+  for (const b of BRIDGES) {
+    const fn = { schema: 'has_schema_privilege', table: 'has_table_privilege', function: 'has_function_privilege' }[b.kind];
+    const oid = { schema: 'to_regnamespace', table: 'to_regclass', function: 'to_regprocedure' }[b.kind];
+    const held = (await rows(`select ${fn}($1, ${oid}($2), $3) as ok`, [b.grantee, b.object, b.privilege]))[0].ok;
+    if (held !== true) missing.push(key(b));
+  }
+  const held = await rows(`${ACL_ROWS} where r.rolname = any($1) and a.owner <> x.grantee and a.schema not in ('pg_catalog', 'information_schema')
+    and (r.rolname <> 'postgres' or a.schema = 'foundation')`, [['palimpath_owner', 'vehiclecomparo_owner', 'postgres']]);
+  const extra = held.map((g) => `${g.grantee} ${String(g.priv).toLowerCase()} on ${g.kind} ${g.obj}`).filter((k) => !want.has(k));
+  c.expect(`the bridges are exactly the ${BRIDGES.length} listed (${held.length} grants to app owners seen; ${missing.length} missing${missing.length ? `: ${missing.slice(0, 3).join('; ')}` : ''}; ${extra.length} extra${extra.length ? `: ${extra.slice(0, 3).join('; ')}` : ''})`,
+    BRIDGES.length > 0 && held.length > 0 && missing.length === 0 && extra.length === 0);
+
+  // 5. "New functions start locked" holds for each owner: its default function rights give nothing to everyone
+  // (PUBLIC) or to the API roles. Read from the catalog: the default is what makes a function it creates locked.
+  const defaultsBad: string[] = [];
+  for (const o of OWNERS) {
+    const d = await rows(`select d.defaclacl is not null as has_acl,
+        (select string_agg(coalesce(g.rolname, 'PUBLIC'), ', ') from aclexplode(d.defaclacl) x left join pg_roles g on g.oid = x.grantee
+          where x.grantee <> d.defaclrole and (x.grantee = 0 or g.rolname = any($2))) as open_to
+      from pg_default_acl d where d.defaclrole = (select oid from pg_roles where rolname = $1) and d.defaclobjtype = 'f' and d.defaclnamespace = 0`, [`${o}_owner`, PUBLIC_ROLES]);
+    if (!d.length) defaultsBad.push(`${o}_owner: no default set`);
+    else if (d[0].open_to) defaultsBad.push(`${o}_owner: new functions open to ${d[0].open_to}`);
+  }
+  c.expect(`new functions start locked for each owner role (${OWNERS.length - defaultsBad.length}/${OWNERS.length}${defaultsBad.length ? `; wrong: ${defaultsBad.join('; ')}` : ''})`, defaultsBad.length === 0);
+
+  // 6. The sign-up hook's grant to Supabase's sign-in service survived the handover (Postgres keeps grants through
+  // an owner change; this confirms it). Same three rights the identity check reads, plus the public hook if it exists.
+  const hook = (await rows(`select has_schema_privilege('supabase_auth_admin', 'foundation', 'usage') as u,
+      has_table_privilege('supabase_auth_admin', 'foundation.members', 'select') as s,
+      has_function_privilege('supabase_auth_admin', to_regprocedure('foundation.hook_before_user_created(jsonb)'), 'execute') as x,
+      case when to_regprocedure('public.hook_before_user_created(jsonb)') is null then true
+           else has_function_privilege('supabase_auth_admin', to_regprocedure('public.hook_before_user_created(jsonb)'), 'execute') end as p`))[0];
+  c.expect(`the sign-up hook may still run for Supabase's sign-in service (schema ${hook.u === true ? 'yes' : 'NO'}, guest list ${hook.s === true ? 'yes' : 'NO'}, hook ${hook.x === true ? 'yes' : 'NO'}, public hook ${hook.p === true ? 'yes' : 'NO'})`,
+    hook.u === true && hook.s === true && hook.x === true && hook.p === true);
+
+  // 7. foundation_signin: master's, and its two functions run only by foundation_owner.
+  const sch = await rows(`select pg_get_userbyid(nspowner) as owner from pg_namespace where nspname = 'foundation_signin'`);
+  const fns = await rows(`select p.proname, pg_get_userbyid(p.proowner) as owner, p.proacl is not null as has_acl,
+      (select coalesce(string_agg(coalesce(g.rolname, 'PUBLIC'), ', '), '') from aclexplode(coalesce(p.proacl, '{}')) x left join pg_roles g on g.oid = x.grantee
+        where x.grantee <> p.proowner and g.rolname is distinct from 'foundation_owner') as others,
+      has_function_privilege('foundation_owner', p.oid, 'execute') as foundation_runs
+    from pg_proc p where p.pronamespace = to_regnamespace('foundation_signin')`);
+  const chokeBad = [
+    ...(sch[0]?.owner === 'postgres' ? [] : [`schema owned by ${sch[0]?.owner ?? 'nobody'}`]),
+    ...fns.flatMap((f) => [
+      ...(f.owner === 'postgres' ? [] : [`${f.proname} owned by ${f.owner}`]),
+      ...(f.has_acl ? [] : [`${f.proname} has the open default rights`]),
+      ...(f.others ? [`${f.proname} also runnable by ${f.others}`] : []),
+      ...(f.foundation_runs === true ? [] : [`${f.proname} not runnable by foundation_owner`]),
+    ]),
+  ];
+  c.expect(`foundation_signin is master's and its ${fns.length} functions run only for foundation_owner${chokeBad.length ? ` (wrong: ${chokeBad.join('; ')})` : ''}`,
+    sch.length === 1 && fns.length === 2 && chokeBad.length === 0);
+
+  // 8. Each ledger has its fingerprint and who-applied-it columns.
+  const noCols: string[] = [];
+  let ledgers = 0;
+  for (const o of OWNERS) {
+    const [schema, table] = map.ledgers[o].split('.');
+    const cols = (await rows(`select attname from pg_attribute where attrelid = to_regclass($1) and attname = any('{fingerprint,applied_by}') and not attisdropped`, [`${schema}.${table}`])).map((r) => r.attname);
+    ledgers++;
+    for (const col of ['fingerprint', 'applied_by']) if (!cols.includes(col)) noCols.push(`${map.ledgers[o]} lacks ${col}`);
+  }
+  c.expect(`each of the ${ledgers} ledgers has fingerprint and applied_by${noCols.length ? ` (wrong: ${noCols.join('; ')})` : ''}`, ledgers === OWNERS.length && noCols.length === 0);
+
+  return c.result('migration safety (owners, roles, bridges, defaults, hook grant)');
+}
+
+// Every explicit grant on a schema, table-like thing or function, one row per right: kind, object name, who holds it
+// (by role name), the right, the object's owner and its schema. Join the role with `r`, the row with `a` and `x`.
+const ACL_ROWS = `select a.kind, a.obj, r.rolname as grantee, x.privilege_type as priv
+  from (select 'schema' as kind, n.nspname as obj, n.nspname as schema, n.nspowner as owner, n.nspacl as acl from pg_namespace n
+        union all select 'table', n.nspname || '.' || c.relname, n.nspname, c.relowner, c.relacl from pg_class c join pg_namespace n on n.oid = c.relnamespace
+          where c.relkind in ('r','p','v','m','f','S')
+        union all select 'function', n.nspname || '.' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')', n.nspname, p.proowner, p.proacl
+          from pg_proc p join pg_namespace n on n.oid = p.pronamespace) a
+  cross join lateral aclexplode(a.acl) x
+  join pg_roles r on r.oid = x.grantee`;

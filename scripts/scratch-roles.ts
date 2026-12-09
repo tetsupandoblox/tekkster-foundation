@@ -18,6 +18,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type pg from 'pg';
 import { handoverSql, OWNERS, OWNERSHIP, setupSql, undoSql, type Owner, type OwnershipMap } from '../src/db/index';
+import { checkMigrationSafety } from '../src/checks/migration-safety';
 import { afterFileProblem, fileStepSql, fingerprintProblemsIn, snapshotOf } from '../src/db/run';
 
 type Expect = (label: string, pass: boolean) => void;
@@ -174,6 +175,38 @@ async function ledgerRights(db: pg.Client): Promise<string[]> {
 const MAP_ENTRIES = (map: OwnershipMap) => OWNERS.reduce((n, o) => n + map.schemas[o].length + map.publicObjects[o].length, 0);
 const run = async (db: pg.Client, sqls: string[]) => { for (const s of sqls) await db.query(s); };
 
+// Task 5: after setup and handover the migration-safety check is green; then each sabotage, one at a time in a
+// savepoint, turns exactly its own line red (the other lines stay green).
+async function safetyCheckRehearsal(db: pg.Client, map: OwnershipMap, expect: Expect): Promise<void> {
+  const green = await checkMigrationSafety(db, map);
+  expect(`the migration-safety check is green after setup and the handover (${green.lines.length} lines${green.ok ? '' : `: ${green.lines.filter((l) => l.startsWith('❌')).join(' | ')}`})`, green.ok && green.lines.length === 8);
+  const sabotages: [string, string[], RegExp][] = [
+    ['palimpath_owner given bypassrls', ['alter role palimpath_owner bypassrls'], /each owner role/],
+    ['select on foundation.members granted to vehiclecomparo_owner', ['set role foundation_owner', 'grant select on foundation.members to vehiclecomparo_owner', 'reset role'], /the bridges are exactly/],
+    ['a bridge taken away (palimpath_owner loses execute on foundation.is_member)', ['set role foundation_owner', 'revoke execute on function foundation.is_member() from palimpath_owner', 'reset role'], /the bridges are exactly/],
+    ['a grant to a deploy login', ['set role foundation_owner', 'grant usage on schema foundation to palimpath_deploy', 'reset role'], /each deploy login/],
+    ['palimpath_deploy also a member of vehiclecomparo_owner', ['grant vehiclecomparo_owner to palimpath_deploy'], /each deploy login/],
+    ['a VehicleComparo function handed back to postgres', ['grant vehiclecomparo_owner to postgres with inherit true', 'alter function public.keepalive() owner to postgres'], /every map entry is owned/],
+    ['execute on my_verified_email granted to authenticated', ['grant execute on function foundation_signin.my_verified_email() to authenticated'], /foundation_signin is master's/],
+    ['foundation_signin function handed to foundation_owner', ['grant create on schema foundation_signin to foundation_owner', 'alter function foundation_signin.my_verified_email() owner to foundation_owner'], /foundation_signin is master's/],
+    ['new functions made by vehiclecomparo_owner open to everyone again', ['set role vehiclecomparo_owner', 'alter default privileges for role vehiclecomparo_owner grant execute on functions to public', 'reset role'], /new functions start locked/],
+    ["the hook's grant to the sign-in service revoked", ['set role foundation_owner', 'revoke execute on function foundation.hook_before_user_created(jsonb) from supabase_auth_admin', 'reset role'], /sign-up hook/],
+    ['a ledger loses its fingerprint column', ['set role vehiclecomparo_owner', 'alter table ops.applied_migrations drop column fingerprint', 'reset role'], /of the .* ledgers/],
+  ];
+  for (const [what, sqls, line] of sabotages) {
+    await db.query('savepoint sabotage');
+    try {
+      for (const q of sqls) await db.query(q);
+      const r = await checkMigrationSafety(db, map);
+      const red = r.lines.filter((l) => l.startsWith('❌'));
+      expect(`migration-safety check: ${what} turns exactly its own line red (${red.length} red: ${red.map((l) => l.slice(2, 40)).join(' | ') || 'none'})`,
+        !r.ok && red.length === 1 && line.test(red[0]));
+    } catch (e) {
+      expect(`migration-safety check: ${what} (${(e as Error).message})`, false);
+    } finally { await db.query('rollback to savepoint sabotage'); }
+  }
+}
+
 export async function rolesRehearsal(db: pg.Client, expect: Expect): Promise<void> {
   const map = OWNERSHIP;
   const total = MAP_ENTRIES(map);
@@ -228,6 +261,8 @@ export async function rolesRehearsal(db: pg.Client, expect: Expect): Promise<voi
     expect('a second handover changes nothing', again === await stateOf(db, map));
     await run(db, setupSql());
     expect('setup after the handover changes nothing (roles, memberships, schema owners and rights, objects, defaults, ledgers)', again === await stateOf(db, map));
+    // Task 5: the migration-safety check, on the state just rehearsed (setup + handover, stand-ins in place).
+    await safetyCheckRehearsal(db, map, expect);
     // A handover that fails part-way (a map entry that names nothing, found after every other entry has moved) stops
     // with the entry named. The CLI runs it in one transaction, so nothing stays half-done: rehearsed with a savepoint.
     await db.query('savepoint failing');
@@ -285,10 +320,10 @@ export async function rolesRehearsal(db: pg.Client, expect: Expect): Promise<voi
       const who = (await db.query('select current_user as u')).rows[0].u;
       const tryIt = async (sql: string) => {
         await db.query('savepoint t');
-        try { await db.query(sql); return ''; } catch (e) { return (e as Error).message; } finally { await db.query('rollback to savepoint t'); }
+        try { await db.query(sql); return ''; } catch (e) { return (e as { code?: string }).code ?? '?'; } finally { await db.query('rollback to savepoint t'); }
       };
       const count = await tryIt('select count(*) from foundation.members');
-      expect(`as ${who}, counting the guest list is refused (${count || 'NOT refused'})`, who === 'palimpath_owner' && /permission denied for table members/.test(count));
+      expect(`as ${who}, counting the guest list is refused (SQLSTATE ${count || 'NOT refused'})`, who === 'palimpath_owner' && count === '42501');
       await db.query('create table palimpath.t (a int)');
       const t = (await db.query(`select pg_get_userbyid(relowner) as o from pg_class where oid = 'palimpath.t'::regclass`)).rows[0].o;
       expect(`as ${who}, create table palimpath.t works (owned by ${t})`, t === 'palimpath_owner');
@@ -355,6 +390,7 @@ async function runnerOnScratch(db: pg.Client, expect: Expect) {
     const empty = await readLedger();
     expect(`the runner reads its ledger stepped into the owner (${empty.length} rows); palimpath_deploy alone can't (${alone.slice(0, 50)})`,
       empty.length === 0 && /permission denied/.test(alone));
+    let lastCode = '';
     const applyFile = async (file: string) => {
       const f = snap.find((s) => s.file === file)!;
       try {
@@ -368,6 +404,7 @@ async function runnerOnScratch(db: pg.Client, expect: Expect) {
         await tx('commit');
         return '';
       } catch (e) {
+        lastCode = (e as { code?: string }).code ?? '';
         await db.query('rollback to savepoint step');
         await db.query('release savepoint step');
         return (e as Error).message;
@@ -386,8 +423,8 @@ async function runnerOnScratch(db: pg.Client, expect: Expect) {
       row[0].fingerprint === snap[0].sha256 && row[0].applied_by === 'palimpath_deploy' && fp.length === 0);
     const two = await applyFile('0002_reach.sql');
     const after = (await readLedger()).map((r) => r.filename);
-    expect(`a file reaching foundation.members is refused by the database itself (${two.slice(0, 60) || 'NOT refused'}), and nothing is recorded (${after.join(', ')})`,
-      /permission denied for table members/.test(two) && after.join() === '0001_t.sql');
+    expect(`a file reaching foundation.members is refused by the database itself (SQLSTATE ${lastCode || 'NOT refused'}: ${two.slice(0, 60)}), and nothing is recorded (${after.join(', ')})`,
+      lastCode === '42501' && after.join() === '0001_t.sql');
   } catch (e) {
     expect(`the runner's database path on scratch (${(e as Error).message})`, false);
   } finally {

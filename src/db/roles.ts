@@ -296,7 +296,7 @@ end $unbridge$`;
 // database they don't exist. So their new owner grants it here, right after adopting them, as itself.
 // Each is skipped where it doesn't exist (scratch, a future app's own database) or isn't foundation_owner's (yet),
 // and where both app owners already hold it: a second run changes nothing.
-const ADOPTED_CALLED = ['public.is_member()', 'public.can_administer()'];
+export const ADOPTED_CALLED = ['public.is_member()', 'public.can_administer()'];
 const ADOPTED_LOOP = (body: string) => `declare
   f text;
   p regprocedure;
