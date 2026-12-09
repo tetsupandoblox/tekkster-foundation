@@ -105,6 +105,22 @@ export function stripComments(sql: string): string {
   return readSql(sql, false);
 }
 
+// The same SQL with every string's contents blanked to spaces (same length, so positions still line up), for
+// checks that must not fire on text that only looks like SQL: 'things to do ', 'known as ', 'U&"x"'.
+function blankStrings(sql: string): string {
+  let out = '';
+  for (let i = 0; i < sql.length; i++) {
+    const q = quotedAt(sql, i);
+    if (!q) { out += sql[i]; continue; }
+    const text = sql.slice(i, q.end);
+    if (q.kind === 'string') out += "'" + ' '.repeat(Math.max(0, text.length - 2)) + (text.length > 1 ? "'" : '');
+    else if (q.kind === 'dollar') out += q.tag + blankStrings(sql.slice(q.inner![0], q.inner![1])) + text.slice(q.inner![1] - i);
+    else out += text;
+    i = q.end - 1;
+  }
+  return out;
+}
+
 // Reads a before-the-gate.json manifest: [{ "file": "0001_x.sql", "sha256": "<64 hex>" }]. [] when absent.
 export function readBeforeTheGate(path: string): { file: string; sha256: string }[] {
   let text: string;
@@ -216,6 +232,7 @@ export function fence(dir: string, policy: MigrationPolicy): { checked: number; 
     }
     checked++;
     const sql = readSql(bytes.toString('utf8'), true);
+    const code = blankStrings(sql); // strings blanked: only for checks that must not read string contents
 
     // 1. Public names: only those this owner may name, quoted or not; and never schema public itself.
     for (const [, name] of sql.matchAll(/"?\bpublic"?\s*\.\s*"?(\w+)"?/gi))
@@ -277,7 +294,9 @@ export function fence(dir: string, policy: MigrationPolicy): { checked: number; 
       // lock and cluster are also column names, so only schema-qualified names count (a bare one can't resolve
       // under the empty search path anyway).
       ...[...sql.matchAll(/\block\s+(?:table\s+)?([^;]*)/gi)].flatMap((m) => namesInList(m[1])).filter((n) => n.includes('.')),
-      ...[...sql.matchAll(new RegExp(`\\bcluster\\s+(?:verbose\\s+)?(?:${NAME}|\\S+\\s+on\\s+${NAME})`, 'gi'))].map((m) => m[2] ?? m[1]).filter((n) => n.includes('.')),
+      // cluster [verbose | (options)] table [using index], or the old spelling: cluster index on table.
+      ...[...sql.matchAll(new RegExp(`\\bcluster\\s+(?:verbose\\s+|\\([^)]*\\)\\s*)?${NAME}(?:\\s+on\\s+${NAME})?`, 'gi'))]
+        .flatMap((m) => [m[1], m[2]]).filter((n): n is string => !!n && n.includes('.')),
     ];
     for (const name of actsOn)
       if (!isInside(name)) fail(`refreshes, locks, clusters or reindexes ${unquote(name)}, outside ${owned}`);
@@ -345,12 +364,15 @@ export function fence(dir: string, policy: MigrationPolicy): { checked: number; 
         fail(`${unquote(m[2])} is security definer without set search_path = ''`);
       if (/^alter/i.test(m[1]) && new RegExp(`\\breset\\s+(?:${setting('search_path')}|all\\b)`, 'i').test(header))
         fail(`${unquote(m[2])} resets its search path (a security definer function must keep set search_path = '')`);
-      if (/^create/i.test(m[1]) && /\bas\s+(?:[eE]|[uU]&)?'/.test(header))
+      if (/^create/i.test(m[1]) && /\bas\s+(?:e|u&)?'/i.test(statementHeader(code, m.index!)))
         fail(`${unquote(m[2])} has a 'string' body: write bodies as $$ … $$ (a string body is not read like SQL)`);
     }
     // 10. A DO body is a $$ … $$ body too, never a 'string'.
-    if (/\bdo\s+(?:language\s+(?:"[^"]+"|\w+)\s+)?(?:[eE]|[uU]&)?'/i.test(sql))
+    if (/\bdo\s+(?:language\s+(?:"[^"]+"|\w+)\s+)?(?:e|u&)?'/i.test(code))
       fail("has a DO block with a 'string' body: write it as do $$ … $$ (a string body is not read like SQL)");
+
+    // 11. No U&"…" names: their escapes are never decoded here, so "set\005fconfig" could hide any name.
+    if (/(?<![\w$])u&"/i.test(code)) fail('uses a U&"…" name (write the name plainly)');
   }
   return { checked, skipped, failures };
 }

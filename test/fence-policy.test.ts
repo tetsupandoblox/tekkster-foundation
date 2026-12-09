@@ -326,3 +326,41 @@ const ALLOWED_R2 = [
 ];
 for (const sql of ALLOWED_R2)
   test(`review round 2, allowed: ${sql}`, () => assert.deepEqual(failuresOf(sql), []));
+
+// Fix round 3: keyword case, cluster's other spellings, U&"…" names, and string contents that only look like SQL.
+const HOSTILE_R3: [string, string][] = [
+  ['AS in upper case, the whole statement upper case', "CREATE FUNCTION palimpath.f() RETURNS void LANGUAGE sql AS 'delete/**/from foundation.members';"],
+  ['AS in upper case only', "create function palimpath.f() returns void language sql AS 'delete/**/from foundation.members';"],
+  ['As E in mixed case', "create function palimpath.f() returns void language sql As E'delete\\x20from foundation.members';"],
+  ['cluster (verbose) … using', 'cluster (verbose) foundation.members using members_pkey;'],
+  ['cluster index on table (old spelling)', 'cluster members_pkey on foundation.members;'],
+  ['a U&"…" function name', "select U&\"set\\005fconfig\"('role', 'postgres', false);"],
+  ['a U&"…" schema name', 'select 1 from U&"foundatio\\006e".members;'],
+  ['a u&"…" name in lower case', 'select 1 from u&"x";'],
+];
+for (const [what, sql] of HOSTILE_R3)
+  test(`review round 3, refused: ${what}`, () => assert.ok(failuresOf(sql).length >= 1, `expected a failure for: ${sql}`));
+
+const ALLOWED_R3 = [
+  "insert into palimpath.t (a, b) values ('things to do ', 'x');",
+  "create function palimpath.f(a text default 'known as ') returns text language sql set search_path = '' as $$ select a $$;",
+  "select 'U&\"x\" is only text here';",
+  'cluster palimpath.t using t_pkey;',
+  'cluster t_pkey on palimpath.t;',
+];
+for (const sql of ALLOWED_R3)
+  test(`review round 3, allowed: ${sql}`, () => assert.deepEqual(failuresOf(sql), []));
+
+// Keywords are case-blind in Postgres, so every hostile statement above stays refused in upper case and in Title
+// Case. (Names and strings change case too: the gate judges names case-blind, so they stay hostile.)
+const titleCase = (sql: string) => sql.replace(/[A-Za-z]+/g, (w) => w[0].toUpperCase() + w.slice(1).toLowerCase());
+const EVERY_HOSTILE: string[] = [
+  ...SEVEN.map(([sql]) => sql), ...NEW_RULES.map(([, sql]) => sql),
+  ...HOSTILE_R1.map(([, sql]) => sql), ...HOSTILE_R2.map(([, sql]) => sql), ...HOSTILE_R3.map(([, sql]) => sql),
+];
+for (const [label, recase] of [['UPPER CASE', (s: string) => s.toUpperCase()], ['Title Case', titleCase]] as const)
+  test(`every hostile statement is still refused in ${label}`, () => {
+    const passed = EVERY_HOSTILE.map(recase).filter((sql) => failuresOf(sql).length === 0);
+    assert.equal(EVERY_HOSTILE.length > 100, true, `saw ${EVERY_HOSTILE.length} hostile statements`);
+    assert.deepEqual(passed, []);
+  });
