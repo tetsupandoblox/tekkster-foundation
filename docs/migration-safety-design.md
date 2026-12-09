@@ -224,9 +224,10 @@ So two foundation functions can't move to `foundation_owner`:
 **The owner chose (A), 9 Dec.** "Master" here means the database's all-powerful account (`postgres`), not a person and not an app. Nobody acts by hand: the functions run automatically when someone signs in or leaves.
 
 **(A) Chosen: two chokepoints, owned by master, as small and fixed as possible.**
-- `foundation.verified_email_of(user_id)`: read-only. Returns the verified address for one sign-in account.
-- `foundation.forget_sign_in_records(member_id)`: deletes sign-in records **only for a member who is already a former guest**. It re-checks that itself, from the guest list, and never trusts its caller.
-- They are owned by master, may be run only by `foundation_owner`, and are written by `db:roles`, not by migrations. Changing them is a hand-run phrasebook step.
+- `foundation_signin.my_verified_email()`: read-only, and it takes **no input**. It returns only the caller's own verified address, from their own sign-in (`auth.uid()`). So it can't be used to look anyone else up.
+- `foundation_signin.forget_sign_in_records(member_id, email)`: deletes sign-in records **only when that member is already a former guest, and the email is on no current guest's row**. It re-checks both itself, from the guest list, and never trusts its caller. Its delete rules are today's leaving rules (foundation 0005), moved in unchanged.
+- They live in their **own small schema, `foundation_signin`, owned by master.** Why (found while planning): whoever owns a schema may delete anything inside it. Inside `foundation`, a hostile foundation migration could delete and replace them. It couldn't gain power that way, but it could lock everyone out.
+- Only `foundation_owner` may run them. They are written by `db:roles`, not by migrations. Changing them is a hand-run phrasebook step.
 - Everything else (the leaving rules, "who am I", the guest-list rules) is owned by `foundation_owner` and keeps evolving through ordinary foundation migrations.
 - **Why it's safe:** even a hostile foundation migration couldn't delete a *current* guest's sign-in, or read anyone's email in bulk.
 
@@ -302,10 +303,12 @@ The handover is one script, `npm run db:roles`, run by the owner with master, **
 
 0. **First, in an ordinary VehicleComparo release:** the `stamp_author` change (§5.3), applied and checked, the old way.
 1. **Scratch rehearsal**, start to finish: install the foundation, both apps' migrations (with made-up data), record the before-answers, run the handover, run every check, run both apps' attack lists.
-2. **Live, step L1: create the six roles and their passwords, the ledger columns, and each owner's "start locked" defaults.** Nothing changes ownership yet. Undo: drop the roles.
-3. **Live, step L2: hand over ownership and grant the bridges**, one transaction. The before-answers are recorded inside the same script, first. Undo: hand ownership back to `postgres` (the script has an `--undo`, rehearsed).
-4. **Live, step L3: fingerprint the ledgers** and switch both apps to the foundation's runner (a foundation release, then each app's pin).
-5. **Each step:** preflight both apps, then the owner's look at both live sites before the next.
+2. **Live, step L1: create the six roles and their passwords, the two chokepoints (§5.7), the ledger columns, and each owner's "start locked" defaults.** Nothing changes ownership yet, and nothing uses the chokepoints yet. Undo: drop them.
+3. **Live, step L2: the foundation switches over to the chokepoints** (foundation migration 0006, applied the old way, still as master). Behaviour is identical; only the route changes. Undo: a migration pointing back.
+4. **Live, step L3: hand over ownership and grant the bridges**, one transaction. The before-answers are recorded inside the same script, first. Undo: hand ownership back to `postgres` (the script has an `--undo`, rehearsed).
+5. **Live, step L4: fingerprint the ledgers** and switch both apps to the foundation's runner (each app's pin, then a run that applies nothing).
+   - **Why this order:** every step leaves both apps fully working. Had the handover come before the switch, `current_email()` would have been owned by a role that can't read the sign-in tables: a lockout until the next step.
+6. **Each step:** preflight both apps, then the owner's look at both live sites before the next.
 
 ---
 
