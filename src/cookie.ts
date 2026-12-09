@@ -13,6 +13,7 @@
 // The new name (not the library's default) means old per-address cookies are simply ignored:
 // everyone signs in once more after the switch, and old and new never get tangled.
 
+// SUNSET(leaving-supabase): the sb- prefix is Supabase's session-cookie naming; the library finds the cookie by it (register entry 1).
 export const SHARED_COOKIE_NAME = 'sb-tekkster-auth';
 export const WORKSHOP_DOMAIN = 'tekkster.works';
 

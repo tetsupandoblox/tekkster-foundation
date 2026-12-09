@@ -6,6 +6,7 @@ import { type CheckResult, lineCollector } from './types';
 import { appCodeFiles, readText } from './files';
 
 const PIN = /^github:tetsupandoblox\/tekkster-foundation#v(\d+\.\d+\.\d+)$/;
+// SUNSET(leaving-supabase): an app must not import Supabase's @supabase/ssr itself: the factories are the one door (register entry 1).
 const DIRECT_SSR = /from\s+['"]@supabase\/ssr['"]|import\(\s*['"]@supabase\/ssr['"]\s*\)/;
 const LOCAL_COPY = /\b(?:function|const|let|var)\s+(?:sharedCookieOptions|SHARED_COOKIE_NAME|memberFor)\b/;
 

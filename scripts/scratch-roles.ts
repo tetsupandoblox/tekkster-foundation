@@ -50,6 +50,7 @@ async function standIns(db: pg.Client) {
       await db.query(`create function public.${f}() returns trigger language plpgsql as $f$ begin return new; end $f$`);
     } else if (['is_member', 'can_administer', 'can_manage_admins', 'can_edit_values', 'can_set_cap'].includes(f)) {
       await db.query(`create function public.${f}() returns boolean language sql stable security definer set search_path = '' as $f$ select false $f$`);
+      // SUNSET(leaving-supabase): anon and authenticated are Supabase's API roles, which the rehearsed functions' grants name (register entry 6).
       // As VehicleComparo's: execute taken from everyone, given back to signed-in visitors only.
       await db.query(`revoke execute on function public.${f}() from public, anon`);
       await db.query(`grant execute on function public.${f}() to authenticated`);
@@ -191,6 +192,7 @@ async function safetyCheckRehearsal(db: pg.Client, map: OwnershipMap, expect: Ex
     ['a schema-level default makes palimpath_owner functions in palimpath open to PUBLIC', ['set role palimpath_owner', 'alter default privileges for role palimpath_owner in schema palimpath grant execute on functions to public', 'reset role'], /new functions start locked/],
     ['palimpath_deploy also a member of vehiclecomparo_owner', ['grant vehiclecomparo_owner to palimpath_deploy'], /each deploy login/],
     ['a VehicleComparo function handed back to postgres', ['grant vehiclecomparo_owner to postgres with inherit true', 'alter function public.keepalive() owner to postgres'], /every map entry is owned/],
+    // SUNSET(leaving-supabase): these sabotages name Supabase's authenticated role (entry 6) and its sign-in service account supabase_auth_admin (entry 7).
     ['execute on my_verified_email granted to authenticated', ['grant execute on function foundation_signin.my_verified_email() to authenticated'], /foundation_signin is master's/],
     ['foundation_signin function handed to foundation_owner', ['grant create on schema foundation_signin to foundation_owner', 'alter function foundation_signin.my_verified_email() owner to foundation_owner'], /foundation_signin is master's/],
     ['new functions made by vehiclecomparo_owner open to everyone again', ['set role vehiclecomparo_owner', 'alter default privileges for role vehiclecomparo_owner grant execute on functions to public', 'reset role'], /new functions start locked/],
@@ -333,6 +335,7 @@ export async function rolesRehearsal(db: pg.Client, expect: Expect): Promise<voi
       expect(`as ${who}, create table palimpath.t works (owned by ${t})`, t === 'palimpath_owner');
       await db.query(`create function palimpath.throwaway() returns int language sql as $f$ select 1 $f$`);
       // Give anon the schema too, so only the function's own rights stand between anon and running it.
+      // SUNSET(leaving-supabase): the throwaway-function check runs as anon and authenticated, Supabase's API roles (register entry 6).
       await db.query('grant usage on schema palimpath to anon');
       const own = (await db.query('select palimpath.throwaway() as v')).rows[0].v;
       const acl = (await db.query(`select proacl::text as a, has_function_privilege('anon', oid, 'execute') as anon,

@@ -56,6 +56,7 @@ export async function snapshotRehearsal(db: pg.Client, expect: Expect): Promise<
   await db.query('savepoint snap_whoami');
   try {
     await addSnapshotWorld(db, PEOPLE);
+    // SUNSET(leaving-supabase): the snapshot inserts made-up rows into auth.users and auth.identities (register entry 5) and signs visitors in through request.jwt.claims (entry 6).
     const ownerSub = (await db.query('select id from auth.users where email = $1', [PEOPLE.owner])).rows[0].id as string;
     const login = (user: string, provider: string, email: string, verified: boolean) => db.query(
       `insert into auth.identities (provider_id, user_id, identity_data, provider, last_sign_in_at, created_at, updated_at)
@@ -145,6 +146,7 @@ export async function snapshotRehearsal(db: pg.Client, expect: Expect): Promise<
     const before = await snapshot(db, FOUNDATION_PROBES, PEOPLE);
     await handOver();
     await db.query('set local role foundation_owner');
+    // SUNSET(leaving-supabase): revokes from supabase_auth_admin, Supabase's sign-in service account (register entry 7), and from authenticated (entry 6).
     await db.query('revoke execute on function foundation.hook_before_user_created(jsonb) from supabase_auth_admin');
     await db.query('revoke execute on function foundation.may_read_member(text) from authenticated');
     await db.query('reset role');

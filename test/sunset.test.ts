@@ -4,7 +4,8 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { checkSunsetRegister } from '../src/checks/sunset.ts';
+import { readFileSync } from 'node:fs';
+import { checkSunsetRegister, parseRegister, tagsIn } from '../src/checks/sunset.ts';
 import { onSupabaseProblem } from '../src/db/roles.ts';
 
 // The tag is built in pieces here so this test file never reads as a tag itself.
@@ -75,6 +76,33 @@ test('the real repo: green', () => {
   const r = checkSunsetRegister('.');
   assert.equal(r.ok, true, lines(r));
   assert.match(lines(r), /\(8\/8\)/, 'all eight entries seen');
+});
+
+// Spots found by reading the code for Supabase's names (auth.*, anon/authenticated, request.jwt.claims,
+// supabase_auth_admin, the sb- cookie, the @supabase/ssr ban, the CA file): each must be tagged AND named under
+// the entry that explains it. Guards against the inventory drifting from the code, not just the tags from the register.
+const KNOWN_SPOTS: [string, number][] = [
+  ['scripts/scratch-roles.ts', 6], ['scripts/scratch-roles.ts', 7], ['scripts/scratch-snapshot.ts', 5], ['scripts/scratch-snapshot.ts', 6],
+  ['scripts/scratch-snapshot.ts', 7], ['scripts/test-scratch.ts', 5], ['scripts/test-scratch.ts', 6],
+  ['src/checks/install.ts', 1], ['src/cookie.ts', 1], ['src/db/index.ts', 2], ['src/db/connect.ts', 2],
+];
+test('the real repo: the scratch scripts, the install check, the cookie name and the CA export are tagged and named', () => {
+  const tags = tagsIn('.').get('leaving-supabase') ?? new Set<string>();
+  const entries = parseRegister(readFileSync('docs/sunset-register.md', 'utf8')).get('leaving-supabase') ?? [];
+  for (const [file, n] of KNOWN_SPOTS) {
+    assert.ok(tags.has(file), `${file} holds a tag`);
+    const entry = entries.find((e) => e.title.startsWith(`${n}.`));
+    assert.ok(entry?.files.includes(file), `${file} is named under entry ${n}`);
+  }
+});
+
+test('migration 0006 keeps its tag for good, and the check stays green with only that tag left', () => {
+  assert.ok((tagsIn('.').get('leaving-supabase') ?? new Set()).has('db/migrations/0006_signin_chokepoints_and_bridges.sql'));
+  const root = repo({
+    'db/migrations/0006_x.sql': `-- ${tag('leaving-supabase').slice(3)}\nselect 1;`,
+    'docs/sunset-register.md': '## Condition: leaving-supabase\n\n### 1. Only the permanent record\n\n**Foundation files:** `db/migrations/0006_x.sql`\n',
+  });
+  assert.equal(checkSunsetRegister(root).ok, true, lines(checkSunsetRegister(root)));
 });
 
 // ---- the Supabase-only guard ----

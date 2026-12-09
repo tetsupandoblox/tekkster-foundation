@@ -82,6 +82,7 @@ async function main() {
     // Former guests (0.3.0). As the table owner: an empty database has no app rules deciding who may leave whom.
     await db.query('savepoint leaving');
     try {
+      // SUNSET(leaving-supabase): made-up sign-ins and the leaving check read and delete auth.users and auth.identities (register entry 5); visitors are authenticated, signed in through request.jwt.claims (entry 6).
       const LEAVER = 'leaver@scratch-test.example.com';
       const leaverUser = await addMadeUpSignIn(db, LEAVER);
       const before = (await db.query(`insert into public.members (email, name) values ($1, 'Made-up leaver') returning id`, [LEAVER])).rows[0].id as string;
@@ -239,6 +240,7 @@ async function main() {
     // is the reference.
     await db.query('savepoint whoami');
     try {
+      // SUNSET(leaving-supabase): the old function body reads auth.identities and auth.uid() (register entry 5), and visitors are signed in through request.jwt.claims (entry 6).
       const OLD_BODY = `select lower(trim(i.identity_data ->> 'email')) as e from auth.identities i
         where i.user_id = auth.uid() and i.provider in ('google', 'azure') and coalesce((i.identity_data ->> 'email_verified')::boolean, false)
         order by i.created_at, i.id limit 1`;

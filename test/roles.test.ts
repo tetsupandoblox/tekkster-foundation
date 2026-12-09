@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, createHmac } from 'node:crypto';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 // pg's own SCRAM client: the verifier passwordSql stores must accept the proof pg computes from the password.
@@ -14,8 +14,10 @@ const sasl = createRequire(import.meta.url)('pg/lib/crypto/sasl.js') as {
   continueSession(session: ScramSession, password: string, serverData: string): Promise<void>;
 };
 import {
-  CHOKEPOINTS_FILE, fingerprintRows, handoverSql, LEDGER_OWNER_SQL, newPasswordProblem, onSupabaseProblem, OWNERS, parseRolesArgs, passwordSql, runAsOneTransaction, setupSql, splitSql, undoSql, type OwnershipMap,
+  CHOKEPOINTS_FILE, fingerprintRows, handoverSql, LEDGER_OWNER_SQL, newPasswordProblem, onSupabaseProblem, OWNERS, parseRolesArgs, passwordSql, runAsOneTransaction, setupSql, splitSql, undoSql, type OwnershipMap, type RolesArgs,
 } from '../src/db/roles.ts';
+import { runRolesCommand } from '../src/db/roles-cli.ts';
+import { FOUNDATION_DIR } from '../src/db/connect.ts';
 import { OWNERSHIP } from '../db/roles/ownership.ts';
 import { ADOPTED_PUBLIC, PUBLIC_WRAPPERS } from '../src/db/fence.ts';
 
@@ -520,3 +522,53 @@ test('undo revokes exactly the adopted bridge, before ownership goes back, and o
   assert.ok(at > u.lastIndexOf('grant foundation_owner to postgres with inherit true'), 'after master may act as foundation_owner');
   assert.ok(at < u.findIndex((s) => s.startsWith('do $handover$')), 'before the entries');
 });
+
+// ---- the real command door: every write command goes through runAsOneTransaction ----
+
+// A client that answers the fingerprint command's two reads (who owns the ledger, what rows it holds) and records the rest.
+function ledgerRecorder(failOnWrite?: number) {
+  const calls: string[] = [];
+  const files = readdirSync(FOUNDATION_DIR).filter((f) => f.endsWith('.sql')).sort();
+  return { calls, db: { query: async (sql: string) => {
+    calls.push(sql);
+    if (failOnWrite !== undefined && calls.length === failOnWrite) throw new Error('boom');
+    if (sql === LEDGER_OWNER_SQL) return { rows: [{ o: 'postgres' }] };
+    if (/^select filename, fingerprint from /.test(sql)) return { rows: files.map((filename) => ({ filename, fingerprint: null })) };
+    return { rows: [] };
+  } } as never };
+}
+const COMMANDS: RolesArgs[] = [
+  { command: 'setup', scratch: false }, { command: 'handover', scratch: false }, { command: 'undo', scratch: false },
+  { command: 'new-password', role: 'palimpath_deploy', scratch: false }, { command: 'fingerprint', owner: 'foundation', scratch: false },
+];
+for (const args of COMMANDS) {
+  test(`db:roles ${args.command}, through its real dispatch, is one begin...commit with every write inside`, async () => {
+    const r = ledgerRecorder();
+    const out = await runRolesCommand(args, r.db);
+    const begin = r.calls.indexOf('begin');
+    const commit = r.calls.lastIndexOf('commit');
+    assert.equal(begin, 0, 'begin is the first thing sent');
+    assert.equal(commit, r.calls.length - 1, 'commit is the last thing sent');
+    assert.equal(control(r.calls, 'begin'), 1);
+    assert.equal(control(r.calls, 'commit'), 1);
+    assert.equal(control(r.calls, 'rollback'), 0);
+    assert.ok(out.done > 0, 'at least one statement ran');
+    const writes = r.calls.filter((c) => /^\s*(grant|revoke|create|alter|drop|update|insert|delete|comment)\b/i.test(c));
+    assert.ok(writes.length > 0, 'the command wrote something');
+    assert.ok(writes.every((w) => r.calls.indexOf(w) > begin && r.calls.indexOf(w) < commit), 'every write is between begin and commit');
+  });
+}
+
+for (const args of COMMANDS) {
+  test(`db:roles ${args.command}, through its real dispatch: a failure on the last statement rolls back and commits nothing`, async () => {
+    const ok = ledgerRecorder();
+    const n = (await runRolesCommand(args, ok.db)).done;
+    // Calls so far: the planning reads (fingerprint has 2), begin, search_path, then n statements: the last is the nth after those.
+    const lastStatement = ok.calls.length - 1; // 1-based position of the final statement (commit is the very last call)
+    assert.ok(n > 0);
+    const bad = ledgerRecorder(lastStatement);
+    await assert.rejects(runRolesCommand(args, bad.db), /failed|boom/);
+    assert.equal(control(bad.calls, 'commit'), 0);
+    assert.equal(bad.calls.at(-1), 'rollback');
+  });
+}

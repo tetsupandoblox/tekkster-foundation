@@ -11,6 +11,8 @@
 // one transaction: it applies completely or not at all. Never prints an address: errors go through
 // describeDbError, and new-password's paste line is shown only to a person at a terminal.
 import { randomBytes } from 'node:crypto';
+import { realpathSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { createInterface } from 'node:readline/promises';
 import type pg from 'pg';
 import { OWNERSHIP } from '../../db/roles/ownership';
@@ -63,6 +65,18 @@ async function statementsFor(args: RolesArgs, db: pg.Client): Promise<{ sql: str
   }
 }
 
+// The one door every db:roles command goes through: its statements are planned and then run by
+// runAsOneTransaction, so each command applies completely or not at all (design Review Focus 5). Exported so
+// a test can prove that no command bypasses it.
+export async function runRolesCommand(args: RolesArgs, db: pg.Client): Promise<{ done: number; secret?: string }> {
+  return runAsOneTransaction(db, () => statementsFor(args, db), {
+    rollbackAtEnd: args.scratch,
+    // Never repeat a password statement: its text holds the verifier.
+    describe: (i, sql) => (args.command === 'new-password' ? 'the password statement' : `statement ${i + 1} (${sql.split('\n')[0].slice(0, 80)})`),
+    failed: (what, e) => new Error(`${what} failed: ${describeDbError(e)}`),
+  });
+}
+
 async function confirmLive(command: string): Promise<boolean> {
   const rl = createInterface({ input: process.stdin, output: process.stdout });
   try {
@@ -97,12 +111,7 @@ async function main() {
     const notSupabase = await onSupabaseProblem(db);
     if (notSupabase) throw new Error(`nothing written: ${notSupabase}`);
     if (!args.scratch && !(await confirmLive(args.command))) { console.log('Nothing written (go was not typed).'); return; }
-    const { done, secret } = await runAsOneTransaction(db, () => statementsFor(args, db), {
-      rollbackAtEnd: args.scratch,
-      // Never repeat a password statement: its text holds the verifier.
-      describe: (i, sql) => (args.command === 'new-password' ? 'the password statement' : `statement ${i + 1} (${sql.split('\n')[0].slice(0, 80)})`),
-      failed: (what, e) => new Error(`${what} failed: ${describeDbError(e)}`),
-    });
+    const { done, secret } = await runRolesCommand(args, db);
     if (args.scratch) {
       console.log(`✅ rehearsed on scratch: ${args.command}, ${done} statement(s) ran, then all rolled back (scratch is unchanged).`);
       if (secret) console.log('   (a rehearsal password was set and rolled back: nothing to paste)');
@@ -118,4 +127,7 @@ async function main() {
   }
 }
 
-main().catch((e) => { console.error(`❌ ${describeDbError(e)}`); process.exitCode = 1; });
+// Run only when started as the command, not when a test imports runRolesCommand.
+if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
+  main().catch((e) => { console.error(`❌ ${describeDbError(e)}`); process.exitCode = 1; });
+}
