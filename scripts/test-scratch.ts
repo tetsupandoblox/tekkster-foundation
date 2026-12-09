@@ -3,6 +3,7 @@
 // back, so the scratch database is left exactly as it was. Run: npm run test:scratch
 import { readFileSync } from 'node:fs';
 import { addMadeUpSignIn, applyFoundationMigrations, handoverSql, openScratch, OWNERSHIP, PUBLIC_WRAPPERS, setupSql, undoSql } from '../src/db/index';
+import { rolesRehearsal } from './scratch-roles';
 import { checkFoundationDatabase, checkFoundationIdentity, type CheckResult } from '../src/checks/index';
 
 const VERSION = JSON.parse(readFileSync('package.json', 'utf8')).version as string;
@@ -377,6 +378,10 @@ async function main() {
     } catch (e) {
       expect(`the adopted guest-list functions' bridge (${(e as Error).message})`, false);
     } finally { await db.query('rollback to savepoint adopted'); }
+    // db:roles over the WHOLE ownership map (Task 4 Step 5), with stand-ins for the apps' objects: setup twice,
+    // undo before any handover, handover → undo → handover, then what it must leave true, and the runner's
+    // database path stepped into palimpath_owner. All in a savepoint rolled back inside.
+    await rolesRehearsal(db, expect);
 
     // The private guest list (0.4.0): an email is seen only by its owner and by the people who manage the list.
     await db.query('savepoint private');

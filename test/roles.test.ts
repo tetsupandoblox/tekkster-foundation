@@ -266,6 +266,20 @@ test('undo lets master act as each owner only for its own transaction, and takes
   }
 });
 
+// Found on scratch (Task 4 Step 5): an owner's own rights on its ledger fold into its owner rights at the
+// handover, and those go back to master with undo. So undo gives them back, exactly as setup grants them.
+test("undo gives each owner its ledger rights back after ownership returns to master, exactly as setup grants them", () => {
+  const u = undoSql(OWNERSHIP), s = setupSql();
+  const lastEntry = u.length - 1 - [...u].reverse().findIndex((x) => x.startsWith('do $handover$'));
+  for (const o of OWNERS) {
+    const [schema] = OWNERSHIP.ledgers[o].split('.');
+    const grant = s.find((x) => x.includes(`grant usage on schema ${schema} to ${o}_owner`) && x.includes(`grant select, insert on ${OWNERSHIP.ledgers[o]} to ${o}_owner`));
+    assert.ok(grant, `${o}: setup's ledger grant found`);
+    const at = u.indexOf(grant!);
+    assert.ok(at > lastEntry, `${o}: in undo, after every entry has gone back`);
+  }
+});
+
 // The chokepoints (master-owned) re-check the guest list; after the handover master no longer owns it, so the
 // foundation's owner grants master exactly that read, named as the chokepoints' bridge.
 const BRIDGE = ['set role foundation_owner', 'grant usage on schema foundation to postgres', 'grant select on foundation.members to postgres', 'reset role'];

@@ -69,6 +69,12 @@ begin
 end $roles$`;
 }
 
+// An owner's ledger, found through the catalog (see ledgerSql).
+function ledgerOid(owner: Owner): string {
+  const [schema, table] = LEDGERS[owner].split('.');
+  return `(select c.oid from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = '${schema}' and c.relname = '${table}')`;
+}
+
 // The ledger and its new columns, made only if missing, so a second run (or one after the handover, when
 // master no longer owns them) changes nothing.
 function ledgerSql(owner: Owner): string[] {
@@ -77,7 +83,7 @@ function ledgerSql(owner: Owner): string[] {
   // Found through the catalog, never by naming schema.table: after the handover master has no rights on the app
   // schemas (only Supabase's pg_read_all_data, which db:roles must not lean on), and naming needs usage. The
   // alter and grant below name it only when something is missing, i.e. before the handover, while master owns it.
-  const oid = `(select c.oid from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = '${schema}' and c.relname = '${table}')`;
+  const oid = ledgerOid(owner);
   const col = (c: string) => `do $ledger$
 begin
   if not exists (select 1 from pg_attribute where attrelid = ${oid} and attname = '${c}' and not attisdropped) then
@@ -98,8 +104,17 @@ begin
 end $ledger$`,
     col('fingerprint'),
     col('applied_by'),
-    // The runner reads its ledger and records each file stepped into the owner (src/db/run.ts fileStepSql).
-    `do $ledger$
+    ledgerGrantSql(owner),
+  ];
+}
+
+// The runner reads its ledger and records each file stepped into the owner (src/db/run.ts fileStepSql). Granted
+// only where missing: after the handover the owner holds them as owner, and a second run changes nothing.
+function ledgerGrantSql(owner: Owner): string {
+  const ledger = LEDGERS[owner];
+  const [schema] = ledger.split('.');
+  const oid = ledgerOid(owner);
+  return `do $ledger$
 begin
   if not has_schema_privilege('${owner}_owner', (select oid from pg_namespace where nspname = '${schema}'), 'usage') then
     grant usage on schema ${schema} to ${owner}_owner;
@@ -107,8 +122,7 @@ begin
   if not (has_table_privilege('${owner}_owner', ${oid}, 'select') and has_table_privilege('${owner}_owner', ${oid}, 'insert')) then
     grant select, insert on ${ledger} to ${owner}_owner;
   end if;
-end $ledger$`,
-  ];
+end $ledger$`;
 }
 
 export function setupSql(): string[] {
@@ -322,6 +336,10 @@ export function undoSql(map: OwnershipMap): string[] {
     CHOKEPOINT_UNBRIDGE,
     ADOPTED_UNBRIDGE,
     ...entries,
+    // At the handover each owner's own rights on its ledger (setup's grant) fold into its rights as owner, and
+    // those go back to master with ownership: give them back, exactly as setup does, or no runner could read or
+    // record its ledger after an undo. (Found on scratch, Task 4 Step 5.) Guarded, so undo twice changes nothing.
+    ...OWNERS.map(ledgerGrantSql),
     ...OWNERS.map((o) => `grant ${o}_owner to postgres with inherit false`),
   ];
 }
