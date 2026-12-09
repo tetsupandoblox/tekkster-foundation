@@ -243,7 +243,7 @@ test('bad names: refused before the gate or the address', async () => {
 
 // ---- the address: only this owner's deploy login ----
 
-const url = (user: string) => `postgresql://${user}:pw@example.invalid:5432/postgres`;
+const url = (user: string) => `postgresql://${user}:pw@db.example.com:5432/postgres`;
 
 test("the master account's address is refused (pooler and direct spellings)", () => {
   assert.match(deployAddressProblem(url('postgres.abc'), 'palimpath_deploy') ?? '', /the master account/);
@@ -273,7 +273,7 @@ test('an address with no user, an unreadable one, or one that names its user twi
 });
 
 test('a refusal never repeats the address, its password, host or project suffix', () => {
-  const secret = 'postgresql://postgres.projref:s3cret@db.projref.example:5432/postgres';
+  const secret = 'postgresql://postgres.projref:s3cret@db.projref.example.com:5432/postgres';
   const p = deployAddressProblem(secret, 'palimpath_deploy') ?? '';
   assert.ok(p.length > 0);
   for (const bit of ['projref', 's3cret', 'example', 'postgresql://']) assert.ok(!p.includes(bit), `${bit} leaked: ${p}`);
