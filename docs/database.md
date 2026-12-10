@@ -225,7 +225,7 @@ cd ~/tetsuapps/MapsInteractiveFun && git checkout migration-safety && npm instal
 ```
 
 *What this does:* changes the pin to `#v0.6.0`, installs that release (replacing any development copy), and records the pin and the lockfile.
-*What to look for:* `npm install` ends without an error, and git reports `2 files changed`.
+*What to look for:* `npm install` ends without an error, and git reports `2 files changed`. npm may also print warnings and a count of "vulnerabilities": those are the app's other packages, not this step (rehearsed 10 Dec 2026 in throwaway copies: VehicleComparo's two are in `cross-spawn` and `minimatch`; Palimpath's count is 0).
 
 Then each app's preflight:
 
