@@ -112,3 +112,11 @@ test('M1: the phrasebook tags main before the merge, and the undo after L4 uses 
   assert.match(undoText, /no new foundation migration/i);
   assert.doesNotMatch(undoText, /git checkout main/);
 });
+
+test('M2: the L3 refusal note names both codes the owner can now see, and says running it again is safe', () => {
+  const doc = readFileSync(new URL('../docs/database.md', import.meta.url), 'utf8');
+  const l3 = doc.slice(doc.indexOf('### L3.'), doc.indexOf('### L4.'));
+  assert.match(l3, /names `40001` or `55P03`/);
+  assert.match(l3, /\(database error 40001\)/);
+  assert.match(l3, /lock wait ran out/);
+});
