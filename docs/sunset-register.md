@@ -98,7 +98,7 @@ Two habits of the pooler come with it, both seen on scratch (10 Dec 2026) and ha
 **What it is.** Supabase's sign-in tables (`auth.users`, `auth.identities`) have row rules switched on, and master may delete from them but may not pass that right on. So the two things the foundation does with them stay with master, in a master-owned schema `foundation_signin`: reading your own verified address (`my_verified_email`), and forgetting a leaver's sign-in records (`forget_sign_in_records`). Several things hang off that:
 - **Master's bypass of row rules.** `forget_sign_in_records` re-checks the guest list itself, and relies on master skipping the guest list's row rules (Supabase gives `postgres` the `bypassrls` power). Tagged beside the handover's bridge in `src/db/roles.ts` and in the chokepoints file.
 - **The explicit bridge, not `pg_read_all_data`.** On Supabase, master is a member of `pg_read_all_data`, which would let it read everything. The foundation deliberately does not rely on it: after the handover, `foundation_owner` grants master exactly `usage` on schema `foundation` and `select` on the guest list, by name. Reason: on another host that membership is absent, and a hidden dependency on it would break the day we move. For the same reason, db:roles finds the migration ledgers through the catalog instead of naming them as master.
-- **Made-up sign-ins for tests.** The snapshot (`scripts/scratch-snapshot.ts`) and the scratch tests (`scripts/test-scratch.ts`) insert made-up rows into `auth.users` and `auth.identities`, and read and delete them to prove leaving works.
+- **Made-up sign-ins for tests.** The snapshot (`scripts/scratch-snapshot.ts`) and the scratch tests (`scripts/test-scratch.ts`) insert made-up rows into `auth.users` and `auth.identities`, and read and delete them to prove leaving works. The isolation check (`scripts/scratch-isolation.ts`) commits one made-up row into `auth.users` from a second connection, standing in for a visitor, and deletes it again.
 - **The migrations' own use of those tables.** Applied foundation migrations 0001, 0003 and 0005 read or delete from them; 0006 creates the chokepoints' callers. Their bytes are fingerprinted and cannot be edited, so they carry no tag (0006 already did, before it was applied).
 
 **Why it exists.** Supabase's design: managed sign-in tables that master can touch only through its own limited rights.
@@ -111,7 +111,7 @@ Two habits of the pooler come with it, both seen on scratch (10 Dec 2026) and ha
 5. Update the test helper that makes made-up sign-ins (`addMadeUpSignIn`) to the new tables.
 6. Re-run the snapshot before and after, and the scratch tests.
 
-**Foundation files:** `db/signin/chokepoints.sql`, `db/migrations/0006_signin_chokepoints_and_bridges.sql`, `src/db/roles.ts`, `src/db/scratch.ts`, `scripts/scratch-snapshot.ts`, `scripts/test-scratch.ts`
+**Foundation files:** `db/signin/chokepoints.sql`, `db/migrations/0006_signin_chokepoints_and_bridges.sql`, `src/db/roles.ts`, `src/db/scratch.ts`, `scripts/scratch-snapshot.ts`, `scripts/test-scratch.ts`, `scripts/scratch-isolation.ts`
 
 **The tag inside migration 0006 can never be removed.** Migration 0006 is applied, and its bytes are fingerprinted, so editing it (even a comment) would be refused. Its tag stays for good, and so does its place in the line above. When you undo this entry, leave 0006 and its tag alone: add a new migration that replaces what 0006 made, and leave the register check to keep seeing the old tag (see entry 8, step 3).
 
