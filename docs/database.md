@@ -17,6 +17,8 @@ The scratch database is a free test project holding only made-up data (see [`scr
 
 *Expected:* `REHEARSAL PASS` and `rolled back: nothing was saved on the scratch database`.
 
+*Needs:* the scratch database's address in the app's own `.env.local`, as `SCRATCH_DATABASE_URL`. Copy the value from the foundation's `.env.local` (never paste it into a chat or a file in git). Without it the rehearsal stops at once and names the missing variable.
+
 ## Apply to the live database
 
 ```

@@ -200,6 +200,8 @@ The foundation's own fence is just `fence(dir, { own: ['foundation'], publicName
 
 The ledger stays where each app keeps it today (`palimpath_ops.applied_migrations`, `ops.applied_migrations`, `foundation.applied_migrations`). It gains a `fingerprint` column and an `applied_by` column. Existing rows get their fingerprints in the handover (§8), from the files as they are now. That's safe only because the handover first confirms the files on disk match what git has at the release tag.
 
+**The ledger is the app's own, so a hijacked deploy login can lie in it.** It could record a migration that never ran (so the runner skips it), or delete a row (so the runner applies that file again). This is accepted: the effect stays inside that app's own migrations, and a forged fingerprint only makes the runner refuse.
+
 The foundation's own runner (`npm run db:foundation`) does the same, logging in as `foundation_deploy` from `FOUNDATION_MIGRATE_DATABASE_URL`.
 
 ### 5.6 Where the passwords live
