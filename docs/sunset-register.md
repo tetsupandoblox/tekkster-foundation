@@ -55,15 +55,20 @@ Moving to a database we control fully (self-hosted Postgres, or another host). R
 
 **What it is.** Supabase's connection pooler expects the login name as `<role>.<project-ref>` (for example a deploy login becomes its role name, a dot, then the project's reference). A direct connection uses the bare role. Three places depend on it: the runner refuses the master login in either spelling, `db:roles new-password` builds a deploy login's address by swapping the user and keeping the suffix, and the scratch guard reads the project reference out of Supabase's address spellings to be sure scratch is not live.
 
+Two habits of the pooler come with it, both seen on scratch (10 Dec 2026) and handled in the login proof (`scripts/login-proof.ts`):
+- **It refuses the first login after a password change**, then refreshes its copy of the password: a second try about 15 seconds later succeeds. The same is expected after `db:roles new-password` on live.
+- **It keeps a login's server connections open after the client leaves**, and hands them to the next client with the same user name, even after that role was dropped and made again. The proof ends its own login's connections before dropping its throwaway roles.
+
 **Why it exists.** One pooler serves many projects, so it needs the project in the login name. A database we control has plain role names.
 
 **Undo, in order.**
 1. In `deployAddressProblem`, drop the dotted-suffix handling: the user is the role.
-2. In `deployAddress` (db:roles), stop copying a suffix.
+2. In `deployAddress` (`src/db/roles.ts`: db:roles new-password and the login proof), stop copying a suffix.
 3. Replace `projectRefOf` with whatever tells two databases apart on the new host, or remove the same-project checks in `liveTargetProblem` and `scratchProjectProblem` if only one database exists.
 4. Update the tests that use dotted logins.
+5. In the login proof, drop the login retry and the ending of pooled connections if the new host has no such pooler.
 
-**Foundation files:** `src/db/run.ts`, `src/db/roles-cli.ts`, `src/db/scratch.ts`
+**Foundation files:** `src/db/run.ts`, `src/db/roles.ts`, `src/db/scratch.ts`, `scripts/login-proof.ts`
 
 **App-side files.** VehicleComparo: `scripts/migrate.ts`. Palimpath: `scripts/migrate.ts`. Their environment files name the pooler addresses; those are private and never listed here.
 

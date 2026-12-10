@@ -340,8 +340,8 @@ export async function rolesRehearsal(db: pg.Client, expect: Expect): Promise<voi
     // Stepped into palimpath_owner through its deploy login. Master can't step into a deploy login (on Supabase it
     // holds them with admin, not set), so it grants itself that here, in this rolled-back transaction only.
     // Note: Postgres checks "set role" against the SESSION user (master here), so these two lines show where the
-    // step lands, not that palimpath_deploy itself may take it: that is the catalog line below, and Task 11's
-    // real login.
+    // step lands, not that palimpath_deploy itself may take it: that is the catalog line below, and the login proof
+    // (scripts/login-proof.ts), which logs in for real as a throwaway deploy login and steps into its owner.
     const may = (await db.query(`select pg_has_role('palimpath_deploy', 'palimpath_owner', 'set') as own,
         pg_has_role('palimpath_deploy', 'palimpath_owner', 'usage') as inherits,
         pg_has_role('palimpath_deploy', 'foundation_owner', 'set') or pg_has_role('palimpath_deploy', 'vehiclecomparo_owner', 'set') as others`)).rows[0];
@@ -391,7 +391,7 @@ export async function rolesRehearsal(db: pg.Client, expect: Expect): Promise<voi
 // transaction it begins and commits: here that commit would end this test's rolled-back transaction, and no
 // deploy login exists. So the exact statements it builds (fileStepSql) run here, in order, on this connection,
 // as palimpath_deploy, with its begin/commit as a savepoint and its release. The bytes and fingerprints are the
-// runner's own (snapshotOf). The real login is Task 11's proof.
+// runner's own (snapshotOf). The real login, running the real runner, is the login proof (scripts/login-proof.ts).
 async function runnerOnScratch(db: pg.Client, expect: Expect) {
   const step = fileStepSql('palimpath', 'palimpath_ops.applied_migrations');
   const dir = mkdtempSync(join(tmpdir(), 'scratch-runner-'));
@@ -476,7 +476,7 @@ async function runnerOnScratch(db: pg.Client, expect: Expect) {
 // (fileStepSql with owner 'foundation', its policy FOUNDATION_POLICY on the gate side), and foundation.installed is
 // then written by recordInstalledVersion (the very function applyFoundationAsDeploy calls) stepped in the same way.
 // Same stand-ins as runnerOnScratch: its begin/commit are a savepoint and its release, and the real login is
-// Task 11's proof.
+// the login proof's (scripts/login-proof.ts).
 async function foundationRunnerOnScratch(db: pg.Client, expect: Expect) {
   const step = fileStepSql('foundation', FOUNDATION_LEDGER);
   const dir = mkdtempSync(join(tmpdir(), 'scratch-foundation-runner-'));

@@ -17,7 +17,7 @@ import { createInterface } from 'node:readline/promises';
 import type pg from 'pg';
 import { OWNERSHIP } from '../../db/roles/ownership';
 import { connectTo, describeDbError, envValue, FOUNDATION_DIR } from './connect';
-import { fingerprintRows, handoverSql, LEDGER_OWNER_SQL, newPasswordProblem, onSupabaseProblem, parseRolesArgs, passwordSql, runAsOneTransaction, setupSql, undoSql, type Owner, type RolesArgs } from './roles';
+import { confirmLiveProblem, deployAddress, fingerprintRows, handoverSql, LEDGER_OWNER_SQL, newPasswordProblem, onSupabaseProblem, parseRolesArgs, passwordSql, runAsOneTransaction, setupSql, undoSql, type Owner, type RolesArgs } from './roles';
 import { liveTargetProblem, openScratch } from './scratch';
 
 const optionalEnv = (name: string): string | undefined => { try { return envValue(name); } catch { return undefined; } };
@@ -28,17 +28,6 @@ const dirOf = (owner: Owner) => (owner === 'foundation' ? FOUNDATION_DIR : 'supa
 
 // The variable each deploy login's address goes in (design §5.6).
 const variableFor = (role: string) => (role === 'foundation_deploy' ? 'FOUNDATION_MIGRATE_DATABASE_URL' : 'MIGRATE_DATABASE_URL');
-
-// The master address with its user and password swapped for the deploy login's (the pooler's user is
-// <role>.<project>; a direct address's is the bare role).
-// SUNSET(leaving-supabase): the pooler's user is <role>.<project-ref>; a direct address uses the bare role (register entry 3).
-function deployAddress(masterUrl: string, role: string, password: string): string {
-  const u = new URL(masterUrl);
-  const suffix = decodeURIComponent(u.username).split('.').slice(1).join('.');
-  u.username = suffix ? `${role}.${suffix}` : role;
-  u.password = password;
-  return u.toString();
-}
 
 async function statementsFor(args: RolesArgs, db: pg.Client): Promise<{ sql: string[]; params?: unknown[][]; secret?: string }> {
   switch (args.command) {
@@ -99,6 +88,8 @@ async function main() {
     masterUrl = envValue('SUPABASE_DB_URL');
     const problem = liveTargetProblem(masterUrl, envValue('NEXT_PUBLIC_SUPABASE_URL'));
     if (problem) { console.error(`❌ nothing written: ${problem}`); process.exitCode = 1; return; }
+    const noKeyboard = confirmLiveProblem({ stdinIsTTY: process.stdin.isTTY });
+    if (noKeyboard) { console.error(`❌ ${noKeyboard}`); process.exitCode = 1; return; }
     if (args.command === 'new-password') {
       const notHere = newPasswordProblem({ scratch: false, isTTY: process.stdout.isTTY });
       if (notHere) { console.error(`❌ ${notHere}`); process.exitCode = 1; return; }

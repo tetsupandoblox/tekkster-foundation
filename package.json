@@ -28,7 +28,8 @@
     "db:roles": "tsx src/db/roles-cli.ts",
     "release:check": "tsx scripts/release-check.ts",
     "scratch:ping": "tsx scripts/scratch-ping.ts",
-    "test:scratch": "tsx scripts/test-scratch.ts"
+    "test:scratch": "tsx scripts/test-scratch.ts",
+    "login-proof": "tsx scripts/login-proof.ts"
   },
   "peerDependencies": {
     "@supabase/ssr": ">=0.12.7 <0.13",

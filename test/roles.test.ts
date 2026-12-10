@@ -14,7 +14,7 @@ const sasl = createRequire(import.meta.url)('pg/lib/crypto/sasl.js') as {
   continueSession(session: ScramSession, password: string, serverData: string): Promise<void>;
 };
 import {
-  CHOKEPOINTS_FILE, fingerprintRows, handoverSql, LEDGER_OWNER_SQL, newPasswordProblem, onSupabaseProblem, OWNERS, parseRolesArgs, passwordSql, runAsOneTransaction, setupSql, splitSql, undoSql, type OwnershipMap, type RolesArgs,
+  CHOKEPOINTS_FILE, confirmLiveProblem, fingerprintRows, handoverSql, LEDGER_OWNER_SQL, newPasswordProblem, onSupabaseProblem, OWNERS, parseRolesArgs, passwordSql, runAsOneTransaction, setupSql, splitSql, undoSql, type OwnershipMap, type RolesArgs,
 } from '../src/db/roles.ts';
 import { runRolesCommand } from '../src/db/roles-cli.ts';
 import { FOUNDATION_DIR } from '../src/db/connect.ts';
@@ -369,6 +369,12 @@ test('new-password: on live, only in a terminal a person reads; a rehearsal prin
   assert.match(newPasswordProblem({ scratch: false, isTTY: false }) ?? '', /run it in your own terminal/);
   assert.match(newPasswordProblem({ scratch: false, isTTY: undefined }) ?? '', /run it in your own terminal/);
   assert.equal(newPasswordProblem({ scratch: true, isTTY: false }), null);
+});
+
+test("a live db:roles command asks for go only from a person at a keyboard: no terminal (a ! line, a pipe, an agent) is refused up front", () => {
+  assert.equal(confirmLiveProblem({ stdinIsTTY: true }), null);
+  for (const stdinIsTTY of [false, undefined])
+    assert.match(confirmLiveProblem({ stdinIsTTY }) ?? '', /^nothing written: .*type go.*own terminal/);
 });
 
 // ---- onSupabaseProblem ----

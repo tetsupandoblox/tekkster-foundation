@@ -5,7 +5,7 @@
 **Golden rules:**
 - The database is **shared** by every app on it. Running the command from one app is enough.
 - Within one major version, a foundation change **only adds**. An app on an older 0.x keeps working on a newer database: its code does, and its preflight checks relax where a newer foundation may have added things, but may still ask for an upgrade.
-- Commands that start with `!` are typed into the Claude Code chat box, `!` included. **Commands that ask you to type `go` or show a password are the exception:** they have no `!`, and you run them in your OWN terminal window (whether a `!` line can answer a typed prompt is untested, so none is shown that way).
+- Commands that start with `!` are typed into the Claude Code chat box, `!` included. **Commands that ask you to type `go` or show a password are the exception:** they have no `!`, and you run them in your OWN terminal window. A `!` line can't answer them: the shell Claude Code runs commands in has no keyboard input, so the question would wait forever (tried 10 Dec 2026). So `db:roles` now refuses straight away on live when it isn't in a terminal you are typing in, and that includes `echo go |`, which would answer for you.
 
 ## Rehearse first, on the scratch database
 
@@ -103,6 +103,16 @@ cd ~/tetsuapps/VehicleComparo && npm run preflight
 *What to look for:* every line starts with a green tick, and the last line says everything was rolled back. Any red cross means stop.
 *Undo:* none needed. Nothing was saved.
 
+Then the login proof: a real deploy login, through the pooler, trying the attack list.
+
+```
+! cd ~/tetsuapps/tekkster-foundation && npm run login-proof
+```
+
+*What this does:* on scratch only, makes a throwaway pair of roles (`proof_owner` and `proof_deploy`) with setup's own statements, logs in as `proof_deploy` with a random password that is never shown, and tries each attack: becoming master, SQL built at run time, other schemas, the guest list, the sign-in records, roles, schemas, extensions, other roles' defaults. It also runs the real runner as that login. Then it drops everything it made. Unlike the rehearsal, it has to save the roles for a moment (a second login can't see unsaved ones), so a run that is stopped half-way leaves them behind; the next run drops them first and says so.
+*What to look for:* every attack refused with its code, and the last lines `✅ 0 proof roles left` and `LOGIN PROOF PASS`. **Today (10 Dec 2026) the extension lines are red:** on Supabase, any login can create, move and drop Supabase's own list of extensions (its `supautils` add-on does it as its superuser), and the database does not refuse it. The gate refuses every written-out spelling of it; only SQL built at run time gets through. That is waiting on a decision.
+*Undo:* none needed. It drops what it made.
+
 **A note on the single commands.** `npm run db:roles -- setup --scratch` can be run alone on scratch: it only needs an empty database. The others cannot be run alone on an empty scratch database, because each scratch run is undone when it ends:
 - `handover --scratch` and `undo --scratch` need the six roles, the sign-in chokepoints and every object in the ownership map to exist first (the foundation's tables, both apps' tables). Setup makes the roles and chokepoints. The foundation's migrations make the foundation's objects. The apps' own tables only exist after their migrations.
 - `fingerprint <owner> --scratch` needs that owner's ledger, which setup makes, and its migration files applied.
@@ -128,6 +138,7 @@ cd ~/tetsuapps/<app> && npm run db:roles -- new-password palimpath_deploy
 
 *What this does:* sets a new random password on that one login, and prints one line to paste into the app's `.env.local`.
 *What to look for:* `✅ new-password: 1 statement(s), committed.` and one line starting with the variable's name.
+*If the first command that uses the new line says `password authentication failed`:* wait 15 seconds and run it again. Supabase's connection pooler refuses the first login after a password change, then refreshes its copy of the password (seen on the scratch database, 10 Dec 2026; sunset register entry 3).
 *Paste it:*
 - `palimpath_deploy` and `vehiclecomparo_deploy` go into their own app's `.env.local` as `MIGRATE_DATABASE_URL`.
 - `foundation_deploy` goes into **both** apps' `.env.local` as `FOUNDATION_MIGRATE_DATABASE_URL` (the same value in both).

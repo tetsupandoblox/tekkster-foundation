@@ -126,25 +126,35 @@ begin
 end $ledger$`;
 }
 
+// One owner/deploy pair, exactly as setup makes each of the six roles (design §5.1): the owner and the login,
+// the login's step-in (never inheriting), master's step-in, and the owner's "new functions start locked" default.
+// Kept apart so the login proof (scripts/login-proof.ts) makes its throwaway pair with the same statements.
+export function pairSql(name: string): { roles: string[]; grants: string[]; defaults: string[] } {
+  if (!/^[a-z][a-z0-9_]*$/.test(name)) throw new Error(`pairSql: ${JSON.stringify(name)} must be a plain lower-case name`);
+  return {
+    roles: [roleSql(`${name}_owner`, false), roleSql(`${name}_deploy`, true)],
+    // SUNSET(leaving-supabase): master is the role named postgres: it may step into every owner (register entry 4).
+    grants: [`grant ${name}_owner to ${name}_deploy with inherit false, set true`, `grant ${name}_owner to postgres with set true, inherit false`],
+    // Set as the owner itself: master can't change another role's defaults without inheriting it.
+    defaults: [`set role ${name}_owner`, `alter default privileges for role ${name}_owner revoke execute on functions from public`, 'reset role'],
+  };
+}
+
 export function setupSql(): string[] {
   const sql: string[] = [];
+  const pairs = OWNERS.map((o) => pairSql(o));
   // 1. The roles, with no passwords (new-password sets each deploy login's, shown once).
-  for (const o of OWNERS) sql.push(roleSql(`${o}_owner`, false), roleSql(`${o}_deploy`, true));
-  // SUNSET(leaving-supabase): master is the role named postgres: it may step into every owner (register entry 4).
+  for (const p of pairs) sql.push(...p.roles);
   // 2. Each deploy login may only step into its own owner. Master may step into every owner (handover,
   // break-glass), never inheriting its rights by default.
-  for (const o of OWNERS) {
-    sql.push(`grant ${o}_owner to ${o}_deploy with inherit false, set true`);
-    sql.push(`grant ${o}_owner to postgres with set true, inherit false`);
-  }
+  for (const p of pairs) sql.push(...p.grants);
   // 3. The sign-in chokepoints (design §5.7), master-owned.
   sql.push(...splitSql(readFileSync(CHOKEPOINTS_FILE, 'utf8')));
   // 4. The ledgers.
   for (const o of OWNERS) sql.push(...ledgerSql(o));
   // 5. "New functions start locked", for what each owner will create (defaults apply only to objects made by the
-  // role that set them). Set as the owner itself: master can't change another role's defaults without
-  // inheriting it.
-  for (const o of OWNERS) sql.push(`set role ${o}_owner`, `alter default privileges for role ${o}_owner revoke execute on functions from public`, 'reset role');
+  // role that set them).
+  for (const p of pairs) sql.push(...p.defaults);
   // 6. The bridges onto what no owner role owns (design §5.2): create on public.
   sql.push(`grant create on schema public to ${CREATES_IN_PUBLIC.map((o) => `${o}_owner`).join(', ')}`);
   return sql;
@@ -362,8 +372,35 @@ function scramVerifier(password: string): string {
 
 export function passwordSql(role: string, password: string): string {
   if (!OWNERS.some((o) => role === `${o}_deploy`)) throw new Error(`new-password: ${JSON.stringify(role)} is not a deploy login (${OWNERS.map((o) => `${o}_deploy`).join(', ')})`);
+  return loginPasswordSql(role, password);
+}
+
+// The statement itself, for any *_deploy login: passwordSql for the six real roles, and the login proof's
+// throwaway proof_deploy.
+export function loginPasswordSql(role: string, password: string): string {
+  if (!/^[a-z][a-z0-9_]*_deploy$/.test(role)) throw new Error(`new-password: ${JSON.stringify(role)} is not a deploy login`);
   if (!/^[0-9a-f]{64}$/.test(password)) throw new Error('new-password: a password must be 32 random bytes, written as 64 lower-case hex characters');
   return `alter role ${role} with login password '${scramVerifier(password)}'`;
+}
+
+// The master address with its user and password swapped for a deploy login's: db:roles new-password's paste
+// line, and the login proof's throwaway login. The pooler's user is <role>.<project>; a direct address's is the
+// bare role.
+// SUNSET(leaving-supabase): the pooler's user is <role>.<project-ref>; a direct address uses the bare role (register entry 3).
+export function deployAddress(masterUrl: string, role: string, password: string): string {
+  const u = new URL(masterUrl);
+  const suffix = decodeURIComponent(u.username).split('.').slice(1).join('.');
+  u.username = suffix ? `${role}.${suffix}` : role;
+  u.password = password;
+  return u.toString();
+}
+
+// Every live command asks the owner to type go. The answer must come from a person at a keyboard: with no terminal
+// on standard input the question can't be answered (the shell an agent runs commands in has none, so a ! line in
+// Claude Code would wait forever, tried 10 Dec 2026), and "echo go |" would answer it with no one deciding.
+export function confirmLiveProblem(o: { stdinIsTTY: boolean | undefined }): string | null {
+  if (o.stdinIsTTY === true) return null;
+  return 'nothing written: a live db:roles command asks you to type go, so it runs only in a terminal you are typing in: run it in your own terminal';
 }
 
 // new-password shows the password once. On live it runs only when a person is reading the terminal: run by an
