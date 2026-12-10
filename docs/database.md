@@ -304,7 +304,8 @@ cd ~/tetsuapps/VehicleComparo && npm run db:roles -- undo
 *What the undo does:* hands everything back to master. It was rehearsed on scratch.
 
 **What changes for you after L3.** Master no longer owns the guest list or VehicleComparo's tables.
-- **Adding or editing rows** (`npm run seed:admin`, or the Supabase dashboard's table editor) is expected to keep working. Read from live on 10 Dec 2026: master does not hold Supabase's "write everything" role (`pg_write_all_data`), but it inherits the server role (`service_role`), which may add, change and delete rows in the guest list and in all 12 VehicleComparo tables, and master skips row rules. Not yet tried after a real handover.
+- **Adding or editing rows** (`npm run seed:admin`, or the Supabase dashboard's table editor) is expected to keep working. Read from live on 10 Dec 2026: master does not hold Supabase's "write everything" role (`pg_write_all_data`), but it inherits the server role (`service_role`), which may add, change and delete rows in the guest list and in all 12 VehicleComparo tables, and master skips row rules. Tried on scratch after a handover (VehicleComparo's rehearsal, 10 Dec 2026): `seed:admin`'s own statement confirmed the owner, and a guest row was added, changed and removed, all as master.
+  - That rehearsal also found that `npm run seed:admin` had been failing since the guest list moved to the foundation (it asked for a column a view doesn't have), whatever L3 does. The fix is on VehicleComparo's migration-safety branch, so it reaches `main` when that branch is merged after L4. Until then, add or change guests in the dashboard's table editor.
 - **Changing a table's or function's shape by hand** (adding a column, replacing a function) as master is refused: only the owner may. Do it as a migration. In an emergency, in the dashboard's SQL editor, step into the owner first, make the change, and step back out:
 
 ```
