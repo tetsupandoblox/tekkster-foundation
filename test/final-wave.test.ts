@@ -194,7 +194,7 @@ test('I2: through the real dispatch, the check runs inside the transaction, befo
   await runRolesCommand({ command: 'handover', scratch: false, apps: [] }, r.db, { suites: ALL3, snapshotFn: same, notes });
   const firstSavepoint = r.calls.indexOf('savepoint handover_check');
   const realStart = r.calls.lastIndexOf(HANDOVER_PRECONDITION);
-  assert.ok(r.calls.indexOf('begin') < firstSavepoint && firstSavepoint < realStart && realStart < r.calls.indexOf('commit'));
+  assert.ok(r.calls.indexOf('begin isolation level repeatable read') === 0 && 0 < firstSavepoint && firstSavepoint < realStart && realStart < r.calls.indexOf('commit'));
   assert.equal(notes.length, 3);
   // and refused: no commit at all
   const r2 = recorder();

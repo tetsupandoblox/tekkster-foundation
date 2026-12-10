@@ -43,3 +43,27 @@ test('N9: an error that is not the database\'s (no code) keeps its words, still 
   await assert.rejects(verifyHandover(recorder().db, { map: OWNERSHIP, suites: [suite('foundation'), bug, suite('vehiclecomparo')], showValues: false, snapshotFn: same }),
     (e: Error) => /checking palimpath's probes stopped \(world broke near <address>/.test(e.message));
 });
+
+// ---- N2: one picture of other people's data, from "before" to "after" ----
+
+test('N2: every db:roles command is one repeatable-read transaction, so a visitor\'s write between before and after is not a difference', async () => {
+  const { runRolesCommand } = await import('../src/db/roles-cli.ts');
+  const { ROLES_ISOLATION } = await import('../src/db/roles.ts');
+  assert.equal(ROLES_ISOLATION, 'repeatable read');
+  const r = recorder();
+  await runRolesCommand({ command: 'setup', scratch: false }, r.db);
+  assert.equal(r.calls[0], 'begin isolation level repeatable read', 'the isolation is chosen at begin, before any query takes a snapshot');
+  const h = recorder();
+  await runRolesCommand({ command: 'handover', scratch: true, apps: [] }, h.db, { suites: [suite('foundation'), suite('palimpath'), suite('vehiclecomparo')], snapshotFn: same, notes: [] });
+  assert.equal(h.calls[0], 'begin isolation level repeatable read');
+  assert.ok(h.calls.indexOf('savepoint handover_check') > 0, 'the check runs inside that one transaction');
+});
+
+test('N2: runAsOneTransaction takes only the isolation levels it knows', async () => {
+  const { runAsOneTransaction } = await import('../src/db/roles.ts');
+  const OPTS = { rollbackAtEnd: true, describe: (i: number) => `statement ${i + 1}`, failed: (w: string, e: unknown) => new Error(`${w} failed: ${(e as Error).message}`) };
+  const plain = recorder();
+  await runAsOneTransaction(plain.db, async () => ({ sql: [] }), OPTS);
+  assert.equal(plain.calls[0], 'begin', 'without it, the database default');
+  await assert.rejects(runAsOneTransaction(recorder().db, async () => ({ sql: [] }), { ...OPTS, isolation: 'read committed; drop table x' as never }), /isolation/);
+});

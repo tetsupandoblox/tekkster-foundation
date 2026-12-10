@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { addMadeUpSignIn, applyFoundationMigrations, handoverSql, onSupabaseProblem, openScratch, OWNERSHIP, PUBLIC_WRAPPERS, setupSql, undoSql } from '../src/db/index';
 import { rolesRehearsal } from './scratch-roles';
 import { snapshotRehearsal } from './scratch-snapshot';
+import { isolationOnScratch } from './scratch-isolation';
 import { addSnapshotWorld, checkFoundationDatabase, checkFoundationIdentity, checkSnapshotCoverage, FOUNDATION_PROBES, snapshot, snapshotCoverage, snapshotDiff, type CheckResult, type Probe } from '../src/checks/index';
 
 const VERSION = JSON.parse(readFileSync('package.json', 'utf8')).version as string;
@@ -616,6 +617,8 @@ async function main() {
     await db.end();
     console.log('rolled back: the scratch database is unchanged');
   }
+  // Final re-review N2: two connections of their own (the transaction above is over), a visitor's write between two reads.
+  await isolationOnScratch(expect);
   console.log(ok ? '\nSCRATCH TESTS PASS' : '\nSCRATCH TESTS FAIL');
   process.exitCode = ok ? 0 : 1;
 }

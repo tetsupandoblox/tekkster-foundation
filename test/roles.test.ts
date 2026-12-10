@@ -558,11 +558,12 @@ for (const args of COMMANDS) {
   test(`db:roles ${args.command}, through its real dispatch, is one begin...commit with every write inside`, async () => {
     const r = ledgerRecorder();
     const out = await runRolesCommand(args, r.db, DISPATCH_OPTS);
-    const begin = r.calls.indexOf('begin');
+    // Repeatable read (final re-review N2): one picture of other people's data for the whole command.
+    const begin = r.calls.indexOf('begin isolation level repeatable read');
     const commit = r.calls.lastIndexOf('commit');
     assert.equal(begin, 0, 'begin is the first thing sent');
     assert.equal(commit, r.calls.length - 1, 'commit is the last thing sent');
-    assert.equal(control(r.calls, 'begin'), 1);
+    assert.equal(r.calls.filter((c) => /^begin\b/.test(c)).length, 1);
     assert.equal(control(r.calls, 'commit'), 1);
     assert.equal(control(r.calls, 'rollback'), 0);
     assert.ok(out.done > 0, 'at least one statement ran');

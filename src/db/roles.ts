@@ -448,12 +448,23 @@ export function newPasswordProblem(o: { scratch: boolean; isTTY: boolean | undef
 // Behind a long query it would wait, and every visitor's query would queue behind IT. With a lock timeout it gives
 // up instead (the whole command rolls back, nothing written) and the owner simply runs it again.
 export const LIVE_LOCK_TIMEOUT = '5s';
+// opts.isolation (final re-review N2): db:roles runs as REPEATABLE READ. Under Postgres's default (READ COMMITTED)
+// every statement sees what others committed before it started, so a visitor's write landing between the handover
+// check's "before" and "after" would look like a difference and refuse the handover for nothing. Under REPEATABLE
+// READ every statement sees the one picture taken at the transaction's first query, plus this transaction's own
+// changes (its made-up world, its trial handover): exactly what before and after must compare. SERIALIZABLE was
+// not chosen: it adds commit-time aborts for read/write patterns this command doesn't need to guard, so the real
+// handover could fail for nothing. The price of REPEATABLE READ: if a write probe or the step-down touches a row
+// someone else changed after that picture, Postgres refuses it (40001), the check sees a difference and the whole
+// command rolls back. Safe, and running it again is the answer.
+export const ROLES_ISOLATION = 'repeatable read';
 export async function runAsOneTransaction(
   db: Pick<pg.Client, 'query'>,
   plan: () => Promise<{ sql: string[]; params?: unknown[][]; secret?: string }>,
-  opts: { rollbackAtEnd: boolean; describe: (index: number, sql: string) => string; failed: (what: string, e: unknown) => Error; lockTimeout?: string },
+  opts: { rollbackAtEnd: boolean; describe: (index: number, sql: string) => string; failed: (what: string, e: unknown) => Error; lockTimeout?: string; isolation?: typeof ROLES_ISOLATION },
 ): Promise<{ done: number; secret?: string }> {
-  await db.query('begin');
+  if (opts.isolation !== undefined && opts.isolation !== ROLES_ISOLATION) throw new Error(`runAsOneTransaction: isolation ${JSON.stringify(opts.isolation)} must be ${ROLES_ISOLATION}`);
+  await db.query(opts.isolation ? `begin isolation level ${opts.isolation}` : 'begin');
   let done = 0;
   try {
     await db.query("set local search_path = ''");

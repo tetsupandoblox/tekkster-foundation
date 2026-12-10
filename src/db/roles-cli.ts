@@ -21,7 +21,7 @@ import { createInterface } from 'node:readline/promises';
 import type pg from 'pg';
 import { OWNERSHIP } from '../../db/roles/ownership';
 import { connectTo, describeDbError, envValue, FOUNDATION_DIR } from './connect';
-import { appOwnerOfPackage, confirmLiveProblem, deployAddress, fingerprintFolderProblem, fingerprintRows, gitDriftProblem, handoverSql, LEDGER_OWNER_SQL, LIVE_LOCK_TIMEOUT, newPasswordProblem, onSupabaseProblem, parseRolesArgs, passwordSql, runAsOneTransaction, setupSql, undoSql, type Owner, type RolesArgs } from './roles';
+import { appOwnerOfPackage, confirmLiveProblem, deployAddress, fingerprintFolderProblem, fingerprintRows, gitDriftProblem, handoverSql, LEDGER_OWNER_SQL, LIVE_LOCK_TIMEOUT, newPasswordProblem, onSupabaseProblem, parseRolesArgs, passwordSql, ROLES_ISOLATION, runAsOneTransaction, setupSql, undoSql, type Owner, type RolesArgs } from './roles';
 import { liveTargetProblem, openScratch } from './scratch';
 import { suitesProblem, verifyHandover, type HandoverSuite, type SnapshotFn } from './verified-handover';
 
@@ -109,6 +109,8 @@ export async function runRolesCommand(args: RolesArgs, db: pg.Client, o: Command
     rollbackAtEnd: args.scratch,
     // On scratch too, so the rehearsal runs what live runs (final review M1).
     lockTimeout: LIVE_LOCK_TIMEOUT,
+    // One picture of other people's data from the check's "before" to its "after" (final re-review N2).
+    isolation: ROLES_ISOLATION,
     // Never repeat a password statement: its text holds the verifier.
     describe: (i, sql) => (args.command === 'new-password' ? 'the password statement' : `statement ${i + 1} (${sql.split('\n')[0].slice(0, 80)})`),
     failed: (what, e) => new Error(`${what} failed: ${describeDbError(e)}`),
