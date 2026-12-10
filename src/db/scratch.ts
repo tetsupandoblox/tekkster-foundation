@@ -9,6 +9,7 @@
 // Never prints the address.
 import type pg from 'pg';
 import { connectTo, envValue } from './connect';
+import { readExtensions, rememberScratchExtensions } from '../checks/extensions';
 
 export type ScratchFacts = { hasGuestList: boolean; hasAppLedger: boolean; projectRef: string | null; liveProjectRef: string | null };
 
@@ -51,6 +52,8 @@ export async function openScratch(opts: { liveUrl?: string } = {}): Promise<pg.C
     projectRef: projectRefOf(url), liveProjectRef: opts.liveUrl ? projectRefOf(opts.liveUrl) : null,
   });
   if (reason) { await db.end(); throw new Error(`this looks like the LIVE database — stopping (${reason})`); }
+  // The extensions line judges a scratch database against what it had now, at the start of this run.
+  rememberScratchExtensions(db, await readExtensions(db));
   return db;
 }
 

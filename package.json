@@ -29,7 +29,8 @@
     "release:check": "tsx scripts/release-check.ts",
     "scratch:ping": "tsx scripts/scratch-ping.ts",
     "test:scratch": "tsx scripts/test-scratch.ts",
-    "login-proof": "tsx scripts/login-proof.ts"
+    "login-proof": "tsx scripts/login-proof.ts",
+    "db:extensions": "tsx scripts/record-extensions.ts"
   },
   "peerDependencies": {
     "@supabase/ssr": ">=0.12.7 <0.13",

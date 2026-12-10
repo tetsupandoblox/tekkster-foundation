@@ -5,6 +5,7 @@ import type pg from 'pg';
 import { type CheckResult, lineCollector } from './types';
 import { BRIDGES, BRIDGES_0006, BRIDGES_0006_FILE, SETUP_BRIDGES, type Bridge } from '../db/bridges';
 import { OWNERS, type OwnershipMap } from '../db/roles';
+import { extensionsLine, readExtensions, recordedExtensionsFor, type RecordedExtensions } from './extensions';
 
 // SUNSET(leaving-supabase): anon, authenticated and service_role are Supabase's API roles (register entry 6).
 const PUBLIC_ROLES = ['anon', 'authenticated', 'service_role'];
@@ -28,9 +29,17 @@ export function handoverStage(f: { roles: number; owned: number; notOwned: numbe
 
 const CHECK_NAME = 'migration safety (owners, roles, bridges, defaults, hook grant)';
 
-export async function checkMigrationSafety(db: pg.Client, map: OwnershipMap): Promise<CheckResult> {
+// opts.extensions: the list the extensions line judges against (default: recordedExtensionsFor(db), see
+// ./extensions.ts: the committed db/extensions.json, or a scratch database's own list when the run opened it).
+export async function checkMigrationSafety(db: pg.Client, map: OwnershipMap, opts: { extensions?: RecordedExtensions } = {}): Promise<CheckResult> {
   const c = lineCollector();
   const rows = async (sql: string, params: unknown[] = []) => (await db.query(sql, params)).rows as Record<string, any>[];
+
+  // 0. The extensions are the recorded ones. First, and at every stage (before L1 too): a stolen deploy password
+  // can change them on Supabase, and the database does not refuse (design §4; register entry 9).
+  const recorded = opts.extensions ?? recordedExtensionsFor(db);
+  const ext = extensionsLine(recorded.list, await readExtensions(db), recorded.source);
+  c.expect(ext.label, ext.ok);
 
   const roles = Number((await rows(`select count(*) as n from pg_roles where rolname = any($1)`, [OWNERS.flatMap((o) => [`${o}_owner`, `${o}_deploy`])]))[0].n);
   if (roles === 0) {

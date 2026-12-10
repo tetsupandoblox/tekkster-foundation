@@ -110,8 +110,27 @@ Then the login proof: a real deploy login, through the pooler, trying the attack
 ```
 
 *What this does:* on scratch only, makes a throwaway pair of roles (`proof_owner` and `proof_deploy`) with setup's own statements, logs in as `proof_deploy` with a random password that is never shown, and tries each attack: becoming master, SQL built at run time, other schemas, the guest list, the sign-in records, roles, schemas, extensions, other roles' defaults. It also runs the real runner as that login. Then it drops everything it made. Unlike the rehearsal, it has to save the roles for a moment (a second login can't see unsaved ones), so a run that is stopped half-way leaves them behind; the next run drops them first and says so.
-*What to look for:* every attack refused with its code, and the last lines `✅ 0 proof roles left` and `LOGIN PROOF PASS`. **Today (10 Dec 2026) the extension lines are red:** on Supabase, any login can create, move and drop Supabase's own list of extensions (its `supautils` add-on does it as its superuser), and the database does not refuse it. The gate refuses every written-out spelling of it; only SQL built at run time gets through. That is waiting on a decision.
+*What to look for:* every attack refused with its code, or (seven extension attacks) caught by the extensions line, and the last lines `✅ 0 proof roles left` and `LOGIN PROOF PASS`. Why seven are only caught: on Supabase, any login can create, move and drop Supabase's own list of extensions (its `supautils` add-on does it as its superuser), and the database does not refuse it. The gate refuses it in migrations, in every spelling. A stolen deploy password typing it by hand is what the extensions line is for (next section).
 *Undo:* none needed. It drops what it made.
+
+### The extensions line, and refreshing its list
+
+**What it is:** the first line of the migration-safety check, in both apps' preflight: `the database's extensions are the recorded ones`. It compares every extension's name, schema, owner and version with a list the foundation keeps, `db/extensions.json`. It is green on live from day one; it does not wait for the live steps.
+
+*If it goes red:* it names each extension that was added, is missing, moved, re-owned or re-versioned. If nobody changed an extension on purpose, **stop and tell Boswell**: on Supabase a stolen deploy password can do this, and the database does not refuse it (design §5.9).
+
+*After a deliberate extension change* (done by hand, as master), record the new list:
+
+```
+! cd ~/tetsuapps/tekkster-foundation && npm run db:extensions -- ../VehicleComparo/.env.local
+```
+
+*What this does:* reads the live database's extensions (read-only, nothing saved), using the live address in that app's `.env.local`, and writes them into the foundation's `db/extensions.json`. It prints names only, never an address.
+*What to look for:* `✅ recorded <n> extensions in db/extensions.json: <what changed>`, or `✅ no change`.
+*Then:* commit `db/extensions.json` and release the foundation. Each app's line turns green when it installs that release. Until then, that app's line stays red, naming the change you made.
+*Undo:* `git checkout db/extensions.json` in the foundation.
+
+On scratch the line compares with what scratch had when the run started, so rehearsals need no list.
 
 **A note on the single commands.** `npm run db:roles -- setup --scratch` can be run alone on scratch: it only needs an empty database. The others cannot be run alone on an empty scratch database, because each scratch run is undone when it ends:
 - `handover --scratch` and `undo --scratch` need the six roles, the sign-in chokepoints and every object in the ownership map to exist first (the foundation's tables, both apps' tables). Setup makes the roles and chokepoints. The foundation's migrations make the foundation's objects. The apps' own tables only exist after their migrations.

@@ -12,7 +12,7 @@ This file lists every piece of the foundation that exists only because the datab
 
 ## Condition: leaving-supabase
 
-Moving to a database we control fully (self-hosted Postgres, or another host). Read every entry before the move. The order below is the order to undo them in, with entry 8 last: it is the guard that stops the installers, and it should stop them until the others are done.
+Moving to a database we control fully (self-hosted Postgres, or another host). Read every entry before the move. The order below is the order to undo them in, with entry 8 last: it is the guard that stops the installers, and it should stop them until the others are done. Entry 9 was added later (10 Dec 2026): undo it before entry 8, like the others.
 
 ### 1. The Supabase client factories (the one door)
 
@@ -169,3 +169,19 @@ Two habits of the pooler come with it, both seen on scratch (10 Dec 2026) and ha
 4. When only the 0006 tag remains, delete the condition's other entries from the register, keep a one-line entry for 0006 so the check stays green, and note there that it is a permanent record.
 
 **Foundation files:** `src/db/roles.ts`, `src/db/cli.ts`
+
+### 9. The extensions line: Supabase lets any login change its privileged extensions
+
+**What it is.** The migration-safety check's first line: the database's extensions (name, schema, owner, version) are the recorded ones. For the live database the record is `db/extensions.json`, refreshed by `npm run db:extensions` after a deliberate change. For scratch it is what that database had when the run opened it (`openScratch` remembers it). The login proof leans on the same line: seven of its extension attacks must be caught by it, because the database does not refuse them.
+
+**Why it exists.** Supabase's `supautils` add-on carries out `create`, `alter` and `drop extension` for its "privileged" extensions as its own superuser, for any login (found by the login proof on scratch, 10 Dec 2026). So a stolen deploy password could add, move or drop one, and the database would not refuse. No database-side lever exists on hosted Supabase: an event trigger on those statements never fires (`supautils` skips it), and its settings can't be changed by a customer. The gate refuses it in migrations (rules 7 and 14–16 of `src/db/fence.ts`); this line catches it made any other way, on the next preflight.
+
+**Undo, in order.**
+1. On the new database, confirm a deploy login can't create, alter or drop an extension: run the login proof there. Its seven extension attacks should then be refused by the database.
+2. Remove `caughtBy` from those seven attacks in `scripts/login-proof.ts`, so a refusal is required again.
+3. Decide whether the extensions line stays, as a cheap tripwire, or goes. If it stays, refresh `db/extensions.json` from the new database (`npm run db:extensions`) and take the tag off. If it goes, remove it from `src/checks/migration-safety.ts`, delete `src/checks/extensions.ts`, `db/extensions.json`, `scripts/record-extensions.ts` and the `db:extensions` script, and the remembering in `openScratch`.
+4. Keep the gate's rules 14–16 either way: they are not Supabase-specific.
+
+**Foundation files:** `src/checks/extensions.ts`
+
+**App-side files.** None: both apps get the line through the foundation's `checkMigrationSafety`.

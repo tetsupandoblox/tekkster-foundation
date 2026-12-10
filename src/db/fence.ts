@@ -17,10 +17,12 @@
 // No data change outside the owner's schemas is ever allowed, for any policy. (Leaving deletes sign-in records
 // through the master-owned chokepoint, §5.7; the foundation's 0001–0005, which did it directly, were applied before
 // the gate: db/migrations/before-the-gate.json fingerprints them.) A DO block has exactly one allowed shape (rule
-// 10). What no static reader can see: SQL built at run time (execute format(...)). That relies on review, the database's own lock, and on the empty search
-// path the runner sets, which makes any unqualified name fail. One known hole in that lock (the login proof,
-// 10 Dec 2026): on Supabase, supautils carries out create / alter / drop of its "privileged" extensions as its own
-// superuser for any role, so an extension statement built at run time is not refused by the database.
+// 10). SQL run from a string is refused outright (rules 14–16): every EXECUTE, the built-in functions that run a
+// query given as text, and bodies in any language but sql and plpgsql. Why the gate and not only the database's
+// lock (the login proof, 10 Dec 2026): on Supabase, supautils carries out create / alter / drop of its "privileged"
+// extensions as its own superuser for any role, so an extension statement built at run time would not be refused
+// by the database. The migration-safety check's extensions line catches one made any other way (a stolen deploy
+// password) on the next preflight (design §4).
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -368,6 +370,67 @@ function schemaReferences(sql: string, code: string): [string, string][] {
   return refs;
 }
 
+// Rule 15's list: the built-in functions (Postgres 17, pg_catalog) that run a query given as text, or read tables
+// named in a string (which rule 13 can't see):
+//   query_to_xml, query_to_xmlschema, query_to_xml_and_xmlschema   run their query argument
+//   cursor_to_xml, cursor_to_xmlschema                             fetch from a cursor named in a string
+//   table_ / schema_ / database_to_xml (and _xmlschema, _and_xmlschema)   read the tables a string names
+//   ts_stat                                                        runs its query argument
+//   ts_rewrite                                                     the (tsquery, text) form runs its query (every form refused)
+// And from extensions, any name starting dblink (dblink, dblink_exec, dblink_open, dblink_send_query, …). Other
+// extensions' query runners (pgtap's lives_ok and results_eq, pg_cron's cron.schedule) live in their own schemas:
+// under the empty search path they can only be called schema-qualified, which rule 13 refuses unless a policy
+// declares that schema in its reads.
+const STRING_RUNNERS = new Set(['query_to_xml', 'query_to_xmlschema', 'query_to_xml_and_xmlschema', 'cursor_to_xml', 'cursor_to_xmlschema',
+  'table_to_xml', 'table_to_xmlschema', 'table_to_xml_and_xmlschema', 'schema_to_xml', 'schema_to_xmlschema', 'schema_to_xml_and_xmlschema',
+  'database_to_xml', 'database_to_xmlschema', 'database_to_xml_and_xmlschema', 'ts_stat', 'ts_rewrite']);
+// Rule 16: the only languages whose bodies the gate reads as SQL.
+const READ_LANGUAGES = new Set(['sql', 'plpgsql']);
+
+// Rules 14–16, SQL run from a string. sql: readSql's output (strings kept); code: the same with strings blanked.
+// 14. EXECUTE, in any form, literal or not: plpgsql's execute (… into, return query execute, open … for execute)
+//     and SQL's EXECUTE of a prepared statement. A literal is refused too: anything it holds can be written straight
+//     in the body, where the gate reads it. Not EXECUTE: "grant / revoke … execute on …" and a trigger's
+//     "execute function | procedure <name>(".
+// 15. The functions in STRING_RUNNERS, and dblink*, named anywhere (called or not, quoted or spaced).
+// 16. A function, procedure or DO block in a language other than sql or plpgsql (its body is not SQL the gate can
+//     read: plv8.execute, plpy.execute). The language may be a word, a "quoted name", a 'string' or a $tag$.
+function dynamicSqlProblems(sql: string, code: string): string[] {
+  const out: string[] = [];
+  const toks = tokens(blankDollarTags(code));
+  // The tokens of the statement holding token i, back to the previous ; (a body's statements are split too).
+  const statementBefore = (i: number) => { let j = i - 1; while (j >= 0 && toks[j].t !== ';') j--; return toks.slice(j + 1, i).map(lower); };
+  const seen = new Set<string>();
+  for (let i = 0; i < toks.length; i++) {
+    const k = toks[i];
+    if (k.kind === 'word' && lower(k) === 'execute') {
+      const next = lower(toks[i + 1]), before = statementBefore(i);
+      const grantOn = next === 'on' && (before.includes('grant') || before.includes('revoke'));
+      const triggerCall = (next === 'function' || next === 'procedure') && before.includes('trigger') && isIdent(toks[i + 2])
+        && (toks[i + 3]?.t === '(' || (toks[i + 3]?.t === '.' && isIdent(toks[i + 4]) && toks[i + 5]?.t === '('));
+      if (!grantOn && !triggerCall && !seen.has('execute')) {
+        seen.add('execute');
+        out.push('uses EXECUTE (SQL run from a string, which the gate cannot read: write the statement straight in the body)');
+      }
+      continue;
+    }
+    const name = isIdent(k) ? lower(k) : '';
+    if (name && (STRING_RUNNERS.has(name) || name.startsWith('dblink')) && !seen.has(name)) {
+      seen.add(name);
+      out.push(`names ${name} (it runs a query, or reads tables, given as text, which the gate cannot read)`);
+    }
+  }
+  const langToks = tokens(blankDollarTags(sql));
+  for (let i = 0; i < langToks.length; i++) {
+    if (langToks[i].kind !== 'word' || lower(langToks[i]) !== 'language') continue;
+    if (['create', 'alter', 'drop', 'on', 'trusted', 'procedural'].includes(lower(langToks[i - 1]))) continue; // rule 7's (or a comment on one)
+    const n = langToks[i + 1];
+    const lang = !n ? '' : n.kind === 'string' ? n.t.slice(1, -1).trim().toLowerCase() : isIdent(n) ? lower(n) : '';
+    if (!READ_LANGUAGES.has(lang)) out.push(`uses language ${lang || '(unreadable)'} (only sql and plpgsql bodies are read by the gate)`);
+  }
+  return out;
+}
+
 export function fence(dir: string, policy: MigrationPolicy): { checked: number; skipped: string[]; failures: string[] } {
   const failures: string[] = [], skipped: string[] = [];
   const own = policy.own.map((s) => s.toLowerCase()).filter((s) => !MASTER_OWNED_SCHEMAS.includes(s));
@@ -577,6 +640,9 @@ export function fence(dir: string, policy: MigrationPolicy): { checked: number; 
       reported.add(shown);
       fail(`names ${shown}, but schema ${schema} is not one it owns or reads (own: ${own.join(', ') || 'none'}; reads: ${reads.join(', ') || 'none'}; system: ${SYSTEM_SCHEMAS.join(', ')}); declare it in the policy's reads if this reference is meant`);
     }
+
+    // 14–16. No SQL run from a string (the login proof's extension hole, 10 Dec 2026: see the header).
+    for (const why of dynamicSqlProblems(sql, code)) fail(why);
   }
   return { checked, skipped, failures };
 }

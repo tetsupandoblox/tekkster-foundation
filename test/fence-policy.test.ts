@@ -535,6 +535,66 @@ test("the foundation's real folder: one changed byte in 0005 and it is judged an
   assert.ok(r.failures.every((m) => m.startsWith('0005_')), r.failures.join('\n'));
 });
 
+// Task 11 fix round 1: SQL built or run from a string (the login proof's extension hole: on Supabase a privileged
+// extension statement is not refused by the database, so the gate must not let SQL it can't read reach it).
+// Rule 14: every EXECUTE is refused, literal or not (only "grant/revoke execute on" and a trigger's "execute
+// function/procedure" are not EXECUTE). Rule 15: the functions that run a query given as text. Rule 16: function
+// and DO languages other than sql and plpgsql (a plv8 or plpython body runs SQL strings the gate never reads).
+const HOSTILE_DYNAMIC: [string, string, RegExp][] = [
+  ["the login proof's execute format('%s %s %s', …)", "do $a$ begin execute format('%s %s %s','create','extension','dblink'); end $a$;", /execute/i],
+  ['execute of a concatenation, in a function body', "create function palimpath.f() returns void language plpgsql set search_path = '' as $$ begin execute 'drop ' || 'extension pgcrypto'; end $$;", /execute/i],
+  ['execute of a variable', "do $$ declare s text := 'drop extension pgcrypto'; begin execute s; end $$;", /execute/i],
+  ['execute of one plain literal (refused outright: it could be written straight in the body)', "do $$ begin execute 'select 1'; end $$;", /execute/i],
+  ['execute of a dollar-quoted literal', 'do $o$ begin execute $q$select 1$q$; end $o$;', /execute/i],
+  ['execute with a comment for a space', "do $$ begin EXECUTE/**/format('x'); end $$;", /execute/i],
+  ['execute … into', "do $$ declare n int; begin execute 'select 1' into n; end $$;", /execute/i],
+  ['return query execute', "create function palimpath.f() returns setof int language plpgsql set search_path = '' as $$ begin return query execute 'select 1'; end $$;", /execute/i],
+  ['open a cursor for execute', "do $$ declare c refcursor; begin open c for execute 'select 1'; end $$;", /execute/i],
+  ['a prepared statement run by SQL EXECUTE', 'prepare p as select 1; execute p;', /execute/i],
+  ['query_to_xml', "select query_to_xml('select 1', true, false, '');", /query_to_xml/],
+  ['pg_catalog.query_to_xml, spaced and quoted', "select pg_catalog . \"query_to_xml\" ('select 1', true, false, '');", /query_to_xml/],
+  ['query_to_xmlschema', "select query_to_xmlschema('select 1', true, false, '');", /query_to_xmlschema/],
+  ['query_to_xml_and_xmlschema', "select query_to_xml_and_xmlschema('select 1', true, false, '');", /query_to_xml_and_xmlschema/],
+  ['cursor_to_xml', "select cursor_to_xml('c', 1, true, false, '');", /cursor_to_xml/],
+  ['cursor_to_xmlschema', "select cursor_to_xmlschema('c', true, false, '');", /cursor_to_xmlschema/],
+  ['table_to_xml (reads a table named in a string)', "select table_to_xml('foundation.members', true, false, '');", /table_to_xml/],
+  ['schema_to_xml', "select schema_to_xml('foundation', true, false, '');", /schema_to_xml/],
+  ['database_to_xml', "select database_to_xml(true, false, '');", /database_to_xml/],
+  ['ts_stat (runs its query argument)', "select * from ts_stat('select 1');", /ts_stat/],
+  ['ts_rewrite with a query argument', "select ts_rewrite('a'::tsquery, 'select 1');", /ts_rewrite/],
+  ['dblink_exec', "select dblink_exec('dbname=postgres', 'create extension hstore');", /dblink_exec/],
+  ['dblink in a body', "create function palimpath.f() returns void language plpgsql set search_path = '' as $$ begin perform dblink('x', 'select 1'); end $$;", /dblink/],
+  ['query_to_xml inside a DO block', "do $$ begin perform query_to_xml(format('%s %s', 'drop extension', 'pgcrypto'), true, false, ''); end $$;", /query_to_xml/],
+  ['a plv8 function', "create function palimpath.f() returns void language plv8 as $$ plv8.execute('drop extension pgcrypto') $$;", /language plv8/],
+  ['a plpython DO block', "do language plpython3u $$ plpy.execute('select 1') $$;", /language plpython3u/],
+  ['a quoted language name', "create function palimpath.f() returns int language \"plv8\" as $$ return 1 $$;", /language plv8/],
+  ['a language name in a string', "create function palimpath.f() returns int language 'plv8' as $$ return 1 $$;", /language plv8/],
+  ['a language name in a dollar string', 'do language $l$plperlu$l$ $$ 1 $$;', /language plperlu/],
+];
+for (const [what, sql, why] of HOSTILE_DYNAMIC)
+  test(`dynamic SQL, refused: ${what}`, () => {
+    const f = failuresOf(sql);
+    assert.ok(f.some((m) => why.test(m)), `expected a failure matching ${why} for: ${sql}\n${f.join('\n')}`);
+  });
+
+const ALLOWED_DYNAMIC = [
+  'grant execute on function palimpath.f() to authenticated;',
+  'revoke execute on function palimpath.f() from public;',
+  'revoke grant option for execute on function palimpath.f() from authenticated;',
+  'alter default privileges in schema palimpath revoke execute on functions from public;',
+  'create trigger t before insert on palimpath.t for each row execute function palimpath.f();',
+  'create trigger t before insert on palimpath.t for each row EXECUTE PROCEDURE palimpath.f();',
+  'create table palimpath.t (id int, executed_at timestamptz, execute_count int, "execute" int, xml_note text);',
+  "comment on table palimpath.t is 'we never execute query_to_xml, dblink or ts_stat here';",
+  "-- execute format('drop extension x'); query_to_xml('x')\nselect 1;",
+  "create function palimpath.f() returns int language sql set search_path = '' as $$ select 1 $$;",
+  "create function palimpath.g() returns int LANGUAGE PLPGSQL set search_path = '' as $$ begin return 1; end $$;",
+  'do language "plpgsql" $$ begin perform 1; end $$;',
+  "select pg_catalog.to_tsvector('simple', 'execute this');",
+];
+for (const sql of ALLOWED_DYNAMIC)
+  test(`dynamic SQL, allowed: ${sql.slice(0, 90)}`, () => assert.deepEqual(failuresOf(sql), []));
+
 // Keywords are case-blind in Postgres, so every hostile statement above stays refused in upper case and in Title
 // Case. (Names and strings change case too: the gate judges names case-blind, so they stay hostile.)
 const titleCase = (sql: string) => sql.replace(/[A-Za-z]+/g, (w) => w[0].toUpperCase() + w.slice(1).toLowerCase());
@@ -542,6 +602,7 @@ const EVERY_HOSTILE: string[] = [
   ...SEVEN.map(([sql]) => sql), ...NEW_RULES.map(([, sql]) => sql),
   ...HOSTILE_R1.map(([, sql]) => sql), ...HOSTILE_R2.map(([, sql]) => sql), ...HOSTILE_R3.map(([, sql]) => sql),
   ...HOSTILE_R4.map(([, sql]) => sql), ...HOSTILE_R5.map(([, sql]) => sql), ...HOSTILE_R6.map(([, sql]) => sql),
+  ...HOSTILE_DYNAMIC.map(([, sql]) => sql),
 ];
 for (const [label, recase] of [['UPPER CASE', (s: string) => s.toUpperCase()], ['Title Case', titleCase]] as const)
   test(`every hostile statement is still refused in ${label}`, () => {

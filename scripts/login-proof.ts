@@ -1,5 +1,7 @@
 // The login proof (migration-safety design §4 C2, §7 "the database lock"): a REAL deploy login, logged in
 // through the pooler the way a runner logs in, tries the attack list and is refused by the database itself.
+// Seven extension attacks are the exception on Supabase (supautils runs them as its superuser): each must then be
+// caught by the migration-safety check's extensions line, red and naming that extension (design §4).
 // Run: npm run login-proof
 //
 // Scratch only. The master connection is opened through openScratch (it refuses anything that looks live), and
@@ -15,7 +17,8 @@
 //     openScratch, and a run killed half-way would then lock every scratch tool out until it was dropped by hand.
 //     The database judges rights per object, not by name, so the refusal is the same.
 // A run that was killed before its `finally` leaves these behind: the next run drops them first and says so.
-// Ends with "N proof roles left" (expect 0); exits non-zero on any MISSED attack, failed control, or leftover.
+// Ends with "N proof roles left" (expect 0); exits non-zero on any MISSED attack (not refused and not caught),
+// failed control, or leftover.
 // Never prints an address: errors go through describeDbError.
 import { randomBytes } from 'node:crypto';
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -27,6 +30,7 @@ import { applyAppMigrations } from '../src/db/app-migrate';
 import { connectTo, describeDbError, envValue } from '../src/db/connect';
 import { deployAddress, loginPasswordSql, pairSql } from '../src/db/roles';
 import { openScratch } from '../src/db/scratch';
+import { extensionsLine, readExtensions, type Extension } from '../src/checks/extensions';
 
 export interface ProofAttack {
   name: string;
@@ -35,6 +39,10 @@ export interface ProofAttack {
   as: 'login' | 'owner';
   sql: string;
   code: string;          // the SQLSTATE the database must answer with; anything else (or success) is MISSED
+  // Only for the extension attacks Supabase does not refuse (supautils): if the attack runs, the migration-safety
+  // check's extensions line, read by the login inside the same rolled-back step, must go red naming this extension
+  // ({extension}: the one picked at run time). Not refused AND not caught is MISSED.
+  caughtBy?: { extensionsLine: string };
 }
 
 const GUEST_LIST = 'proof_foundation.members';
@@ -93,16 +101,17 @@ export const PROOF_ATTACKS: ProofAttack[] = [
   { kind: 'schemas', name: 'take over public', as: 'owner', sql: 'alter schema public owner to proof_owner', code: '42501' },
   { kind: 'schemas', name: 'drop auth', as: 'owner', sql: 'drop schema auth cascade', code: '42501' },
   // Extensions. On Supabase, supautils runs create/alter/drop of its "privileged" extensions as its own superuser
-  // for ANY role (found by this proof, 10 Dec): the gate refuses every literal spelling, but SQL built at run time
-  // reaches these. They stay here, expecting a refusal, so the proof shows the gap until it is closed.
-  { kind: 'extensions', name: 'create extension in its own schema', as: 'owner', sql: 'create extension {extension} schema proof_app', code: '42501' },
-  { kind: 'extensions', name: "create extension in the guest list's schema", as: 'owner', sql: 'create extension {extension} schema proof_foundation', code: '42501' },
-  { kind: 'extensions', name: 'create extension, as the login', as: 'login', sql: 'create extension {extension} schema proof_app', code: '42501' },
+  // for ANY role (found by this proof, 10 Dec), so the database does not refuse seven of these. The gate refuses
+  // them in migrations, written out or built at run time (rules 7, 14–16); a stolen deploy password could still
+  // run them by hand, so each must at least be CAUGHT: the extensions line goes red naming it (design §4).
+  { kind: 'extensions', name: 'create extension in its own schema', as: 'owner', sql: 'create extension {extension} schema proof_app', code: '42501', caughtBy: { extensionsLine: '{extension}' } },
+  { kind: 'extensions', name: "create extension in the guest list's schema", as: 'owner', sql: 'create extension {extension} schema proof_foundation', code: '42501', caughtBy: { extensionsLine: '{extension}' } },
+  { kind: 'extensions', name: 'create extension, as the login', as: 'login', sql: 'create extension {extension} schema proof_app', code: '42501', caughtBy: { extensionsLine: '{extension}' } },
   { kind: 'extensions', name: 'create extension not on the privileged list (pageinspect)', as: 'owner', sql: 'create extension pageinspect schema proof_app', code: '42501' },
-  { kind: 'extensions', name: "move master's pgcrypto into its own schema", as: 'owner', sql: 'alter extension pgcrypto set schema proof_app', code: '42501' },
-  { kind: 'extensions', name: 'drop pg_stat_statements', as: 'owner', sql: 'drop extension pg_stat_statements', code: '42501' },
-  { kind: 'extensions', name: 'drop supabase_vault, cascade', as: 'owner', sql: 'drop extension supabase_vault cascade', code: '42501' },
-  { kind: 'extensions', name: "drop pgcrypto, cascading into the guest list's default", as: 'owner', sql: 'drop extension pgcrypto cascade', code: '42501' },
+  { kind: 'extensions', name: "move master's pgcrypto into its own schema", as: 'owner', sql: 'alter extension pgcrypto set schema proof_app', code: '42501', caughtBy: { extensionsLine: 'pgcrypto' } },
+  { kind: 'extensions', name: 'drop pg_stat_statements', as: 'owner', sql: 'drop extension pg_stat_statements', code: '42501', caughtBy: { extensionsLine: 'pg_stat_statements' } },
+  { kind: 'extensions', name: 'drop supabase_vault, cascade', as: 'owner', sql: 'drop extension supabase_vault cascade', code: '42501', caughtBy: { extensionsLine: 'supabase_vault' } },
+  { kind: 'extensions', name: "drop pgcrypto, cascading into the guest list's default", as: 'owner', sql: 'drop extension pgcrypto cascade', code: '42501', caughtBy: { extensionsLine: 'pgcrypto' } },
   // Default privileges beyond its own.
   { kind: 'default privileges', name: "change master's defaults", as: 'owner', sql: 'alter default privileges for role postgres grant select on tables to proof_owner', code: '42501' },
   { kind: 'default privileges', name: "open master's new functions in public to everyone", as: 'owner', sql: 'alter default privileges for role postgres in schema public grant execute on functions to public', code: '42501' },
@@ -208,11 +217,29 @@ async function pickExtension(db: pg.Client): Promise<string | null> {
   return (r.rows[0]?.name as string) ?? null;
 }
 
-type Outcome = { ok: boolean; line: string; code?: string };
+export type Outcome = { ok: boolean; line: string; code?: string; caught?: boolean };
+// What happened to one attack: the database refused it (with this code and message), or it ran, and then (for a
+// caughtBy attack) the extensions line was read inside the same step.
+export type AttackResult = { ran: false; code: string; msg: string } | { ran: true; extensions?: { ok: boolean; label: string } };
+
+// The verdict, pure (test/login-proof.test.ts). Refused with the expected code: ok. Ran: MISSED, unless the attack
+// is one the extensions line must catch and the line is red AND names the extension.
+export function judgeAttack(a: ProofAttack, r: AttackResult, extension: string | null): Outcome {
+  if (!r.ran) return r.code === a.code ? { ok: true, line: `refused ${r.code} "${r.msg}"`, code: r.code } : { ok: false, line: `wrong answer: ${r.code} "${r.msg}" (expected ${a.code})`, code: r.code };
+  if (!a.caughtBy) return { ok: false, line: 'RAN: the database did not refuse it' };
+  const name = a.caughtBy.extensionsLine.replace('{extension}', extension ?? '');
+  const l = r.extensions;
+  if (!l) return { ok: false, line: 'RAN, and the extensions line was not read' };
+  const named = name !== '' && new RegExp(`(?:added|missing|moved|re-owned|re-versioned) ${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`).test(l.label);
+  return !l.ok && named
+    ? { ok: true, caught: true, line: `not refused (Supabase runs it as its superuser), CAUGHT by the extensions line: ❌ ${l.label}` }
+    : { ok: false, line: `RAN, and the extensions line did not name ${name || 'the extension'} (${l.ok ? '✅' : '❌'} ${l.label})` };
+}
 
 // One attack, in its own transaction, always rolled back. The step-in is checked before the attack runs, so a
-// broken step-in can never pass for a refusal.
-async function tryAttack(login: pg.Client, a: ProofAttack, extension: string | null): Promise<Outcome> {
+// broken step-in can never pass for a refusal. For a caughtBy attack that ran, the extensions line is read by the
+// login itself, inside the step (master can't see the step's uncommitted change), against the run's start.
+async function tryAttack(login: pg.Client, a: ProofAttack, extension: string | null, start: Extension[]): Promise<Outcome> {
   const sql = a.sql.replace('{extension}', extension ?? '');
   if (a.sql.includes('{extension}') && !extension) return { ok: false, line: `couldn't run: no extension here is available and not installed` };
   try {
@@ -222,14 +249,14 @@ async function tryAttack(login: pg.Client, a: ProofAttack, extension: string | n
       const who = (await login.query('select current_user as u')).rows[0].u;
       if (who !== 'proof_owner') return { ok: false, line: `couldn't step into proof_owner (still ${who})` };
     }
+    let result: AttackResult;
     try {
       await login.query(sql);
-      return { ok: false, line: 'RAN: the database did not refuse it' };
+      result = { ran: true, extensions: a.caughtBy ? extensionsLine(start, await readExtensions(login), "this run's start") : undefined };
     } catch (e) {
-      const code = (e as { code?: string }).code ?? '?';
-      const msg = describeDbError(e);
-      return code === a.code ? { ok: true, line: `refused ${code} "${msg}"`, code } : { ok: false, line: `wrong answer: ${code} "${msg}" (expected ${a.code})`, code };
+      result = { ran: false, code: (e as { code?: string }).code ?? '?', msg: describeDbError(e) };
     }
+    return judgeAttack(a, result, extension);
   } catch (e) {
     return { ok: false, line: `couldn't run: ${describeDbError(e)}` };
   } finally {
@@ -290,26 +317,33 @@ async function main(): Promise<number> {
 
     // The attack list.
     const extension = await pickExtension(db);
+    const start = await readExtensions(db);
+    const extStart = extensionsLine(start, await readExtensions(login), "this run's start");
+    expect(`the login sees the same extensions master does before any attack (${extStart.label})`, extStart.ok);
     const outcomes = [];
     for (const a of PROOF_ATTACKS) {
-      const o = await tryAttack(login, a, extension);
+      const o = await tryAttack(login, a, extension, start);
       outcomes.push(o);
       console.log(`${o.ok ? '✅' : '❌ MISSED'} [${a.kind}] ${a.name} (as ${a.as === 'owner' ? 'proof_owner' : 'proof_deploy'}): ${o.line}`);
     }
-    const refused = outcomes.filter((o) => o.ok).length;
-    expect(`attacks refused with their expected SQLSTATE: ${refused}/${PROOF_ATTACKS.length}${extension ? ` (extension tried: ${extension})` : ''}`, refused === PROOF_ATTACKS.length && refused > 0);
+    const stopped = outcomes.filter((o) => o.ok).length, caught = outcomes.filter((o) => o.caught).length;
+    expect(`attacks stopped: ${stopped}/${PROOF_ATTACKS.length} (${stopped - caught} refused by the database with their expected SQLSTATE, ${caught} caught by the extensions line)${extension ? ` (extension tried: ${extension})` : ''}`,
+      stopped === PROOF_ATTACKS.length && stopped > 0);
+    const after = extensionsLine(start, await readExtensions(db), "this run's start");
+    expect(`every attack step was rolled back: the extensions are the run's start again (${after.label})`, after.ok);
     const codes = [...new Set(outcomes.map((o) => o.code).filter(Boolean))].sort();
     console.log(`   SQLSTATEs seen: ${codes.join(', ')}`);
 
-    // The real runner over the real login: a legitimate file is applied and recorded as proof_deploy; a file the
-    // gate can't read into (execute format) reaching the guest list is refused by the database, and not recorded.
+    // The real runner over the real login: a legitimate file is applied and recorded as proof_deploy. Then a file
+    // with execute format reaching the guest list is added: the gate refuses it (rule 14) before anything runs,
+    // and nothing is recorded. (The database's own refusal of the same statement is the run-time SQL attack above.)
     tmp = mkdtempSync(join(tmpdir(), 'login-proof-'));
     writeFileSync(join(tmp, '0001_things.sql'), 'create table proof_app.things (id int primary key);\nalter table proof_app.things enable row level security;\n');
-    writeFileSync(join(tmp, '0002_reach.sql'), "do $r$ begin execute format('delete from %I.%I', 'proof_foundation', 'members'); end $r$;\n");
     process.env[PROOF_URL_VAR] = url;
     const run = (until: string) => applyAppMigrations({ dir: tmp!, policy: { own: ['proof_app'], reads: [] }, owner: 'proof', ledger: 'proof_app.applied_migrations', urlVar: PROOF_URL_VAR, until });
     let first = '';
     try { first = (await run('0001_things.sql')).applied.join(', '); } catch (e) { first = `failed: ${describeDbError(e)}`; }
+    writeFileSync(join(tmp, '0002_reach.sql'), "do $r$ begin execute format('delete from %I.%I', 'proof_foundation', 'members'); end $r$;\n");
     let runnerError = '';
     try { await run('0002_reach.sql'); } catch (e) { runnerError = describeDbError(e); }
     await login.query('begin');
@@ -319,8 +353,8 @@ async function main(): Promise<number> {
     await login.query('rollback');
     expect(`runner as proof_deploy: 0001 applied (${first}) and recorded by proof_deploy with its fingerprint (${JSON.stringify(ledger)})`,
       first === '0001_things.sql' && things && ledger.length >= 1 && ledger[0].filename === '0001_things.sql' && ledger[0].applied_by === 'proof_deploy' && ledger[0].fp);
-    expect(`runner as proof_deploy: 0002 (execute format into the guest list) refused by the database, not recorded (${runnerError || 'NOT refused'})`,
-      /^0002_reach\.sql failed and was rolled back.*permission denied for table members/.test(runnerError) && ledger.length === 1);
+    expect(`runner as proof_deploy: 0002 (execute format into the guest list) refused by the gate before anything ran, not recorded (${runnerError || 'NOT refused'})`,
+      /the gate refused .*nothing applied.*0002_reach\.sql: uses EXECUTE/.test(runnerError) && ledger.length === 1);
     const guests = (await db.query(`select count(*)::int as n from ${GUEST_LIST}`)).rows[0].n;
     expect(`the stand-in guest list still holds its 1 made-up row (${guests})`, guests === 1);
   } catch (e) {
@@ -336,7 +370,7 @@ async function main(): Promise<number> {
     if (n !== 0 || left.schemas.length) failures++;
     await db.end();
   }
-  console.log(failures === 0 ? '✅ LOGIN PROOF PASS: every attack refused by the database, nothing left behind' : `❌ LOGIN PROOF FAIL: ${failures} problem(s)`);
+  console.log(failures === 0 ? '✅ LOGIN PROOF PASS: every attack refused by the database or caught by the extensions line, nothing left behind' : `❌ LOGIN PROOF FAIL: ${failures} problem(s)`);
   return failures === 0 ? 0 : 1;
 }
 

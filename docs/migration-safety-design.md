@@ -82,6 +82,13 @@ And every migration runs as the **master** database account, which may do anythi
 
   `reset role` only drops it back to itself, which has even less.
 
+- **The one thing the database does not refuse, on Supabase: extensions** (found by the login proof, 10 Dec 2026). Supabase's `supautils` add-on carries out `create`, `alter` and `drop extension` for its list of about 70 "privileged" extensions as its own superuser, for any login. So a deploy login could:
+  - create such an extension, in its own schema or in another owner's;
+  - move one (`alter extension pgcrypto set schema …`);
+  - drop one, with `cascade` (on scratch, `drop extension pgcrypto cascade` removed a column default on a master-owned table).
+
+  Extensions outside that list (`pageinspect`, for example) are refused as usual. The answer is in three layers (§5.9).
+
 ---
 
 ## 5. The design
@@ -172,6 +179,12 @@ The foundation's own fence is just `fence(dir, { own: ['foundation'], publicName
 
 **New rules, for every owner:**
 - No `create extension`, `create role`, `alter role`, or role membership grants. Extensions and roles are set up by hand, with a phrasebook.
+- **No SQL run from a string** (added 10 Dec 2026, after the login proof; §5.9). Three rules:
+  - every `execute` is refused, whatever follows it: a built string, a variable, or one plain literal. A literal adds nothing: what it holds can be written straight in the body, where the gate reads it. Only `grant` / `revoke execute on …` and a trigger's `execute function …(` are allowed;
+  - the built-in functions that run a query given as text are refused anywhere in the file (`query_to_xml` and its family, `cursor_to_xml`, `table_to_xml` / `schema_to_xml` / `database_to_xml`, `ts_stat`, `ts_rewrite`, and any `dblink…`);
+  - bodies in any language other than `sql` and `plpgsql` are refused (a `plv8` or `plpython` body runs SQL strings the gate never reads).
+
+  No migration in the three repos used any of these.
 - No `set role`, `reset role`, `set session authorization`. The runner owns the bracket.
 - No `security definer` function without `set search_path = ''` (S3, moved earlier because it's a static read).
 - Naming a `reads` schema is allowed only as a *reference*: a foreign key target, a function call, a type. Never as the target of a change or a grant.
@@ -265,6 +278,26 @@ The 26 Nov **sunset register** already covers code that exists only because of a
 
 **What stays deliberately out:** the apps' use of Supabase's JavaScript clients. They already go through the foundation's three client factories, the one door (foundation design §16), so the inventory names that door once.
 
+### 5.9 Extensions on Supabase: the residual, in plain words (10 Dec 2026)
+
+**What is left.** On Supabase, someone holding a stolen deploy password can still create, move or drop the platform's privileged extensions, by typing the SQL by hand. The database does not refuse it.
+
+**The three layers:**
+1. **The gate refuses it in migrations.** Written out (`create extension …`) it was always refused. Built at run time it is now refused too: every `execute`, the functions that run a string, and non-SQL bodies (§5.4).
+2. **The extensions line catches it on the next preflight.** The migration-safety check's first line compares each extension's name, schema, owner and version with a recorded list. An added, missing, moved, re-owned or re-versioned extension turns it red, naming it.
+   - For the live database the list is `db/extensions.json` in the foundation, read from live (read-only) and committed. It holds names, schemas, owners and versions only.
+   - For scratch it is what that database had when the run opened it. Scratch keeps nothing, so the run's own start is the only honest record.
+   - After a deliberate extension change, one command refreshes the list (`npm run db:extensions`, in the phrasebook). Then the foundation is released.
+3. **It is written down** here and in the sunset register (entry 9).
+
+**Why there is no database-side fix.** Two levers were tried or ruled out:
+- An event trigger on `create`, `alter` and `drop extension`, owned by master. It never fired: `supautils` skips event triggers when it runs these as its superuser.
+- The `supautils` settings that decide this. A customer cannot change them on hosted Supabase.
+
+**Is it worse than before?** No. Until this project, every migration ran as master, which can do all of this anyway. It only breaks the promise "where the gate can't see, the database refuses", for extensions, on Supabase.
+
+**Moving off Supabase** removes the hole: a login without `create` on the database cannot make or drop extensions there. The line can then stay as a cheap tripwire, or go.
+
 ---
 
 ## 6. What each app changes
@@ -289,6 +322,8 @@ All in the house style: positive counts, and every check sabotaged once to prove
 **The database lock (live and rehearsal, rolled back):**
 - Logged in as each `_deploy` user, the attack list from the 9 Dec scratch probe is refused: master, run-time SQL, other schemas, the guest list, sign-in records, roles, schemas.
 - The runner refuses a master address in `MIGRATE_DATABASE_URL`.
+- On Supabase, seven extension attacks are not refused by the database (§5.9). The login proof then requires each to be **caught**: inside the same rolled-back step, the extensions line goes red naming that extension. Not refused and not caught is a fail.
+- The migration-safety check's extensions line: the database's extensions are the recorded ones (§5.9). Green on live from the start (it does not wait for the live steps).
 
 **Nothing changed for visitors (the anti-goal):**
 - **Before-and-after answers for every privileged function, reads AND writes.** Before the handover, record each function's answers for a fixed set of made-up visitors (owner, admin, member, stranger, signed out). Also record what the triggers *do* on writes, each rolled back: the stamps, the guest-list guard, exactly-one-owner, leaving (sign-in records deleted, and only the leaver's), and the value history. After the handover, every answer and every effect must be identical. Run on the rehearsal with made-up guests; on live, inside rolled-back transactions, as the existing checks already do.

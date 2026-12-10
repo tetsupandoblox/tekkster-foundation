@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { checkMigrationSafety, handoverStage } from '../src/checks/migration-safety';
 import { OWNERSHIP } from '../db/roles/ownership';
 import { BRIDGES, SETUP_BRIDGES, BRIDGES_0006 } from '../src/db/bridges';
+import { RECORDED_EXTENSIONS } from '../src/checks/extensions';
 
 test('no roles at all: not set up yet', () => {
   assert.equal(handoverStage({ roles: 0, owned: 0, notOwned: 40 }), 'not-set-up');
@@ -32,12 +33,13 @@ test('the bridge groups: setup\'s and 0006\'s are part of the full list and do n
   for (const b of BRIDGES_0006) assert.ok(!setup.has(key(b)), `${key(b)} is in both groups`);
 });
 
-test('no owner or deploy role at all: one green line saying so, and nothing else is read', async () => {
+test('no owner or deploy role at all: the extensions line, then one green line saying so, and nothing else is read', async () => {
   const asked: string[] = [];
-  const fake = { query: async (sql: string) => { asked.push(sql); return { rows: [{ n: '0' }] }; } };
+  const fake = { query: async (sql: string) => { asked.push(sql); return { rows: /pg_extension/.test(sql) ? RECORDED_EXTENSIONS : [{ n: '0' }] }; } };
   const r = await checkMigrationSafety(fake as never, OWNERSHIP);
   assert.equal(r.ok, true);
-  assert.equal(r.lines.length, 1);
-  assert.match(r.lines[0], /not set up yet/);
-  assert.equal(asked.length, 1);
+  assert.equal(r.lines.length, 2);
+  assert.match(r.lines[0], /extensions are the recorded ones/);
+  assert.match(r.lines[1], /not set up yet/);
+  assert.equal(asked.length, 2);
 });

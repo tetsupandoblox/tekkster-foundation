@@ -75,7 +75,7 @@ test('tags in tests or docs are not counted; only src/, db/ and scripts/', () =>
 test('the real repo: green', () => {
   const r = checkSunsetRegister('.');
   assert.equal(r.ok, true, lines(r));
-  assert.match(lines(r), /\(8\/8\)/, 'all eight entries seen');
+  assert.match(lines(r), /\(9\/9\)/, 'all nine entries seen (entry 9, the extensions line, added 10 Dec 2026)');
 });
 
 // Spots found by reading the code for Supabase's names (auth.*, anon/authenticated, request.jwt.claims,
