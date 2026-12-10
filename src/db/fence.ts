@@ -64,11 +64,22 @@ const FOUNDATION_PUBLIC_NAMES = new Set([...PUBLIC_WRAPPERS, ...ADOPTED_PUBLIC])
 // (and needs no read: rule 13 always allows naming it). The foundation's own policy (this very object, not a copy)
 // is the only one that owns foundation and reads foundation_signin. An app may read foundation: its published
 // functions and the guest list's member ID are what the apps are meant to reference.
-// SUNSET(leaving-supabase): auth, storage, extensions, realtime, graphql, vault, pgbouncer, supabase_*, net and cron are Supabase's own schemas (register entry 4).
+// Supabase's own schemas (final re-review N7): auth, storage, extensions, realtime, graphql, graphql_public, vault and
+// pgbouncer are on scratch and on live (read 10 Dec 2026); the rest are made by Supabase features or older projects
+// (supabase_* by any of them, pgsodium and pgsodium_masks by its encryption add-on, _realtime and _analytics by its
+// services, net and cron and pgtle by extensions it installs).
+// SUNSET(leaving-supabase): auth, storage, extensions, realtime, _realtime, _analytics, graphql, vault, pgbouncer, supabase_*, pgsodium*, net, cron and pgtle are Supabase's own schemas (register entry 4).
 export const RESERVED_SCHEMAS = ['public', 'auth', 'storage', 'extensions', 'foundation', 'foundation_signin', 'information_schema',
-  'realtime', 'graphql', 'graphql_public', 'vault', 'pgbouncer', 'supabase_functions', 'supabase_migrations', 'net', 'cron'];
-const isReserved = (schema: string) => RESERVED_SCHEMAS.includes(schema) || schema.startsWith('pg_');
-export function policyProblems(policy: MigrationPolicy): string[] {
+  'realtime', '_realtime', '_analytics', 'graphql', 'graphql_public', 'vault', 'pgbouncer', 'supabase_functions', 'supabase_migrations',
+  'pgsodium', 'pgsodium_masks', 'net', 'cron', 'pgtle'];
+const RESERVED_PREFIXES = ['pg_', 'supabase_'];
+const isReserved = (schema: string) => RESERVED_SCHEMAS.includes(schema) || RESERVED_PREFIXES.some((p) => schema.startsWith(p));
+
+// What the ownership map (db/roles/ownership.ts) can tell the gate (final re-review N7): which owner each app schema
+// belongs to, and whose policy this is. Passed in, not imported: the map itself reads this file's public names.
+export interface PolicyContext { owner?: string; schemasByOwner?: Record<string, string[]> }
+
+export function policyProblems(policy: MigrationPolicy, ctx: PolicyContext = {}): string[] {
   const out: string[] = [];
   const isFoundation = policy === FOUNDATION_POLICY;
   for (const raw of policy.own) {
@@ -83,6 +94,25 @@ export function policyProblems(policy: MigrationPolicy): string[] {
     if (s === 'foundation' || (isFoundation && s === 'foundation_signin')) continue;
     if (s === 'public') out.push('policy: reads lists public; public needs no read (every file may name it, and changing it is judged by ownsPublic)');
     else if (isReserved(s)) out.push(`policy: reads lists ${s}, a schema no app may read in a migration (the sign-in records are read only through the foundation)`);
+  }
+  // One app's policy naming another app's own schema. The database lock would refuse it too (no owner has rights in
+  // another's schemas): this says it in plain words before anything is tried. Schemas the map doesn't list are
+  // judged by the rules above only.
+  if (ctx.schemasByOwner) {
+    const ownerOf = (schema: string) => Object.entries(ctx.schemasByOwner!).find(([, list]) => list.map((x) => x.toLowerCase()).includes(schema))?.[0];
+    const owned = new Map<string, string[]>();
+    for (const raw of policy.own) { const s = raw.toLowerCase(), o = ownerOf(s); if (o) owned.set(o, [...(owned.get(o) ?? []), s]); }
+    let whose = ctx.owner;
+    if (whose === undefined) {
+      if (owned.size > 1) out.push(`policy: own lists more than one owner's schemas (${[...owned].map(([o, l]) => `${o}: ${l.join(', ')}`).join('; ')}), and each app owns only its own (db/roles/ownership.ts)`);
+      else whose = [...owned.keys()][0];
+    } else {
+      for (const [o, list] of owned) if (o !== whose) for (const s of list) out.push(`policy: own lists ${s}, which is ${o}'s schema (db/roles/ownership.ts), not ${whose}'s`);
+    }
+    if (whose !== undefined) for (const raw of policy.reads) {
+      const s = raw.toLowerCase(), o = ownerOf(s);
+      if (o && o !== whose && o !== 'foundation') out.push(`policy: reads lists ${s}, ${o}'s own schema: one app never reads another's (db/roles/ownership.ts)`);
+    }
   }
   return out;
 }
@@ -467,10 +497,10 @@ function dynamicSqlProblems(sql: string, code: string): string[] {
   return out;
 }
 
-export function fence(dir: string, policy: MigrationPolicy): { checked: number; skipped: string[]; failures: string[] } {
+export function fence(dir: string, policy: MigrationPolicy, ctx: PolicyContext = {}): { checked: number; skipped: string[]; failures: string[] } {
   const failures: string[] = [], skipped: string[] = [];
-  // A policy that names a reserved schema judges nothing: every file is refused until the policy is fixed.
-  const bad = policyProblems(policy);
+  // A policy that names a reserved schema (or, with the map, another app's) judges nothing: every file is refused until the policy is fixed.
+  const bad = policyProblems(policy, ctx);
   if (bad.length) return { checked: 0, skipped, failures: bad };
   const own = policy.own.map((s) => s.toLowerCase()).filter((s) => !MASTER_OWNED_SCHEMAS.includes(s));
   const publicNames = new Set((policy.publicNames ?? []).map((n) => n.toLowerCase()));

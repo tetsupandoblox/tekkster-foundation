@@ -127,3 +127,46 @@ test("N5: db:foundation's deploy path refuses the same way, and names the founda
     await assert.rejects(applyFoundationAsDeploy({ version: '0.6.0', connect: handed.connect }), /PAST THE GUARD/);
   });
 });
+
+// ---- N7: Supabase's own schemas, and one app reaching for another's ----
+
+test("N7: every Supabase-managed schema is reserved: the supabase_ prefix, pgsodium's two, _realtime, _analytics, pgtle", async () => {
+  const { policyProblems } = await import('../src/db/fence.ts');
+  for (const s of ['supabase_functions', 'supabase_migrations', 'supabase_anything_new', 'Supabase_Admin_X', 'pgsodium', 'pgsodium_masks', '_realtime', '_analytics', 'pgtle', 'vault', 'graphql_public', 'pg_whatever']) {
+    assert.equal(policyProblems({ own: ['palimpath', s], reads: [] }).length, 1, `own ${s}`);
+    assert.equal(policyProblems({ own: ['palimpath'], reads: [s] }).length, 1, `reads ${s}`);
+  }
+  // Not reserved: an app's own names, even ones that start like a reserved one.
+  assert.deepEqual(policyProblems({ own: ['palimpath', 'palimpath_ops', 'supabasey', 'realtime_ish'], reads: ['foundation'] }), []);
+});
+
+test("N7: with the ownership map, a policy owning or reading another app's own schema is refused", async () => {
+  const { policyProblems, fence } = await import('../src/db/fence.ts');
+  const ctx = { owner: 'palimpath', schemasByOwner: OWNERSHIP.schemas };
+  assert.deepEqual(policyProblems({ own: ['palimpath', 'palimpath_ops'], reads: ['foundation'] }, ctx), [], "Palimpath's real shape");
+  assert.match(policyProblems({ own: ['palimpath', 'ops'], reads: [] }, ctx).join(), /own lists ops, which is vehiclecomparo's schema .*not palimpath's/);
+  assert.match(policyProblems({ own: ['palimpath'], reads: ['ops'] }, ctx).join(), /reads lists ops, vehiclecomparo's own schema/);
+  assert.deepEqual(policyProblems({ own: ['ops'], ownsPublic: true, reads: ['foundation'] }, { owner: 'vehiclecomparo', schemasByOwner: OWNERSHIP.schemas }), [], "VehicleComparo's real shape");
+  // No owner named: the map still tells when one policy spans two apps.
+  assert.match(policyProblems({ own: ['palimpath', 'ops'], reads: [] }, { schemasByOwner: OWNERSHIP.schemas }).join(), /more than one owner's schemas \(palimpath: palimpath; vehiclecomparo: ops\)/);
+  assert.match(policyProblems({ own: ['palimpath'], reads: ['ops'] }, { schemasByOwner: OWNERSHIP.schemas }).join(), /reads lists ops, vehiclecomparo's own schema/);
+  // Schemas the map doesn't know are judged as before (the login proof's proof_app).
+  assert.deepEqual(policyProblems({ own: ['proof_app'], reads: [] }, ctx), []);
+  // The fence refuses every file when the policy is wrong this way.
+  const { mkdtempSync, writeFileSync } = await import('node:fs'); const { tmpdir } = await import('node:os'); const { join } = await import('node:path');
+  const d = mkdtempSync(join(tmpdir(), 'tf-n7-'));
+  writeFileSync(join(d, '0001_t.sql'), 'create table palimpath.t (a int);\n');
+  assert.equal(fence(d, { own: ['palimpath'], reads: [] }, ctx).failures.length, 0);
+  assert.match(fence(d, { own: ['palimpath', 'ops'], reads: [] }, ctx).failures.join(), /vehiclecomparo's schema/);
+});
+
+test("N7: the runner judges with the map and its own owner (a policy naming another app's schema never reaches the database)", async () => {
+  const { applyAppMigrations } = await import('../src/db/app-migrate.ts');
+  const dir = await appFolder();
+  await withEnvVar('TF_N7_URL', 'postgresql://palimpath_deploy.abc:pw@127.0.0.1:1/postgres', async () => {
+    const db = standIn('palimpath_deploy', 'palimpath_owner');
+    await assert.rejects(applyAppMigrations({ dir, policy: { own: ['palimpath'], reads: ['ops'] }, owner: 'palimpath', ledger: 'palimpath_ops.applied_migrations', urlVar: 'TF_N7_URL', connect: db.connect }),
+      /the gate refused .*reads lists ops, vehiclecomparo's own schema/);
+    assert.equal(db.calls.length, 0, 'refused before connecting');
+  });
+});

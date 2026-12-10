@@ -10,6 +10,7 @@
 import type pg from 'pg';
 import { connectTo, describeDbError, envValue } from './connect';
 import { fence, type MigrationPolicy } from './fence';
+import { OWNERSHIP } from '../../db/roles/ownership';
 import { LEDGER_OWNER_SQL } from './roles';
 import {
   afterFileProblem, appOptionsProblem, beforeTheGateProblems, deployAddressProblem, fileStepSql, fingerprintProblemsIn, planMigrations, snapshotOf,
@@ -42,7 +43,8 @@ export async function applyAppMigrations(opts: {
   // 1. The gate, before connecting. The folder is read once (the snapshot) before the gate reads it, and checked
   // again after: from here on only the snapshot's bytes are judged, run and fingerprinted.
   const snapshot = snapshotOf(opts.dir);
-  const gate = fence(opts.dir, opts.policy);
+  // Judged with the ownership map and this runner's owner: a policy naming another app's schema is refused (N7).
+  const gate = fence(opts.dir, opts.policy, { owner: opts.owner, schemasByOwner: OWNERSHIP.schemas });
   if (gate.failures.length) throw new Error(`the gate refused ${gate.failures.length} problem(s), nothing applied: ${gate.failures.join('; ')}`);
   const moved = snapshotProblems(opts.dir, snapshot);
   if (moved.length) throw new Error(`nothing applied: ${moved.join('; ')}`);
