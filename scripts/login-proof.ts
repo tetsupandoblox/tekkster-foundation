@@ -355,6 +355,22 @@ async function main(): Promise<number> {
       first === '0001_things.sql' && things && ledger.length >= 1 && ledger[0].filename === '0001_things.sql' && ledger[0].applied_by === 'proof_deploy' && ledger[0].fp);
     expect(`runner as proof_deploy: 0002 (execute format into the guest list) refused by the gate before anything ran, not recorded (${runnerError || 'NOT refused'})`,
       /the gate refused .*nothing applied.*0002_reach\.sql: uses EXECUTE/.test(runnerError) && ledger.length === 1);
+    // Final re-review N3: the runner's "not handed over" guard, on the real database through the real login. The
+    // ledger goes back to master (as undo would), the gate-refused 0002 is taken away so only the guard can stop it,
+    // and the run must refuse with the guard's words, before anything. Then the ledger is the owner's again and the
+    // same run goes on (the control).
+    rmSync(join(tmp, '0002_reach.sql'));
+    await db.query('grant proof_owner to postgres with inherit true');
+    await db.query('alter table proof_app.applied_migrations owner to postgres');
+    let guardError = '';
+    try { await run('0001_things.sql'); } catch (e) { guardError = describeDbError(e); }
+    await db.query('alter table proof_app.applied_migrations owner to proof_owner');
+    await db.query('grant proof_owner to postgres with inherit false');
+    expect(`runner as proof_deploy: with its ledger master's again (as after an undo) it refuses before anything (${guardError || 'NOT refused'})`,
+      /^nothing applied: proof_app\.applied_migrations belongs to postgres, not proof_owner: the objects are not handed over/.test(guardError));
+    let again = '';
+    try { const r = await run('0001_things.sql'); again = `${r.applied.length} applied, ${r.already.length} already there`; } catch (e) { again = `failed: ${describeDbError(e)}`; }
+    expect(`runner as proof_deploy: the ledger its owner's again, the same run goes on (${again})`, again === '0 applied, 1 already there');
     const guests = (await db.query(`select count(*)::int as n from ${GUEST_LIST}`)).rows[0].n;
     expect(`the stand-in guest list still holds its 1 made-up row (${guests})`, guests === 1);
   } catch (e) {
