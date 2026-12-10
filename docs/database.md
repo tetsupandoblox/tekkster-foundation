@@ -112,7 +112,7 @@ The login proof: a real deploy login, through the pooler, trying the attack list
 
 *What this does:* on scratch only, makes a throwaway pair of roles (`proof_owner` and `proof_deploy`) with setup's own statements, logs in as `proof_deploy` with a random password that is never shown, and tries each attack: becoming master, SQL built at run time, other schemas, the guest list, the sign-in records, roles, schemas, extensions, other roles' defaults. It also runs the real runner as that login. Then it drops everything it made. Unlike the rehearsals, it has to save the roles for a moment (a second login can't see unsaved ones). So a run that is stopped half-way leaves them behind; the next run drops them first and says so.
 *What to look for:* every attack refused with its code, or (seven extension attacks) caught by the extensions line, then `✅ 0 proof roles left` and `✅ LOGIN PROOF PASS`. Why seven are only caught: on Supabase, any login can create, move and drop Supabase's own list of extensions (its `supautils` add-on does it as its superuser), and the database does not refuse it. The gate refuses it in migrations, in every spelling. A stolen deploy password typing it by hand is what the extensions line is for (next section).
-*Undo for all of step 0:* none needed. Nothing was saved.
+*Undo for all of section 0:* none needed. Nothing was saved.
 
 ### The extensions line, and refreshing its list
 
@@ -140,14 +140,6 @@ On scratch the line compares with what scratch had when the run started, so rehe
 - `fingerprint <owner> --scratch` needs that owner's ledger, which setup makes, and its migration files applied.
 - `new-password <role> --scratch` needs the role, which setup makes.
 
-So these single commands are not a sequence you type. The order the rehearsal follows (setup, the foundation's migrations, the apps' migrations, then handover) is what `npm run test:scratch` does for you **inside one transaction**, which it undoes at the end. Use that one command for the rehearsal.
-
-
-**A note on the single commands.** `npm run db:roles -- setup --scratch` can be run alone on scratch: it only needs an empty database. The others cannot be run alone on an empty scratch database, because each scratch run is undone when it ends:
-- `handover --scratch` and `undo --scratch` need the six roles, the sign-in chokepoints and every object in the ownership map to exist first (the foundation's tables, both apps' tables).
-- `fingerprint <owner> --scratch` needs that owner's ledger, which setup makes, and its migration files applied.
-- `new-password <role> --scratch` needs the role, which setup makes.
-
 So these single commands are not a sequence you type. The rehearsals above do them, in order, inside one transaction they undo at the end.
 
 ### S. Ship VehicleComparo's migration 0019, the old way
@@ -159,11 +151,11 @@ So these single commands are not a sequence you type. The rehearsals above do th
 First, check it:
 
 ```
-cd ~/tetsuapps/VehicleComparo && git checkout migration-safety && npm run step0
+cd ~/tetsuapps/VehicleComparo && git checkout migration-safety && npm run step-s
 ```
 
 *What this does:* asks git (nothing else) whether that commit is exactly as described: found by its message, sitting directly on top of `main`, changing exactly those two files, and holding the same 0019 as the branch's tip.
-*What to look for:* four green ticks, then `STEP 0 IS WHAT'S EXPECTED`, and the next command with the commit's ID filled in. Anything else says `do not merge`: stop and tell Boswell.
+*What to look for:* four green ticks, then `STEP S IS WHAT'S EXPECTED`, and the next command with the commit's ID filled in. Anything else says `do not merge`: stop and tell Boswell.
 
 Then run the command it printed, plus the install and the migrate. It looks like this, with its own ID in place of `<ID>`:
 
@@ -296,7 +288,8 @@ cd ~/tetsuapps/VehicleComparo && npm run db:roles -- handover . ../MapsInteracti
 
 *What this does:* first refuses, with nothing written, if L2 has not run (the sign-in functions must already ask the chokepoints; otherwise every guest would be locked out). Then, inside the one transaction, for the foundation and each app: builds made-up visitors, asks every one of that app's checks, tries the handover, asks them again, and undoes all of that. Only if every answer is identical does it hand every table, view, function and type of the foundation, Palimpath and VehicleComparo to its owner role, grant the bridges between them, and commit.
 *What to look for:* type `go`, then `Checking first: …`, then three green lines, one per owner, each `<owner>: <n> probes, identical before and after …`, then `✅ handover: <n> statement(s), committed.`
-*If it says `handover refused, nothing written: …`:* nothing changed. Stop and tell Boswell, copying the line (it names the checks that differed, never a guest's data).
+*If it says `handover refused, nothing written: …`:* nothing changed, and running it again is always safe. Stop and tell Boswell, copying the line (it names the checks that differed, never a guest's data).
+*What a refusal means:* one of the check's questions got a different answer after the trial handover, or could not be asked. The check sees the database as it was when the command started, so a visitor using a site meanwhile does not cause one. One rare exception: if a visitor changed the very row a question writes to (for example the owner's own row), Postgres refuses that question (`40001`), and the handover with it. So if the line names `40001`, or someone was using a site at that moment, run it again once. If it says the same thing twice, stop and tell Boswell.
 
 **Then run both preflights.** *What to look for:* **every line green**. The migration-safety check now says `every map entry is owned by its owner role (<m> entries, <n> objects)` and `nothing in public outside the map is master's (<n> objects in public seen)`.
 
@@ -356,7 +349,11 @@ From now on `npm run db:foundation` also uses the foundation's own login when it
 
 **Then, with your go, merge each app's branch to `main` and push.** That is an ordinary release of each app, and Vercel builds it. Boswell prepares it as its own step.
 
-**Undo after L4.** Run L3's undo (above). From then on each app's new `db:migrate` refuses, with nothing applied: `… belongs to postgres, not <owner>_owner: the objects are not handed over …`. Until the handover is redone, run migrations the old way, from `main`'s checkout (`git checkout main && npm install && npm run db:migrate`): `main` still pins 0.5.1 and its own master-run runner. The fingerprints stay in the ledgers; the old runner ignores them.
+**Undo after L4.** Run L3's undo (above). Until the handover is redone, every migration runs the old way, from `main`'s checkout, which still pins 0.5.1 and its master-run runner:
+- **Each app's migrations.** The new `db:migrate` refuses, with nothing applied: `… belongs to postgres, not <owner>_owner: the objects are not handed over …`. Run `git checkout main && npm install && npm run db:migrate` in that app's folder instead.
+- **The foundation's migrations.** The new `db:foundation` refuses the same way: `… foundation.applied_migrations belongs to postgres, not foundation_owner …`. It never falls back to master by itself. Run `git checkout main && npm install && npm run db:foundation` in either app's folder instead.
+
+The fingerprints stay in the ledgers; the old runners ignore them. Then `git checkout migration-safety && npm install` takes each app back to 0.6.0.
 
 ### If something says no
 
