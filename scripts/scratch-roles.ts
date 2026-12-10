@@ -243,6 +243,32 @@ export async function rolesRehearsal(db: pg.Client, expect: Expect): Promise<voi
     const rightsBefore = await ledgerRights(db);
     expect(`before the handover each owner holds its ledger rights by setup's grant (${rightsBefore.length ? `missing: ${rightsBefore.join(', ')}` : `${OWNERS.length}/${OWNERS.length} owners`})`, rightsBefore.length === 0);
 
+    // The stage between the live steps (spec §8): roles set up, 0006 applied, nothing handed over yet. The check is green
+    // (ownership says "not handed over yet"), and each of these turns exactly its own line red.
+    const pre = await checkMigrationSafety(db, map);
+    expect(`between L2 and L3 (set up, 0006 applied, not handed over) the migration-safety check is green with 8 lines (${pre.lines.length} lines${pre.ok ? '' : `: ${pre.lines.filter((l) => l.startsWith('❌')).join(' | ')}`})`,
+      pre.ok && pre.lines.length === 8 && /not handed over yet/.test(pre.lines[0]) && /for now \(setup's and 0006's/.test(pre.lines.find((l) => /the bridges/.test(l)) ?? ''));
+    const preSabotages: [string, string[], RegExp, boolean?][] = [
+      // A half handover is red on the ownership line, naming that it is half done (the bridges line is red too: the rest of the handover's bridges are missing).
+      ['a half handover (one function handed to its owner role, the rest still master\'s)', ['alter function public.keepalive() owner to vehiclecomparo_owner'], /every map entry is owned.*half done/, false],
+      ['an object owned by neither master nor its owner role', ['alter table public.settings owner to foundation_owner'], /ownership is not handed over yet.*wrong: public\.settings: foundation_owner, not postgres/, true],
+      ['a setup bridge missing (vehiclecomparo_owner loses insert on its ledger)', ['revoke insert on ops.applied_migrations from vehiclecomparo_owner'], /the bridges are exactly/],
+      ['a 0006 bridge missing (palimpath_owner loses execute on foundation.is_member)', ['revoke execute on function foundation.is_member() from palimpath_owner'], /the bridges are exactly/],
+      ['a handover-only bridge held early (vehiclecomparo_owner reads the guest list)', ['grant select on foundation.members to vehiclecomparo_owner'], /the bridges are exactly/],
+      ['palimpath_owner given bypassrls', ['alter role palimpath_owner bypassrls'], /each owner role/],
+    ];
+    for (const [what, sqls, line, only = true] of preSabotages) {
+      await db.query('savepoint presab');
+      try {
+        for (const q of sqls) await db.query(q);
+        const r = await checkMigrationSafety(db, map);
+        const red = r.lines.filter((l) => l.startsWith('❌'));
+        expect(`between the steps: ${what} turns ${only ? 'exactly its own line' : 'its line (and the bridges line)'} red (${red.length} red: ${red.map((l) => l.slice(2, 40)).join(' | ') || 'none'})`,
+          !r.ok && (only ? red.length === 1 && line.test(red[0]) : red.length === 2 && line.test(red[0]) && /the bridges are exactly/.test(red[1])));
+      } catch (e) {
+        expect(`between the steps: ${what} (${(e as Error).message})`, false);
+      } finally { await db.query('rollback to savepoint presab'); }
+    }
     // handover → undo → handover.
     await run(db, handoverSql(map));
     const first = await ownerProblems(db, map, (o) => `${o}_owner`);

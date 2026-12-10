@@ -211,4 +211,34 @@ export async function snapshotRehearsal(db: pg.Client, expect: Expect): Promise<
   } catch (e) {
     expect(`the identity check's bouncer lines after the handover (${(e as Error).message})`, false);
   } finally { await db.query('rollback to savepoint snap_hook'); }
+  // I2 (review M1). Asking as the owner is faithful only while the hook is security definer and the sign-in service may
+  // run both hooks. Sabotage once each: the foundation hook made security invoker (the line must go red on its own,
+  // though it still admits and refuses correctly as the owner); the public hook's execute taken from the sign-in service.
+  await db.query('savepoint snap_hook2');
+  try {
+    await addSnapshotWorld(db, PEOPLE);
+    const sub = (await db.query('select id from auth.users where email = $1', [PEOPLE.owner])).rows[0].id as string;
+    await handOver();
+    const green = await checkFoundationIdentity(db, { userId: sub, email: PEOPLE.owner });
+    const defLines = (r: { lines: string[] }) => r.lines.filter((l) => /hook_before_user_created admits a guest.*security definer/.test(l));
+    const authLine = (r: { lines: string[] }) => r.lines.filter((l) => /the sign-in system may run the foundation bouncer and the public one/.test(l));
+    expect(`after the handover the hook lines say security definer and the sign-in service may run both hooks (${defLines(green).length} + ${authLine(green).length} lines)`,
+      defLines(green).length === 2 && defLines(green).every((l) => l.startsWith('✅')) && authLine(green).length === 1 && authLine(green)[0].startsWith('✅'));
+    await db.query('savepoint snap_invoker');
+    await db.query('set local role foundation_owner');
+    await db.query(`create or replace function foundation.hook_before_user_created(event jsonb) returns jsonb language sql stable set search_path = '' as $$
+      select case when exists (select 1 from foundation.members where email = lower(event #>> '{user,email}')) then '{}'::jsonb
+        else jsonb_build_object('error', jsonb_build_object('http_code', 403, 'message', 'not on the guest list')) end $$`);
+    await db.query('reset role');
+    const inv = defLines(await checkFoundationIdentity(db, { userId: sub, email: PEOPLE.owner }));
+    expect(`sabotage caught: the foundation hook made security invoker turns its line red (${inv.map((l) => l.slice(0, 2)).join(' ')})`, inv.length === 2 && inv.filter((l) => l.startsWith('❌')).length === 1 && /NO\)/.test(inv.find((l) => l.startsWith('❌')) ?? ''));
+    await db.query('rollback to savepoint snap_invoker');
+    await db.query('set local role foundation_owner');
+    await db.query('revoke execute on function public.hook_before_user_created(jsonb) from supabase_auth_admin');
+    await db.query('reset role');
+    const noExec = authLine(await checkFoundationIdentity(db, { userId: sub, email: PEOPLE.owner }));
+    expect(`sabotage caught: the sign-in service losing the public hook's execute turns the line red (${noExec.map((l) => l.slice(0, 2)).join(' ')})`, noExec.length === 1 && noExec[0].startsWith('❌'));
+  } catch (e) {
+    expect(`the identity check's hook lines (security definer, public hook execute) (${(e as Error).message})`, false);
+  } finally { await db.query('rollback to savepoint snap_hook2'); }
 }

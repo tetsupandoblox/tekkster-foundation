@@ -36,3 +36,10 @@ const LEDGERS: Bridge[] = OWNERS.flatMap((o) => {
 const PUBLIC_CREATE: Bridge[] = each(['foundation_owner', 'vehiclecomparo_owner'], 'schema', 'public', ['CREATE']);
 
 export const BRIDGES: Bridge[] = [...FROM_0006, ...ADOPTED, ...CHOKEPOINT_GUEST_LIST, ...LEDGERS, ...PUBLIC_CREATE];
+
+// The same list by the live step that grants each part (spec §8), so the check can judge the stages between the steps:
+// after L1 only SETUP_BRIDGES are held; after L2 also BRIDGES_0006; the rest (adopted functions, the chokepoint's read
+// of the guest list) arrive with the handover (L3).
+export const SETUP_BRIDGES: Bridge[] = [...LEDGERS, ...PUBLIC_CREATE];
+export const BRIDGES_0006: Bridge[] = FROM_0006;
+export const BRIDGES_0006_FILE = '0006_signin_chokepoints_and_bridges.sql';

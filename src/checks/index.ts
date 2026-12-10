@@ -5,6 +5,6 @@ export { checkNothingPersonal } from './personal';
 export { checkPublicHistory } from './history';
 export { checkFoundationDatabase, checkFoundationIdentity } from './database';
 export { appCodeFiles, readText } from './files';
-export { checkMigrationSafety } from './migration-safety';
+export { checkMigrationSafety, handoverStage, type HandoverStage } from './migration-safety';
 export { checkSunsetRegister, checkSupabaseSweep } from './sunset';
 export { FOUNDATION_PROBES, addSnapshotWorld, answerCounts, answerKind, checkSnapshotCoverage, snapshot, snapshotCoverage, snapshotDiff, SUBSTANCE_ANCHORS, substanceFailures, type AnswerKind, type Probe, type SnapshotPeople } from './snapshot';

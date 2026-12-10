@@ -226,17 +226,22 @@ export async function checkFoundationIdentity(db: pg.Client, member: { userId: s
   for (const fn of ['public.hook_before_user_created', 'foundation.hook_before_user_created']) {
     // Asked as the role that may run it: the session's own role while it owns the function (before the handover), and
     // the function's owner role after (the master that runs the checks no longer owns it, and holds no right to run it).
-    const owner = (await one(`select quote_ident(pg_get_userbyid(p.proowner)) as o, pg_get_userbyid(p.proowner) = current_user as mine from pg_proc p where p.oid = to_regprocedure($1)`, [`${fn}(jsonb)`]));
+    // Asking as the owner is faithful only while the function runs with its owner's rights whoever calls it
+    // (security definer): so that is asserted on the same line, or "passes as owner, fails as the sign-in service" could hide.
+    const owner = (await one(`select quote_ident(pg_get_userbyid(p.proowner)) as o, pg_get_userbyid(p.proowner) = current_user as mine, p.prosecdef as definer from pg_proc p where p.oid = to_regprocedure($1)`, [`${fn}(jsonb)`]));
     const asOwner: Visitor | null = owner.o && !owner.mine ? { role: owner.o as string, claims: {} } : null;
     const ask = async (e: string) => rowsOf(await as(db, asOwner, `select ${fn}($1::jsonb) as v`, [JSON.stringify({ user: { email: e } })]))?.[0]?.v as Record<string, any> | undefined;
     const guest = await ask(email), out = await ask('stranger@example.com');
-    c.expect(`${fn} admits a guest and refuses a stranger ("guest list")`, JSON.stringify(guest) === '{}' && out?.error?.http_code === 403 && /guest list/i.test(out?.error?.message ?? ''));
+    c.expect(`${fn} admits a guest and refuses a stranger ("guest list"), and runs with its owner's rights (security definer: ${owner.definer === true ? 'yes' : 'NO'})`,
+      owner.definer === true && JSON.stringify(guest) === '{}' && out?.error?.http_code === 403 && /guest list/i.test(out?.error?.message ?? ''));
   }
   // SUNSET(leaving-supabase): probes supabase_auth_admin, Supabase's sign-in service account (register entry 7).
   const auth = await one(`select has_schema_privilege('supabase_auth_admin', 'foundation', 'usage') as u,
     has_table_privilege('supabase_auth_admin', 'foundation.members', 'select') as s,
-    has_function_privilege('supabase_auth_admin', 'foundation.hook_before_user_created(jsonb)', 'execute') as x`);
-  c.expect('the sign-in system may run the foundation bouncer (usage, read the list, execute)', auth.u === true && auth.s === true && auth.x === true);
+    has_function_privilege('supabase_auth_admin', 'foundation.hook_before_user_created(jsonb)', 'execute') as x,
+    case when to_regprocedure('public.hook_before_user_created(jsonb)') is null then true
+         else has_function_privilege('supabase_auth_admin', to_regprocedure('public.hook_before_user_created(jsonb)'), 'execute') end as p`);
+  c.expect(`the sign-in system may run the foundation bouncer and the public one (usage, read the list, execute, public hook's execute: ${auth.p === true ? 'yes' : 'NO'})`, auth.u === true && auth.s === true && auth.x === true && auth.p === true);
 
   // 9. Nothing else in foundation is open to visitors: no privilege of any kind.
   const openTables = dbIsNewer ? [] : (await db.query(`select distinct c.relname from pg_class c join pg_namespace n on n.oid = c.relnamespace
