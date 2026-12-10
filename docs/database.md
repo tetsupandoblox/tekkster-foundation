@@ -278,7 +278,9 @@ cd ~/tetsuapps/VehicleComparo && npm run db:roles -- new-password foundation_dep
 
 ### L3. Hand over ownership (it checks itself first)
 
-**Pick a quiet hour.** While the handover checks itself, the tables it moves are briefly locked, so the two sites may pause, and a visitor's request can fail after 8 seconds and need a reload. How long the check takes on live has not been measured yet (scratch was down when it was built); expect a few minutes.
+**Pick a quiet hour.** The check takes about a minute and a half. Three times during it, for up to about 25 seconds each, the tables it moves are locked: the guest list and every table of both apps. Signed-in visitors of both sites wait during those moments. A request that waits longer than 8 seconds fails and needs a reload. Between the three moments the sites answer normally.
+- *Measured on scratch, 10 Dec 2026, from this laptop through the same pooler:* the foundation's check about 21 s, then the tables held about 23 s; VehicleComparo's about 10 s, then 12 s; Palimpath's about 7 s, then 7 s. Then the real handover, a few seconds, until it commits.
+- *Why it can't be shorter:* the "after" answers must be asked while the trial handover is in place, and the trial holds those tables until it is undone. (Before this was measured, the guest list stayed locked through the whole foundation part, over two minutes in one stretch. That was cut to the three moments above.)
 
 Run it from VehicleComparo's folder, naming Palimpath's folder too (the handover reads each app's checks from its own folder):
 
@@ -287,7 +289,7 @@ cd ~/tetsuapps/VehicleComparo && npm run db:roles -- handover . ../MapsInteracti
 ```
 
 *What this does:* first refuses, with nothing written, if L2 has not run (the sign-in functions must already ask the chokepoints; otherwise every guest would be locked out). Then, inside the one transaction, for the foundation and each app: builds made-up visitors, asks every one of that app's checks, tries the handover, asks them again, and undoes all of that. Only if every answer is identical does it hand every table, view, function and type of the foundation, Palimpath and VehicleComparo to its owner role, grant the bridges between them, and commit.
-*What to look for:* type `go`, then `Checking first: …`, then three green lines, one per owner, each `<owner>: <n> probes, identical before and after …`, then `✅ handover: <n> statement(s), committed.`
+*What to look for:* type `go`, then `Checking first: …`, then three green lines, one per owner, each `<owner>: <n> probes, identical before and after (… the tables it moves were held <n> s)`, then `✅ handover: <n> statement(s), committed.`
 *If it says `handover refused, nothing written: …`:* nothing changed, and running it again is always safe. Stop and tell Boswell, copying the line (it names the checks that differed, never a guest's data).
 *What a refusal means:* one of the check's questions got a different answer after the trial handover, or could not be asked. The check sees the database as it was when the command started, so a visitor using a site meanwhile does not cause one. One rare exception: if a visitor changed the very row a question writes to (for example the owner's own row), Postgres refuses that question (`40001`), and the handover with it. So if the line names `40001`, or someone was using a site at that moment, run it again once. If it says the same thing twice, stop and tell Boswell.
 

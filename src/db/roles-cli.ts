@@ -165,7 +165,7 @@ async function main() {
     const notSupabase = await onSupabaseProblem(db);
     if (notSupabase) throw new Error(`nothing written: ${notSupabase}`);
     if (!args.scratch && !(await confirmLive(args.command))) { console.log('Nothing written (go was not typed).'); return; }
-    if (args.command === 'handover') console.log('Checking first: every probe of the foundation and both apps, before and after a trial handover (a few minutes; the sites may pause meanwhile)...');
+    if (args.command === 'handover') console.log('Checking first: every probe of the foundation and both apps, before and after a trial handover (about a minute and a half; three times, for up to about 25 seconds, signed-in visitors of both sites wait)...');
     const { done, secret } = await runRolesCommand(args, db, opts);
     for (const n of opts.notes ?? []) console.log(`   ✅ ${n}`);
     if (args.scratch) {
