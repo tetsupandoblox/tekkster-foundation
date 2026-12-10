@@ -250,7 +250,7 @@ export async function rolesRehearsal(db: pg.Client, expect: Expect): Promise<voi
     // The stage between the live steps (spec §8): roles set up, 0006 applied, nothing handed over yet. The check is green
     // (ownership says "not handed over yet"), and each of these turns exactly its own line red.
     const pre = await checkMigrationSafety(db, map);
-    expect(`between L2 and L3 (set up, 0006 applied, not handed over) the migration-safety check is green with 9 lines (${pre.lines.length} lines${pre.ok ? '' : `: ${pre.lines.filter((l) => l.startsWith('❌')).join(' | ')}`})`,
+    expect(`between L2 and L3 (set up, 0006 applied, not handed over) the migration-safety check is green with 10 lines (${pre.lines.length} lines${pre.ok ? '' : `: ${pre.lines.filter((l) => l.startsWith('❌')).join(' | ')}`})`,
       pre.ok && pre.lines.length === 10 && /extensions are the recorded ones/.test(pre.lines[0]) && /not handed over yet/.test(pre.lines[1]) && /for now \(setup's and 0006's/.test(pre.lines.find((l) => /the bridges/.test(l)) ?? ''));
     const preSabotages: [string, string[], RegExp, boolean?][] = [
       // A half handover is red on the ownership line, naming that it is half done (the bridges line is red too: the rest of the handover's bridges are missing).
