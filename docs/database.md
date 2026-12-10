@@ -81,13 +81,13 @@ cd ~/tetsuapps/VehicleComparo && git log --oneline main..migration-safety~1 && g
 cd ~/tetsuapps/VehicleComparo && git checkout main && git merge --ff-only migration-safety~1 && npm run db:migrate
 ```
 
-*What this does:* moves `main` forward by exactly that commit (it refuses if `main` has moved on), then applies the one waiting migration with today's runner, as the master. *What to look for:* `✅ applied          0019_stamp_author_asks_the_foundation.sql`. *Undo:* none needed for the database in the short term, because 0019's functions answer exactly as before; to go back, apply the previous definitions of the three functions (`stamp_author` in migration 0018, `can_set_cap` in 0008, `keepalive` in 0015).
+*What this does:* moves `main` forward by exactly that commit (it refuses if `main` has moved on), then applies the one waiting migration with today's runner, as the master. (If `npm run db:migrate` complains about a missing or mismatched package right after switching to `main`, run `npm install` first: `main` pins an older foundation than the migration-safety branch, and switching checkouts does not reinstall it.) *What to look for:* `✅ applied          0019_stamp_author_asks_the_foundation.sql`. *Undo:* none needed for the database in the short term, because 0019's functions answer exactly as before; to go back, apply the previous definitions of the three functions (`stamp_author` in migration 0018, `can_set_cap` in 0008, `keepalive` in 0015).
 
 ```
 cd ~/tetsuapps/VehicleComparo && npm run preflight
 ```
 
-*What this does:* the read-only live checks (nothing is saved). *What to look for:* every line passes, and the "member stamps" lines show the owner's ID still stamped. Only then start L1. After step 0, go back to the migration-safety branch (`git checkout migration-safety`) for L1 to L4. (Design §5.3 and §8 step 0.)
+*What this does:* the read-only live checks (nothing is saved). *What to look for:* every line passes, and the "member stamps" lines show the owner's ID still stamped. Only then start L1. After step 0, go back to the migration-safety branch (`git checkout migration-safety`) for L1 to L4, and run `npm install` straight after switching if the two branches pin different foundation versions (they do: `main` pins the old one, the branch the new one), so the installed foundation matches the branch you are standing on. (Design §5.3 and §8 step 0.)
 
 **Which steps may fail halfway:** none leave half a job. A refused command says `nothing written` or `nothing applied`.
 
@@ -132,6 +132,19 @@ cd ~/tetsuapps/<app> && npm run db:roles -- new-password palimpath_deploy
 
 Do it once per role: `palimpath_deploy`, `vehiclecomparo_deploy`, `foundation_deploy`.
 *Undo:* run it again for that role. The old password stops working at once, so paste the new line over the old one.
+
+**Then run the preflight, and expect exactly ONE red line.**
+
+```
+cd ~/tetsuapps/<app> && npm run preflight
+```
+
+*What this does:* the read-only live checks (nothing is saved).
+*What to look for:* between L1 and L2 the database still says foundation 0.5.1 while the app expects 0.6.0, so this one line is red, and it is **supposed to be**:
+
+`the database's foundation (0.5.1) is at least this app's (0.6.0): run npm run db:foundation`
+
+It is under "foundation database version". It turns green by itself at L2 (`npm run db:foundation` is exactly what it tells you to run). **Every other line must be green.** Any other red line, or this line red after L2, means stop. (The check is not softened on purpose: it is correct, and it is the line that tells you L2 is next.)
 
 ### L2. The foundation switches over to the sign-in chokepoints
 
