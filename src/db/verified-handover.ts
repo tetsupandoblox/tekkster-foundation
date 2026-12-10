@@ -80,8 +80,10 @@ export interface VerifyOptions {
 
 // How long one suite took, in milliseconds. `held`: from the trial handover's first statement to the savepoint's
 // rollback: the time every table it moves is locked against visitors (alter … owner takes Postgres's strongest
-// lock, kept until the rollback). `worldAndBefore`: the made-up world and the before answers, when nothing of the
-// visitors' is locked against reading (the guest list's world rule is made per probe, src/checks/snapshot.ts).
+// lock, kept until the rollback). `worldAndBefore`: the made-up world and the before answers, when the
+// visitors' reads are held only briefly (each foundation probe takes the guest list's strongest lock for about one
+// round trip, its world rule made per probe in src/checks/snapshot.ts; the step-down holds the real owner's row for
+// the whole suite).
 export interface SuiteTiming { owner: Owner; worldAndBefore: number; held: number }
 const seconds = (ms: number) => `${(ms / 1000).toFixed(1)} s`;
 

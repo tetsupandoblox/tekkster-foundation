@@ -278,7 +278,9 @@ cd ~/tetsuapps/VehicleComparo && npm run db:roles -- new-password foundation_dep
 
 ### L3. Hand over ownership (it checks itself first)
 
-**Pick a quiet hour.** The check takes about a minute and a half. Three times during it, for up to about 25 seconds each, the tables it moves are locked: the guest list and every table of both apps. Signed-in visitors of both sites wait during those moments. A request that waits longer than 8 seconds fails and needs a reload. Between the three moments the sites answer normally.
+**Pick a quiet hour.** The check takes about a minute and a half. Three times during it, for about 25 to 30 seconds each, the tables it moves are locked: the guest list and every table of both apps. Signed-in visitors of both sites wait during those moments, and a sign-in can fail too (the sign-up check reads the guest list). A request that waits longer than 8 seconds fails and needs a reload.
+- *Between the three moments the locks are only brief, not absent.* Each question the check asks takes the guest list's strongest lock for about one round trip (tens of milliseconds, 159 times in the foundation's part). The real owner's own guest-list row is held for the whole check, so an edit of that one row waits. A visitor may notice a small delay, no more.
+- *The measured numbers below are a little low for live.* Each rehearsal handed over the foundation and one app. On live every trial moves both apps' tables, so each window will be longer by an estimated 1 to 3 seconds.
 - *Measured on scratch, 10 Dec 2026, from this laptop through the same pooler:* the foundation's check about 21 s, then the tables held about 23 s; VehicleComparo's about 10 s, then 12 s; Palimpath's about 7 s, then 7 s. Then the real handover, a few seconds, until it commits.
 - *Why it can't be shorter:* the "after" answers must be asked while the trial handover is in place, and the trial holds those tables until it is undone. (Before this was measured, the guest list stayed locked through the whole foundation part, over two minutes in one stretch. That was cut to the three moments above.)
 

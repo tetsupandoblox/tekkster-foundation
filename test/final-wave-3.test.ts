@@ -65,3 +65,19 @@ test("M2: a foundation raise's words (which can carry a name) and ordinary diffe
   const plain = await refusalFor([{ r: 1 }], [{ r: 2 }], false);
   assert.match(plain, /: settings cap probe$/);
 });
+
+// ---- M3: the timing words say what each phase holds ----
+
+import { readFileSync } from 'node:fs';
+test('M3: the phrasebook and the command say "brief locks" between the windows, name partial maps, and never say "nothing held"', () => {
+  const doc = readFileSync(new URL('../docs/database.md', import.meta.url), 'utf8');
+  const l3 = doc.slice(doc.indexOf('### L3.'), doc.indexOf('### L4.'));
+  assert.match(l3, /only brief, not absent/);
+  assert.match(l3, /25 to 30 seconds/);
+  assert.match(l3, /one app\. On live every trial moves both apps/);
+  assert.match(l3, /real owner's own guest-list row is held for the whole check/);
+  assert.match(l3, /sign-in can fail too/);
+  assert.doesNotMatch(l3 + readFileSync(new URL('../src/db/verified-handover.ts', import.meta.url), 'utf8'), /nothing held|answer normally|nothing of the\s+(\/\/\s*)?visitors/);
+  const cli = readFileSync(new URL('../src/db/roles-cli.ts', import.meta.url), 'utf8');
+  assert.match(cli, /25 to 30 seconds, signed-in visitors of both sites wait; between those, only brief locks/);
+});
