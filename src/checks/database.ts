@@ -21,9 +21,30 @@ async function as(db: pg.Client, v: Visitor | null, sql: string, params: unknown
     await db.query('rollback to savepoint fcheck');
     return { rows: r.rows };
   } catch (e) {
-    await db.query('rollback to savepoint fcheck');
+    // The original error's code is the answer; a failing rollback (a broken connection) must not replace it.
+    await db.query('rollback to savepoint fcheck').catch(() => {});
     return { err: (e as { code?: string }).code ?? '?' };
   }
+}
+
+// Runs fn as `role` (a quoted role name; null when the session already is the right role) inside a savepoint. On
+// success fn's work is kept and the role is stepped out of (reset role, release). On failure the savepoint is
+// rolled back and the ORIGINAL error reaches the caller. A plain "reset role" in a finally would itself fail in the
+// aborted transaction ("current transaction is aborted") and hide the real error; a rollback to a savepoint is the
+// one command Postgres allows there, and if even that fails, the original error is still the one thrown.
+export async function asRole<T>(db: { query: (sql: string) => Promise<unknown> }, role: string | null, fn: () => Promise<T>): Promise<T> {
+  await db.query('savepoint as_role');
+  let result: T;
+  try {
+    if (role) await db.query(`set local role ${role}`);
+    result = await fn();
+  } catch (e) {
+    await db.query('rollback to savepoint as_role').catch(() => {});
+    throw e;
+  }
+  if (role) await db.query('reset role');
+  await db.query('release savepoint as_role');
+  return result;
 }
 const rowsOf = (r: Rows) => ('rows' in r ? r.rows : null);
 

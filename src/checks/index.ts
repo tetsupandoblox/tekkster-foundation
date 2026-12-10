@@ -3,7 +3,7 @@ export type { CheckResult } from './types';
 export { checkFoundationInstall } from './install';
 export { checkNothingPersonal } from './personal';
 export { checkPublicHistory } from './history';
-export { checkFoundationDatabase, checkFoundationIdentity } from './database';
+export { asRole, checkFoundationDatabase, checkFoundationIdentity } from './database';
 export { appCodeFiles, readText } from './files';
 export { checkMigrationSafety, handoverStage, type HandoverStage } from './migration-safety';
 export { checkSunsetRegister, checkSupabaseSweep } from './sunset';
