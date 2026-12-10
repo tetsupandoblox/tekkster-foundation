@@ -103,6 +103,17 @@ export function checkErrorWords(e: unknown, showValues: boolean): string {
   return code ? `database error ${code}: ${words} (values hidden on live)` : words;
 }
 
+// On live a differing probe is named without its values. One thing is kept: when a side is only the database's own
+// refusal code (no words, no data), the code is named, because it tells the owner the cause (final fix wave 3, M2):
+// 40001 (a visitor changed a row the probe writes) and 55P03 (a lock wait ran out) both mean "run it again".
+const refusalCode = (v: unknown): string | null =>
+  v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).join() === 'error' && /^[0-9A-Z]{5}$/.test(String((v as { error: unknown }).error)) ? String((v as { error: string }).error) : null;
+function hiddenDiffLine(line: string, before: Record<string, unknown>, after: Record<string, unknown>): string {
+  const name = line.replace(/: was .*$/, '');
+  const sides = [['before', refusalCode(before[name])], ['after', refusalCode(after[name])]].filter(([, c]) => c).map(([w, c]) => `${w}: database error ${c}`);
+  return sides.length ? `${name} (${sides.join(', ')})` : name;
+}
+
 // Runs the check. Resolves with one line per suite when every suite is identical; throws (naming the probes) when
 // not. Must be called inside the handover's transaction, before its real statements, with search_path ''.
 export async function verifyHandover(db: pg.Client, o: VerifyOptions): Promise<string[]> {
@@ -158,7 +169,7 @@ export async function verifyHandover(db: pg.Client, o: VerifyOptions): Promise<s
       throw new Error(`handover refused, nothing written: before the handover, ${s.owner}'s probes did not say what they must (${hollow.length}: ${o.showValues ? hollow.join(' | ') : hollow.map((h) => h.replace(/ \(.*$/, '')).join(' | ')})`);
     const diff = snapshotDiff(before, after);
     if (diff.length || Object.keys(after).length !== asked)
-      throw new Error(`handover refused, nothing written: ${diff.length} of ${s.owner}'s probes answer differently after the handover: ${(o.showValues ? diff : diff.map((d) => d.replace(/: was .*$/, ''))).join(' | ')}`);
+      throw new Error(`handover refused, nothing written: ${diff.length} of ${s.owner}'s probes answer differently after the handover: ${(o.showValues ? diff : diff.map((d) => hiddenDiffLine(d, before, after))).join(' | ')}`);
     lines.push(`${s.owner}: ${asked} probes, identical before and after (${counts.substantive} with an answer, ${counts.refused} refused both times; the tables it moves were held ${seconds(timing.held)})`);
   }
   return lines;

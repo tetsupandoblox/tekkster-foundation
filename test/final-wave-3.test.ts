@@ -32,3 +32,36 @@ test('M6: pgmq and pgmq_public (Supabase Queues) are reserved, owned or read', a
     assert.equal(policyProblems({ own: ['palimpath'], reads: [s] }).length, 1, `reads ${s}`);
   }
 });
+
+// ---- M2: on live, a probe that differs because the database refused it names the refusal's code ----
+
+import { verifyHandover, type HandoverSuite } from '../src/db/verified-handover.ts';
+import { OWNERSHIP } from '../db/roles/ownership.ts';
+const suite = (owner: HandoverSuite['owner']): HandoverSuite =>
+  ({ owner, people: PEOPLE, world: async () => {}, probes: [{ name: `${owner} p`, visitor: 'server', sql: 'select 1' }] });
+const ALL3 = [suite('foundation'), suite('palimpath'), suite('vehiclecomparo')];
+const recorder = () => ({ query: async () => ({ rows: [] }) }) as never;
+async function refusalFor(before: unknown, after: unknown, showValues: boolean): Promise<string> {
+  let n = 0;
+  const snapshotFn = async () => (n++ % 2 === 0 ? { other: [{ r: 1 }], 'settings cap probe': before } : { other: [{ r: 1 }], 'settings cap probe': after }) as Record<string, unknown>;
+  try { await verifyHandover(recorder(), { map: OWNERSHIP, suites: ALL3, showValues, snapshotFn }); } catch (e) { return (e as Error).message; }
+  throw new Error('did not refuse');
+}
+
+test('M2: a probe refused with 40001 or 55P03 shows only that code on live, never an answer', async () => {
+  for (const code of ['40001', '55P03']) {
+    const asked = await refusalFor([{ secret: 'hidden-value' }], { error: code }, false);
+    assert.match(asked, new RegExp(`^handover refused, nothing written: 1 of foundation's probes answer differently after the handover: settings cap probe \\(after: database error ${code}\\)$`));
+    const before = await refusalFor({ error: code }, [{ secret: 'hidden-value' }], false);
+    assert.match(before, new RegExp(`settings cap probe \\(before: database error ${code}\\)$`));
+    assert.doesNotMatch(before + asked, /hidden-value/);
+  }
+});
+
+test("M2: a foundation raise's words (which can carry a name) and ordinary differences stay hidden on live", async () => {
+  const raise = await refusalFor([{ r: 1 }], { error: 'P0001', message: 'guest someone@x.example is not allowed' }, false);
+  assert.match(raise, /: settings cap probe$/);
+  assert.doesNotMatch(raise, /someone|P0001/);
+  const plain = await refusalFor([{ r: 1 }], [{ r: 2 }], false);
+  assert.match(plain, /: settings cap probe$/);
+});
