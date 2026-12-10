@@ -155,11 +155,11 @@ policy = {
   own:        ['palimpath', 'palimpath_ops'],   // schemas this owner may change
   publicNames?: [...],                          // named objects in public it may change (foundation: wrappers + adopted; VehicleComparo: its own)
   ownsPublic?: boolean,                         // VehicleComparo only, until step 6: may create new objects in public
-  reads:      ['foundation'],                   // schemas it may name without changing (foreign keys, calls)
+  reads:      ['foundation'],                   // the only other schemas it may name, and only as a reference (foreign keys, calls)
 }
 ```
 
-The foundation's own fence is just `fence(dir, { own: ['foundation'], publicNames: [...PUBLIC_WRAPPERS, ...ADOPTED_PUBLIC], reads: [] })`, so **every rule the foundation's fence has today applies to every app**:
+The foundation's own fence is just `fence(dir, { own: ['foundation'], publicNames: [...PUBLIC_WRAPPERS, ...ADOPTED_PUBLIC], reads: ['foundation_signin'] })`, so **every rule the foundation's fence has today applies to every app**:
 - object statements: create, alter or drop of every kind;
 - indexes, triggers, policies and rules, judged by the table they sit on;
 - grants and revokes;
@@ -175,6 +175,10 @@ The foundation's own fence is just `fence(dir, { own: ['foundation'], publicName
 - No `set role`, `reset role`, `set session authorization`. The runner owns the bracket.
 - No `security definer` function without `set search_path = ''` (S3, moved earlier because it's a static read).
 - Naming a `reads` schema is allowed only as a *reference*: a foreign key target, a function call, a type. Never as the target of a change or a grant.
+- **`reads` is an allow-list for naming** (added in Task 10's review round, 10 Dec 2026). A judged migration may name a schema-qualified object only if its schema is one the owner owns, one in its `reads`, or a system schema. Anything else is refused, naming the schema and the file. This covers every place a schema can be named: foreign keys, calls in bodies, `from` / `join` / views / `insert … select`, types, casts, a trigger's function, and a name inside a string that Postgres reads as one (`'s.t'::regclass`, `nextval('s.seq')`). Quoted and spaced names count too.
+  - **The system set is `pg_catalog` only.** It holds Postgres's own built-ins, which every login can use and no migration can change. `auth`, `storage`, `extensions` and `information_schema` are deliberately not in it: each belongs to someone, so an owner that needs one declares it in its own `reads`, where a reviewer sees it.
+  - **The foundation reads `foundation_signin`**, because since 0006 two of its functions call the master-owned chokepoints (§5.7). Palimpath and VehicleComparo read `foundation` only.
+  - **What it can't tell:** `a.b` is either schema.object or table.column. It counts as a schema reference wherever only an object can stand (after `from`, `join`, `references`, `::` and the like; before `(` or `%`; in a from list; three-part names). Elsewhere it counts unless `a` is a name the file binds itself (an alias, a table's own name, a variable). `new`, `old` and `excluded` are never schemas. SQL built at run time stays invisible, as for every rule; the database lock is the second line.
 
 **VehicleComparo's `public` problem.** VehicleComparo lives in `public`, which it shares with the foundation's wrappers. So it gets `ownsPublic: true`: it may create new objects in `public`, except any name on the foundation's two lists. This is weaker than a schema of its own, and it is written down as such. The database lock still holds, because `vehiclecomparo_owner` can't replace an object it doesn't own. Step 6 removes the exception.
 

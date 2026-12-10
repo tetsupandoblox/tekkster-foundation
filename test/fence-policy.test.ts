@@ -7,7 +7,7 @@ import { cpSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  ADOPTED_PUBLIC, fence, FOUNDATION_POLICY, foundationFence, MASTER_OWNED_SCHEMAS, readBeforeTheGate, stripComments,
+  ADOPTED_PUBLIC, fence, FOUNDATION_POLICY, foundationFence, MASTER_OWNED_SCHEMAS, readBeforeTheGate, stripComments, SYSTEM_SCHEMAS,
   type MigrationPolicy,
 } from '../src/db/fence.ts';
 import * as db from '../src/db/index.ts';
@@ -26,9 +26,10 @@ test('the public names and lists are exported, with the agreed values', () => {
   assert.deepEqual(ADOPTED_PUBLIC, ['check_one_owner', 'guard_members', 'transfer_ownership', 'is_member', 'can_administer', 'can_manage_admins']);
   assert.deepEqual(MASTER_OWNED_SCHEMAS, ['foundation_signin']);
   assert.deepEqual(FOUNDATION_POLICY.own, ['foundation']);
-  assert.deepEqual(FOUNDATION_POLICY.reads, []);
+  assert.deepEqual(FOUNDATION_POLICY.reads, ['foundation_signin']);
+  assert.deepEqual(SYSTEM_SCHEMAS, ['pg_catalog']);
   assert.deepEqual(FOUNDATION_POLICY.publicNames, [...db.PUBLIC_WRAPPERS, ...ADOPTED_PUBLIC]);
-  for (const name of ['fence', 'FOUNDATION_POLICY', 'ADOPTED_PUBLIC', 'MASTER_OWNED_SCHEMAS', 'readBeforeTheGate', 'foundationFence'])
+  for (const name of ['fence', 'FOUNDATION_POLICY', 'ADOPTED_PUBLIC', 'MASTER_OWNED_SCHEMAS', 'readBeforeTheGate', 'foundationFence', 'SYSTEM_SCHEMAS'])
     assert.ok(name in db, `${name} is exported from tekkster-foundation/db`);
 });
 
@@ -548,3 +549,75 @@ for (const [label, recase] of [['UPPER CASE', (s: string) => s.toUpperCase()], [
     assert.equal(EVERY_HOSTILE.length > 100, true, `saw ${EVERY_HOSTILE.length} hostile statements`);
     assert.deepEqual(passed, []);
   });
+
+// Task 10 fix round 1 (I1): reads is enforced. A judged migration may name a schema-qualified object only if the
+// schema is its own, one it reads, or a system schema (SYSTEM_SCHEMAS). Each case below was allowed before: the
+// review's four (an FK, a body's call, insert … select, a view over ops.*) and every other place a schema can be
+// named. Each is refused with a reason naming the schema.
+const UNDECLARED: [string, string, RegExp][] = [
+  ['a foreign key to an undeclared app schema', 'create table palimpath.t (id uuid references vehiclecomparo_x.t(id));', /vehiclecomparo_x\.t.*schema vehiclecomparo_x/],
+  ['a foreign key to auth.users', 'create table palimpath.t (id uuid references auth.users(id));', /auth\.users.*schema auth/],
+  ['a table-level foreign key with no column list', 'create table palimpath.t (id uuid, foreign key (id) references auth.users);', /auth\.users/],
+  ['a function body calling into an undeclared schema', "create function palimpath.f() returns int language plpgsql set search_path = '' as $fn$ begin return vehiclecomparo_x.g(); end $fn$;", /vehiclecomparo_x\.g/],
+  ['insert … select from an undeclared schema', 'insert into palimpath.t select * from vehiclecomparo_x.t;', /vehiclecomparo_x\.t/],
+  ['a view over ops.*', 'create view palimpath.v as select * from ops.secret;', /ops\.secret.*schema ops/],
+  ['a join', 'create view palimpath.v as select 1 from palimpath.t a join auth.users u on u.id = a.id;', /auth\.users/],
+  ['the second item of a from list', 'create view palimpath.v as select 1 from palimpath.t a, auth.users u;', /auth\.users/],
+  ['a from-list item after an alias with as',  'create table palimpath.t (auth int); create view palimpath.v as select 1 from palimpath.t as a, auth.users;', /auth\.users/],
+  ['a from-list item after a join condition', 'create table palimpath.t (auth int); create view palimpath.v as select 1 from palimpath.t a join palimpath.u b on a.id = b.id, auth.users;', /auth\.users/],
+  ['a from-list item even when the schema name is also a column', 'create table palimpath.t (auth int); create view palimpath.v as select 1 from palimpath.t, auth.users;', /auth\.users/],
+  ['a subquery inside a policy', 'create policy p on palimpath.t for select using (exists (select 1 from auth.users u where u.id = palimpath.t.id));', /auth\.users/],
+  ['a column type', 'create table palimpath.t (f auth.factor_type);', /auth\.factor_type/],
+  ['a cast with ::', 'create view palimpath.v as select null::auth.factor_type as f;', /auth\.factor_type/],
+  ['a cast with cast( … as …)', 'create view palimpath.v as select cast(null as auth.factor_type) as f;', /auth\.factor_type/],
+  ['a %rowtype variable', "create function palimpath.f() returns void language plpgsql set search_path = '' as $$ declare r auth.users%rowtype; begin null; end $$;", /auth\.users/],
+  ['a trigger calling another schema\'s function', 'create trigger t before insert on palimpath.t for each row execute function ops.f();', /ops\.f/],
+  ['a three-part column name', 'create view palimpath.v as select auth.users.email from palimpath.t;', /auth\.users/],
+  ['the table command', 'create view palimpath.v as table auth.users;', /auth\.users/],
+  ['merge … using', 'merge into palimpath.t m using auth.users u on m.id = u.id when matched then do nothing;', /auth\.users/],
+  ['a returns type', "create function palimpath.f() returns setof auth.users language sql set search_path = '' as $$ select 1 $$;", /auth\.users/],
+  ['quoted, spaced names', 'create view palimpath.v as select * from "auth" . "users";', /auth\.users/],
+  ['a block comment around the dot', 'create view palimpath.v as select * from auth/**/./**/users;', /auth\.users/],
+  ['a name inside a string cast to regclass', "create view palimpath.v as select 'auth.users'::regclass as r;", /auth\.users/],
+  ['a sequence named in nextval', "create table palimpath.t (id bigint default nextval('ops.seq'));", /ops\.seq/],
+  ['a master-owned schema, named by an app', "create view palimpath.v as select foundation_signin.my_verified_email() as e;", /foundation_signin\.my_verified_email/],
+];
+for (const [what, sql, why] of UNDECLARED)
+  test(`reads enforced: refuses ${what}`, () => {
+    const f = failuresOf(sql);
+    assert.ok(f.length >= 1, `expected a failure for: ${sql}`);
+    assert.ok(f.some((m) => why.test(m) && /0001_a\.sql/.test(m)), f.join('\n'));
+  });
+
+// Near misses: a reads schema, its own schemas, a system schema, and names that only look qualified (an alias, a
+// table's own name, a CTE, a trigger record, a plpgsql variable, extract/is distinct from) stay allowed.
+const NAMES_ALLOWED: [string, string][] = [
+  ['a reference to a reads schema', 'create table palimpath.t (m uuid references foundation.members(id)); create view palimpath.v as select m.id from foundation.members m join palimpath.t t on t.m = m.id;'],
+  ['a reads schema in a body', "create function palimpath.f() returns boolean language sql stable set search_path = '' as $$ select exists (select 1 from foundation.my_member() m where m.role = 'owner') $$;"],
+  ['its own schemas', 'create view palimpath.v as select t.id from palimpath.t t, palimpath_ops.x;'],
+  ['a table name as the qualifier', 'create view palimpath.v as select members.id from foundation.members;'],
+  ['extract … from and is distinct from', 'create view palimpath.v as select extract(epoch from t.at) as e, t.a is distinct from t.b as d from palimpath.t t;'],
+  ['a CTE', 'create view palimpath.v as with s as (select 1 as v) select s.v from s;'],
+  ['pg_catalog, and own names in strings', "create view palimpath.v as select pg_catalog.now() as n, 'palimpath.t'::regclass as r; create table palimpath.u (id bigint default nextval('palimpath.u_id_seq'));"],
+  ['a plpgsql row variable', "create function palimpath.f() returns void language plpgsql set search_path = '' as $$ declare r palimpath.t%rowtype; begin r.x := 1; perform r.x; end $$;"],
+  ['strings and comments that mention other schemas', "-- reads auth.users? no\ncomment on table palimpath.t is 'not auth.users';"],
+];
+for (const [what, sql] of NAMES_ALLOWED)
+  test(`reads enforced: allows ${what}`, () => assert.deepEqual(failuresOf(sql), []));
+
+test('reads enforced: the policy decides (the same reference passes once its schema is declared)', () => {
+  const sql = 'create table palimpath.t (id uuid references auth.users(id));';
+  assert.ok(failuresOf(sql).length >= 1);
+  assert.deepEqual(failuresOf(sql, { ...PAL, reads: ['foundation', 'auth'] }), []);
+});
+test('reads enforced: VehicleComparo\'s 0019 shape passes with its policy (reads foundation, owns ops)', () => {
+  const vc: MigrationPolicy = { own: ['ops'], ownsPublic: true, reads: ['foundation'] };
+  const body = "create or replace function public.keepalive() returns int language plpgsql security definer set search_path = '' as $$ begin perform 1 from foundation.directory() limit 1; insert into ops.keepalive_receipt (only_row, last_ping) values (true, now()) on conflict (only_row) do update set last_ping = excluded.last_ping, pings = ops.keepalive_receipt.pings + 1; return 1; end $$;";
+  assert.deepEqual(failuresOf(body, vc), []);
+  assert.ok(failuresOf(body, { ...vc, reads: [] }).some((m) => /foundation\.directory/.test(m)));
+});
+test('reads enforced: the foundation may call its master-owned chokepoints (reads foundation_signin); an app may not', () => {
+  const sql = "create or replace function foundation.current_email() returns text language sql stable security definer set search_path = '' as $$ select foundation_signin.my_verified_email() $$;";
+  assert.deepEqual(failuresOf(sql, FOUNDATION_POLICY), []);
+  assert.ok(failuresOf(sql, { ...FOUNDATION_POLICY, reads: [] }).some((m) => /foundation_signin/.test(m)));
+});

@@ -11,7 +11,8 @@
 // function and DO bodies included. Bodies must be $tag$ … $tag$ (a 'string' body is refused: it isn't read as SQL). Every owner is
 // refused: extensions and roles (set up by hand), role membership grants, stepping into another role (the runner
 // owns that bracket), and a security definer function without set search_path = ''. A schema the policy only
-// reads (a foreign key target, a function it calls, a type) is never the target of a change.
+// reads (a foreign key target, a function it calls, a type) is never the target of a change. And no other schema
+// may be named at all (rule 13): every schema a file names is its own, in its reads, or pg_catalog.
 //
 // No data change outside the owner's schemas is ever allowed, for any policy. (Leaving deletes sign-in records
 // through the master-owned chokepoint, §5.7; the foundation's 0001–0005, which did it directly, were applied before
@@ -27,6 +28,12 @@ import { fileURLToPath } from 'node:url';
 export const PUBLIC_WRAPPERS = ['members', 'current_email', 'my_member', 'member_directory', 'hook_before_user_created', 'leave_guest_list'];
 // The guest-list rules VehicleComparo wrote, which the foundation adopts as they are (design §5.3).
 export const ADOPTED_PUBLIC = ['check_one_owner', 'guard_members', 'transfer_ownership', 'is_member', 'can_administer', 'can_manage_admins'];
+// The system schemas every owner may name as a reference, with no policy saying so (rule 13). Only pg_catalog:
+// Postgres's own built-in functions, types and casts (pg_catalog.now(), pg_catalog.text), which every login can use
+// and which nobody's migration can change. Nothing else is here on purpose: auth, extensions, storage and
+// information_schema belong to someone (Supabase, or the database itself), so an owner that needs one says so in
+// its own reads, where a reviewer sees it.
+export const SYSTEM_SCHEMAS = ['pg_catalog'];
 // Schemas owned by master (postgres), outside every owner's migrations: the sign-in chokepoints (design §5.7).
 // SUNSET(leaving-supabase): these schemas belong to the role named postgres (register entry 4).
 export const MASTER_OWNED_SCHEMAS = ['foundation_signin'];
@@ -35,13 +42,15 @@ export interface MigrationPolicy {
   own: string[];               // schemas this owner may change, e.g. ['palimpath', 'palimpath_ops']
   publicNames?: string[];      // named public objects it may change
   ownsPublic?: boolean;        // VehicleComparo until step 6: may create in public, except the foundation's public names
-  reads: string[];             // schemas it may name only as a reference (FK target, function call, type)
+  reads: string[];             // schemas it may name only as a reference (FK target, function call, type); rule 13
   beforeTheGate?: { file: string; sha256: string }[];   // skipped only while bytes match
 }
 
 // The foundation's 0001–0005 were applied before the gate existed: skipped while their bytes match (design §5.4).
 export const FOUNDATION_POLICY: MigrationPolicy = {
-  own: ['foundation'], publicNames: [...PUBLIC_WRAPPERS, ...ADOPTED_PUBLIC], reads: [],
+  // reads foundation_signin: since 0006, foundation.current_email() and foundation.forget_sign_in() call the
+  // master-owned sign-in chokepoints (§5.7), the only references the foundation makes outside its own schema.
+  own: ['foundation'], publicNames: [...PUBLIC_WRAPPERS, ...ADOPTED_PUBLIC], reads: ['foundation_signin'],
   beforeTheGate: readBeforeTheGate(fileURLToPath(new URL('../../db/migrations/before-the-gate.json', import.meta.url))),
 };
 const FOUNDATION_PUBLIC_NAMES = new Set([...PUBLIC_WRAPPERS, ...ADOPTED_PUBLIC]);
@@ -249,11 +258,109 @@ function statementHeader(sql: string, at: number): string {
   return out;
 }
 
+// Rule 13's reader. Tokens of code that has been through readSql (comments gone, names masked), blankStrings and
+// blankDollarTags: so a body is plain SQL, a string is quotes around spaces, and a "quoted name" holds only letters,
+// digits and _. Same length as sql, so a string token's original text is sql.slice(start, end).
+type Tok = { t: string; kind: 'word' | 'name' | 'string' | 'num' | 'punct'; start: number; end: number };
+function tokens(text: string): Tok[] {
+  const out: Tok[] = [];
+  for (let i = 0; i < text.length;) {
+    const ch = text[i];
+    if (/\s/.test(ch)) { i++; continue; }
+    const q = quotedAt(text, i);
+    if (q && q.kind !== 'dollar') { out.push({ t: text.slice(i, q.end), kind: q.kind, start: i, end: q.end }); i = q.end; continue; }
+    if (/[A-Za-z_\u0080-￿]/.test(ch)) {
+      let j = i + 1; while (j < text.length && NAME_CHAR.test(text[j])) j++;
+      out.push({ t: text.slice(i, j), kind: 'word', start: i, end: j }); i = j; continue;
+    }
+    if (/[0-9]/.test(ch)) {
+      let j = i + 1; while (j < text.length && /[0-9.eE]/.test(text[j])) j++;
+      out.push({ t: text.slice(i, j), kind: 'num', start: i, end: j }); i = j; continue;
+    }
+    const two = text.slice(i, i + 2) === '::' ? '::' : ch;
+    out.push({ t: two, kind: 'punct', start: i, end: i + two.length }); i += two.length;
+  }
+  return out;
+}
+const isIdent = (k?: Tok) => !!k && (k.kind === 'word' || k.kind === 'name');
+const lower = (k?: Tok) => (k && isIdent(k) ? unquote(k.t) : '');
+// After these words a qualified name is always an object (a table, view, function, type or sequence), never a
+// column: so a qualifier that is not a declared schema is refused even if the same word is also used as a column.
+const OBJECT_BEFORE = new Set(['from', 'join', 'into', 'update', 'table', 'only', 'lateral', 'references', 'using',
+  'returns', 'setof', 'of', 'type', 'domain', 'sequence', 'view', 'function', 'procedure', 'routine', 'index',
+  'exists', 'inherits', 'aggregate']);
+// "from" that is not a from clause: extract(x from …), substring(… from …), trim(… from …), overlay, and
+// "is distinct from".
+const FROM_IN_CALL = new Set(['extract', 'substring', 'trim', 'overlay', 'position']);
+// The words that end a from clause (and from / join / using, which start one): a comma inside a from clause
+// separates tables, elsewhere it separates expressions. "as", "on", "and", "lateral" and the join words stay inside it.
+const CLAUSE_WORDS = new Set(['select', 'from', 'join', 'using', 'where', 'group', 'order', 'having', 'limit', 'offset',
+  'fetch', 'window', 'union', 'intersect', 'except', 'returning', 'values', 'set', 'into', 'with', 'begin', 'declare',
+  'perform', 'return', 'if', 'loop', 'then', 'else', 'when', 'do', 'for']);
+// The row a trigger or "on conflict" is writing: never a schema (and no migration may create a schema of that name).
+const ROW_RECORDS = new Set(['new', 'old', 'excluded']);
+// Functions whose string argument is an object name, and the reg* casts that read a string as one.
+const NAME_IN_STRING_CALLS = new Set(['nextval', 'currval', 'setval', 'to_regclass', 'to_regproc', 'to_regprocedure',
+  'to_regtype', 'to_regnamespace', 'to_regoper', 'to_regoperator', 'to_regcollation']);
+
+// Every schema-qualified object a file names, as [schema, shown name]: (a) a dotted name in the SQL, including
+// bodies, quoted and spaced; (b) a name inside a string that Postgres reads as an object name ('s.t'::regclass,
+// nextval('s.seq')). A two-part a.b is ambiguous (schema.object, or table-or-alias.column): it counts as a
+// schema reference when it can only be an object (after from/join/references/::…, before ( or %, in a from
+// list, or with three parts), and otherwise unless its first part is a name the file itself binds (an alias, a
+// table's own name, a CTE, a variable). The row records new, old and excluded are never schemas.
+function schemaReferences(sql: string, code: string): [string, string][] {
+  const toks = tokens(blankDollarTags(code));
+  const bound = new Set<string>(), refs: [string, string][] = [];
+  const firsts = new Set<number>();
+  for (let i = 0; i < toks.length; i++) {
+    if (!isIdent(toks[i])) continue;
+    const startsChain = toks[i + 1]?.t === '.' && toks[i - 1]?.t !== '.';
+    if (startsChain) firsts.add(i); else bound.add(lower(toks[i]));
+  }
+  const calls: string[] = [];             // per open parenthesis, the word before it ('' if none)
+  const clause: string[] = [''];          // per depth, the last clause word seen
+  for (let i = 0; i < toks.length; i++) {
+    const k = toks[i];
+    if (k.t === '(') { calls.push(lower(toks[i - 1])); clause.push(''); continue; }
+    if (k.t === ')') { calls.pop(); if (clause.length > 1) clause.pop(); continue; }
+    if (k.t === ';') { clause[clause.length - 1] = ''; continue; }
+    if (k.kind === 'word' && CLAUSE_WORDS.has(lower(k)) && toks[i - 1]?.t !== '.') clause[clause.length - 1] = lower(k);
+    // (b) names inside strings
+    if (k.kind === 'string') {
+      const prev = toks[i - 1], before = toks[i - 2];
+      const asName = (toks[i + 1]?.t === '::' && /^reg\w+$/i.test(lower(toks[i + 2])))
+        || (prev?.t === '(' && NAME_IN_STRING_CALLS.has(lower(before)));
+      const m = asName ? sql.slice(k.start + 1, k.end - 1).match(/^\s*("(?:[^"]|"")+"|[^\s."(]+)\s*\.\s*("(?:[^"]|"")+"|[^\s."(]+)/) : null;
+      if (m) refs.push([unquote(m[1]), `${unquote(m[1])}.${unquote(m[2])}`]);
+      continue;
+    }
+    if (!firsts.has(i)) continue;
+    // (a) a dotted name: a.b or a.b.c (a.b.* too)
+    const parts = [k];
+    let j = i;
+    while (toks[j + 1]?.t === '.' && (isIdent(toks[j + 2]) || toks[j + 2]?.t === '*')) { parts.push(toks[j + 2]); j += 2; }
+    if (parts.length < 2) continue;
+    const schema = lower(k);
+    if (ROW_RECORDS.has(schema)) continue;
+    const shown = parts.slice(0, 2).map((p) => (p.t === '*' ? '*' : unquote(p.t))).join('.');
+    const prev = lower(toks[i - 1]), next = toks[j + 1]?.t;
+    const fromInCall = prev === 'from' && (lower(toks[i - 2]) === 'distinct' || FROM_IN_CALL.has(calls[calls.length - 1] ?? ''));
+    const objectOnly = parts.length >= 3 || next === '(' || next === '%' || toks[i - 1]?.t === '::'
+      || (OBJECT_BEFORE.has(prev) && !fromInCall)
+      || (prev === 'as' && calls[calls.length - 1] === 'cast')
+      || (toks[i - 1]?.t === ',' && ['from', 'join', 'using'].includes(clause[clause.length - 1]));
+    if (objectOnly || !bound.has(schema)) refs.push([schema, shown]);
+  }
+  return refs;
+}
+
 export function fence(dir: string, policy: MigrationPolicy): { checked: number; skipped: string[]; failures: string[] } {
   const failures: string[] = [], skipped: string[] = [];
   const own = policy.own.map((s) => s.toLowerCase()).filter((s) => !MASTER_OWNED_SCHEMAS.includes(s));
   const publicNames = new Set((policy.publicNames ?? []).map((n) => n.toLowerCase()));
   const ownsPublic = !!policy.ownsPublic;
+  const reads = policy.reads.map((r) => r.toLowerCase());
   const owned = `what it owns (${[...own, ...(ownsPublic ? ['its public names'] : []), ...(publicNames.size ? ['its named public objects'] : [])].join(', ') || 'nothing'})`;
 
   // Inside = a schema it owns, a public name on its list, or (ownsPublic) any public name but the foundation's.
@@ -446,6 +553,17 @@ export function fence(dir: string, policy: MigrationPolicy): { checked: number; 
         fail(`uses "${m[1].toLowerCase().replace(/\s+/g, ' ')}" (the runner owns the transaction: a migration never commits, rolls back, or opens or ends its own)`);
     if (topLevelStatements(code).some((s) => /^\s*end\b/i.test(s)))
       fail('uses a top-level "end" (the runner owns the transaction: a migration never commits, rolls back, or opens or ends its own)');
+
+    // 13. Every schema it names, it owns, reads (policy.reads) or is a system schema (SYSTEM_SCHEMAS): a foreign
+    // key, a call in a body, a from / join / view / insert … select, a type, a cast, a trigger's function, a name in
+    // a string read as one (regclass, nextval). Public is rule 1's. Each name is reported once per file.
+    const declared = new Set([...own, ...reads, ...SYSTEM_SCHEMAS, 'public']);
+    const reported = new Set<string>();
+    for (const [schema, shown] of schemaReferences(sql, code)) {
+      if (declared.has(schema) || reported.has(shown)) continue;
+      reported.add(shown);
+      fail(`names ${shown}, but schema ${schema} is not one it owns or reads (own: ${own.join(', ') || 'none'}; reads: ${reads.join(', ') || 'none'}; system: ${SYSTEM_SCHEMAS.join(', ')}); declare it in the policy's reads if this reference is meant`);
+    }
   }
   return { checked, skipped, failures };
 }
