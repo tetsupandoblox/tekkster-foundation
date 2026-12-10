@@ -352,13 +352,24 @@ From now on `npm run db:foundation` also uses the foundation's own login when it
 
 **Then run both preflights.** *What to look for:* **every line green**, with the same migration-safety lines as after L3.
 
+**First, mark each app's `main` as it is now.** After the merge below, `main` pins 0.6.0, so it can no longer be the way back. A tag keeps the way back (it is a name for today's `main`, nothing else changes):
+
+```
+cd ~/tetsuapps/VehicleComparo && git tag before-migration-safety main
+cd ~/tetsuapps/MapsInteractiveFun && git tag before-migration-safety main
+```
+
+*What this does:* names each app's current `main` (which pins foundation 0.5.1 and its master-run runner) `before-migration-safety`, on this computer only. It writes nothing to the database and sends nothing to GitHub.
+*What to look for:* no output. `git tag -l before-migration-safety` in each folder prints the name.
+*Undo:* `git tag -d before-migration-safety`. Do not delete it while the handover stands.
+
 **Then, with your go, merge each app's branch to `main` and push.** That is an ordinary release of each app, and Vercel builds it. Boswell prepares it as its own step.
 
-**Undo after L4.** Run L3's undo (above). Until the handover is redone, every migration runs the old way, from `main`'s checkout, which still pins 0.5.1 and its master-run runner:
-- **Each app's migrations.** The new `db:migrate` refuses, with nothing applied: `… belongs to postgres, not <owner>_owner: the objects are not handed over …`. Run `git checkout main && npm install && npm run db:migrate` in that app's folder instead.
-- **The foundation's migrations.** The new `db:foundation` refuses the same way: `… foundation.applied_migrations belongs to postgres, not foundation_owner …`. It never falls back to master by itself. Run `git checkout main && npm install && npm run db:foundation` in either app's folder instead.
+**Undo after L4.** Run L3's undo (above). Until the handover is redone, every migration runs the old way, from the tag made just before the merge (`before-migration-safety`), which pins 0.5.1 and its master-run runner. `main` is not the way back: it pins 0.6.0 now.
+- **Each app's migrations.** The new `db:migrate` refuses, with nothing applied: `… belongs to postgres, not <owner>_owner: the objects are not handed over …`, and names the same way back. Run `git checkout before-migration-safety && npm install && npm run db:migrate` in that app's folder. A new migration file is written on that checkout, as the next number; copy it to the app's `main` afterwards so the files stay in step.
+- **The foundation's migrations.** The new `db:foundation` refuses the same way (`… foundation.applied_migrations belongs to postgres, not foundation_owner …`). It never falls back to master by itself. **No new foundation migration can be applied until the handover is redone**: a newer foundation migration ships only inside a newer package, and the old runner only has 0.5.1's own files. If you need the old runner anyway, `git checkout before-migration-safety && npm install && npm run db:foundation` in either app's folder re-applies only what 0.5.1 had, and so changes nothing new.
 
-The fingerprints stay in the ledgers; the old runners ignore them. Then `git checkout migration-safety && npm install` takes each app back to 0.6.0.
+The fingerprints stay in the ledgers; the old runners ignore them. Then `git checkout migration-safety && npm install` (or `main` once merged) takes each app back to 0.6.0.
 
 ### If something says no
 

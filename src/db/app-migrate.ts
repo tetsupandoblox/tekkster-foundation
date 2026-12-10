@@ -17,14 +17,19 @@ import {
   snapshotProblems, untilFromArgv,
 } from './run';
 
+// The point to go back to: each app's `main` as it was before L4's merge, tagged by the owner just before that merge
+// (docs/database.md, L4). `main` itself pins 0.6.0 once L4 has merged it, so it is not a way back (final fix wave 3, M1).
+export const WAY_BACK_TAG = 'before-migration-safety';
+
 // The ledger must be its owner role's: the state after the handover (L3). null when it is.
-// Until the handover is (re)done, the way back is main's checkout, whose 0.5.1 runner logs in as master. For the
-// foundation (db:foundation's deploy path, final re-review N5) that is db:foundation from an app's main.
+// Until the handover is (re)done, the way back is the tagged checkout, whose 0.5.1 runner logs in as master. For the
+// foundation (db:foundation's deploy path, final re-review N5) it can only run 0.5.1's own files: a newer foundation
+// migration ships inside a newer package, so none can be applied until the handover is redone.
 export function ledgerOwnerProblem(ledger: string, owner: string, actualOwner: string | undefined): string | null {
   if (actualOwner === `${owner}_owner`) return null;
   const wayBack = owner === 'foundation'
-    ? "run the foundation's migrations from an app's main: npm run db:foundation there is 0.5.1's, as master"
-    : "run this app's migrations from main";
+    ? `no new foundation migration can be applied until the handover is redone (the old runner only has 0.5.1's own files); to run db:foundation the old way anyway: in an app's folder, git checkout ${WAY_BACK_TAG} && npm install && npm run db:foundation`
+    : `run this app's migrations the old way: in its folder, git checkout ${WAY_BACK_TAG} && npm install && npm run db:migrate`;
   return `nothing applied: ${ledger} belongs to ${actualOwner ?? 'nobody (it does not exist)'}, not ${owner}_owner: the objects are not handed over (before live step L3, or after its undo). Until the handover is done, ${wayBack} (docs/database.md, "Undo after L4")`;
 }
 

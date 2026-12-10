@@ -106,7 +106,7 @@ test("N3: the app runner refuses when the ledger is still master's (before L3, o
     const opts = { dir, policy: { own: ['palimpath'], reads: [] }, owner: 'palimpath', ledger: 'palimpath_ops.applied_migrations', urlVar: 'TF_N3_URL' };
     const master = standIn('palimpath_deploy', 'postgres');
     await assert.rejects(applyAppMigrations({ ...opts, connect: master.connect }),
-      /^Error: nothing applied: palimpath_ops\.applied_migrations belongs to postgres, not palimpath_owner: the objects are not handed over .*run this app's migrations from main/);
+      /^Error: nothing applied: palimpath_ops\.applied_migrations belongs to postgres, not palimpath_owner: the objects are not handed over .*run this app's migrations the old way.*before-migration-safety/);
     assert.equal(master.calls.length, 2, 'who am I, whose is the ledger: then nothing');
     // Control: handed over, it goes on (to the ledger read).
     const handed = standIn('palimpath_deploy', 'palimpath_owner');
@@ -121,7 +121,7 @@ test("N5: db:foundation's deploy path refuses the same way, and names the founda
     const err = await applyFoundationAsDeploy({ version: '0.6.0', connect: master.connect }).then(() => null, (e: Error) => e);
     assert.ok(err, 'refused');
     assert.match(err.message, /^nothing applied: foundation\.applied_migrations belongs to postgres, not foundation_owner: the objects are not handed over/);
-    assert.match(err.message, /run the foundation's migrations from an app's main: npm run db:foundation there is 0\.5\.1's, as master/);
+    assert.match(err.message, /no new foundation migration can be applied until the handover is redone.*git checkout before-migration-safety && npm install && npm run db:foundation/);
     assert.equal(master.calls.length, 2);
     const handed = standIn('foundation_deploy', 'foundation_owner');
     await assert.rejects(applyFoundationAsDeploy({ version: '0.6.0', connect: handed.connect }), /PAST THE GUARD/);

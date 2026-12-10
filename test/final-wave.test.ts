@@ -308,7 +308,7 @@ test("I2: the apps' two suites alone are enough: the foundation's is built in", 
 import { ledgerOwnerProblem } from '../src/db/app-migrate.ts';
 test('M8: the runner refuses unless its ledger belongs to its owner role, naming the way back', () => {
   assert.equal(ledgerOwnerProblem('ops.applied_migrations', 'vehiclecomparo', 'vehiclecomparo_owner'), null);
-  assert.match(ledgerOwnerProblem('ops.applied_migrations', 'vehiclecomparo', 'postgres')!, /^nothing applied: ops\.applied_migrations belongs to postgres, not vehiclecomparo_owner: .*after its undo.*from main/);
+  assert.match(ledgerOwnerProblem('ops.applied_migrations', 'vehiclecomparo', 'postgres')!, /^nothing applied: ops\.applied_migrations belongs to postgres, not vehiclecomparo_owner: .*after its undo.*before-migration-safety/);
   assert.match(ledgerOwnerProblem('ops.applied_migrations', 'vehiclecomparo', undefined)!, /belongs to nobody/);
   assert.match(ledgerOwnerProblem('ops.applied_migrations', 'vehiclecomparo', 'palimpath_owner')!, /not vehiclecomparo_owner/);
 });

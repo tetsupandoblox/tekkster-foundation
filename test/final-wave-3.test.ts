@@ -81,3 +81,34 @@ test('M3: the phrasebook and the command say "brief locks" between the windows, 
   const cli = readFileSync(new URL('../src/db/roles-cli.ts', import.meta.url), 'utf8');
   assert.match(cli, /25 to 30 seconds, signed-in visitors of both sites wait; between those, only brief locks/);
 });
+
+// ---- M1: the way back after L4's merge is a fixed, named point, not main ----
+
+test("M1: the runner's refusal names the tag that marks main before L4's merge (main pins 0.6.0 after it), for apps and the foundation", async () => {
+  const { ledgerOwnerProblem, WAY_BACK_TAG } = await import('../src/db/app-migrate.ts');
+  assert.equal(WAY_BACK_TAG, 'before-migration-safety');
+  const app = ledgerOwnerProblem('ops.applied_migrations', 'vehiclecomparo', 'postgres')!;
+  assert.match(app, /git checkout before-migration-safety && npm install && npm run db:migrate/);
+  const fnd = ledgerOwnerProblem('foundation.applied_migrations', 'foundation', 'postgres')!;
+  assert.match(fnd, /git checkout before-migration-safety/);
+  assert.match(fnd, /no new foundation migration can be applied until the handover is redone/);
+  for (const m of [app, fnd]) {
+    assert.match(m, /docs\/database\.md, "Undo after L4"/);
+    assert.doesNotMatch(m, /from main\b|git checkout main/, 'main pins 0.6.0 once L4 has merged it');
+  }
+});
+
+test('M1: the phrasebook tags main before the merge, and the undo after L4 uses the tag, never main', () => {
+  const doc = readFileSync(new URL('../docs/database.md', import.meta.url), 'utf8');
+  const l4 = doc.slice(doc.indexOf('### L4.'), doc.indexOf('### If something says no'));
+  const merge = l4.indexOf('**Then, with your go, merge');
+  const undo = l4.indexOf('**Undo after L4.**');
+  assert.ok(merge > 0 && undo > merge);
+  const undoText = l4.slice(undo);
+  const tag = l4.indexOf('git tag before-migration-safety main');
+  assert.ok(tag > 0 && tag < merge, 'main is tagged first, before the merge moves it');
+  assert.match(l4.slice(0, merge), /cd ~\/tetsuapps\/MapsInteractiveFun && git tag before-migration-safety main/, 'in both apps');
+  assert.match(undoText, /git checkout before-migration-safety && npm install && npm run db:migrate/);
+  assert.match(undoText, /no new foundation migration/i);
+  assert.doesNotMatch(undoText, /git checkout main/);
+});
