@@ -9,10 +9,17 @@
 // Never prints an address: every error goes through describeDbError.
 import { connectTo, describeDbError, envValue } from './connect';
 import { fence, type MigrationPolicy } from './fence';
+import { LEDGER_OWNER_SQL } from './roles';
 import {
   afterFileProblem, appOptionsProblem, beforeTheGateProblems, deployAddressProblem, fileStepSql, fingerprintProblemsIn, planMigrations, snapshotOf,
   snapshotProblems, untilFromArgv,
 } from './run';
+
+// The ledger must be its owner role's: the state after the handover (L3). null when it is.
+export function ledgerOwnerProblem(ledger: string, owner: string, actualOwner: string | undefined): string | null {
+  if (actualOwner === `${owner}_owner`) return null;
+  return `nothing applied: ${ledger} belongs to ${actualOwner ?? 'nobody (it does not exist)'}, not ${owner}_owner: the objects are not handed over (before live step L3, or after its undo). Until the handover is done, run this app's migrations from main (docs/database.md, "Undo after L4")`;
+}
 
 export async function applyAppMigrations(opts: {
   dir: string; policy: MigrationPolicy; owner: string;
@@ -43,6 +50,12 @@ export async function applyAppMigrations(opts: {
     // 3. And the database agrees.
     const who = (await db.query('select current_user as u')).rows[0].u as string;
     if (who !== deploy) throw new Error(`nothing applied: logged in as ${who}, not ${deploy}`);
+    // 3b. The objects are handed over (final review M8): this runner is for after L3. Before L3, or after an undo,
+    // the ledger is master's again, and the owner role would meet master's objects half-way through a file.
+    const [ledgerSchema, ledgerTable] = opts.ledger.split('.');
+    const ledgerOwner = (await db.query(LEDGER_OWNER_SQL, [ledgerSchema, ledgerTable])).rows[0]?.o as string | undefined;
+    const notHanded = ledgerOwnerProblem(opts.ledger, opts.owner, ledgerOwner);
+    if (notHanded) throw new Error(notHanded);
 
     // 4. The applied files are still the files that were applied, and every file the gate skipped as before the
     // gate is among them (the runner never applies a file the gate didn't judge).

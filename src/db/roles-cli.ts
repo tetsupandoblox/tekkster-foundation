@@ -3,22 +3,27 @@
 // and the owner runs, from that app's folder:
 //   npm run db:roles -- setup                         L1: roles, sign-in chokepoints, ledgers, start-locked defaults
 //   npm run db:roles -- new-password palimpath_deploy one deploy login's password, shown once
-//   npm run db:roles -- handover                      L3: ownership to the owner roles (undo: npm run db:roles -- undo)
-//   npm run db:roles -- fingerprint palimpath         L4: the ledger's fingerprints, from the files on disk
+//   npm run db:roles -- handover . ../MapsInteractiveFun   L3, from VehicleComparo's folder: ownership to the owner
+//                                                     roles, checked before and after with both apps' probes
+//                                                     (src/db/verified-handover.ts); undo: npm run db:roles -- undo
+//   npm run db:roles -- fingerprint palimpath         L4, from that owner's own app folder: the ledger's fingerprints
 // --scratch rehearses on the scratch database (openScratch: refuses anything that looks live), inside one
 // transaction that is ALWAYS rolled back. Without it: SUPABASE_DB_URL, only when it names the same project as
 // the app (liveTargetProblem), only on Supabase, and only after the owner types the word go. Each command is
 // one transaction: it applies completely or not at all. Never prints an address: errors go through
-// describeDbError, and new-password's paste line is shown only to a person at a terminal.
+// describeDbError, and new-password's paste line is shown only in a terminal.
+import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { realpathSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createInterface } from 'node:readline/promises';
 import type pg from 'pg';
 import { OWNERSHIP } from '../../db/roles/ownership';
 import { connectTo, describeDbError, envValue, FOUNDATION_DIR } from './connect';
-import { confirmLiveProblem, deployAddress, fingerprintRows, handoverSql, LEDGER_OWNER_SQL, newPasswordProblem, onSupabaseProblem, parseRolesArgs, passwordSql, runAsOneTransaction, setupSql, undoSql, type Owner, type RolesArgs } from './roles';
+import { appOwnerOfPackage, confirmLiveProblem, deployAddress, fingerprintFolderProblem, fingerprintRows, gitDriftProblem, handoverSql, LEDGER_OWNER_SQL, LIVE_LOCK_TIMEOUT, newPasswordProblem, onSupabaseProblem, parseRolesArgs, passwordSql, runAsOneTransaction, setupSql, undoSql, type Owner, type RolesArgs } from './roles';
 import { liveTargetProblem, openScratch } from './scratch';
+import { suitesProblem, verifyHandover, type HandoverSuite, type SnapshotFn } from './verified-handover';
 
 const optionalEnv = (name: string): string | undefined => { try { return envValue(name); } catch { return undefined; } };
 
@@ -29,16 +34,58 @@ const dirOf = (owner: Owner) => (owner === 'foundation' ? FOUNDATION_DIR : 'supa
 // The variable each deploy login's address goes in (design §5.6).
 const variableFor = (role: string) => (role === 'foundation_deploy' ? 'FOUNDATION_MIGRATE_DATABASE_URL' : 'MIGRATE_DATABASE_URL');
 
-async function statementsFor(args: RolesArgs, db: pg.Client): Promise<{ sql: string[]; params?: unknown[][]; secret?: string }> {
+// The package name of the folder db:roles runs in (an app's, or the foundation's own).
+export function packageNameOf(dir: string): string | undefined {
+  try { return JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')).name; } catch { return undefined; }
+}
+
+// handover's app folders: each one's probes, from its own scripts/snapshot-probes.ts (export HANDOVER_SUITE). Read
+// from the disk, never fetched. Refuses a folder that isn't one of the apps, or whose suite names another owner.
+export async function loadSuites(folders: string[]): Promise<HandoverSuite[]> {
+  const out: HandoverSuite[] = [];
+  for (const f of folders) {
+    const dir = resolve(f);
+    const owner = appOwnerOfPackage(packageNameOf(dir));
+    if (!owner) throw new Error(`handover refused, nothing written: ${f} is not one of the apps' folders (no package.json naming palimpath or vehiclecomparo)`);
+    const file = join(dir, 'scripts', 'snapshot-probes.ts');
+    if (!existsSync(file)) throw new Error(`handover refused, nothing written: ${f} has no scripts/snapshot-probes.ts (its probes)`);
+    const suite = (await import(pathToFileURL(file).href)).HANDOVER_SUITE as HandoverSuite | undefined;
+    if (!suite) throw new Error(`handover refused, nothing written: ${f}'s scripts/snapshot-probes.ts exports no HANDOVER_SUITE (that app's foundation 0.6.0 upgrade adds it)`);
+    if (suite.owner !== owner) throw new Error(`handover refused, nothing written: ${f} is ${owner}'s folder, but its probes say they are ${suite.owner}'s`);
+    out.push(suite);
+  }
+  return out;
+}
+
+const runGit = (args: string[]) => execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+
+export interface CommandOptions {
+  suites?: HandoverSuite[];           // handover: the apps' probes (the foundation's are added)
+  snapshotFn?: SnapshotFn;            // tests replace the real snapshot
+  cwdPackage?: string;                // fingerprint: the package name of the folder it runs in
+  git?: (args: string[]) => string;   // fingerprint: tests replace git
+  notes?: string[];                   // filled with what the command checked, to show after it commits
+}
+
+async function statementsFor(args: RolesArgs, db: pg.Client, o: CommandOptions): Promise<{ sql: string[]; params?: unknown[][]; secret?: string }> {
   switch (args.command) {
     case 'setup': return { sql: setupSql() };
-    case 'handover': return { sql: handoverSql(OWNERSHIP) };
+    case 'handover': {
+      // Inside the transaction, before the real statements: the trial handovers and their before-and-after probes.
+      const lines = await verifyHandover(db, { map: OWNERSHIP, suites: o.suites ?? [], showValues: args.scratch, snapshotFn: o.snapshotFn });
+      o.notes?.push(...lines);
+      return { sql: handoverSql(OWNERSHIP) };
+    }
     case 'undo': return { sql: undoSql(OWNERSHIP) };
     case 'new-password': {
       const secret = randomBytes(32).toString('hex');
       return { sql: [passwordSql(args.role, secret)], secret };
     }
     case 'fingerprint': {
+      const wrongFolder = fingerprintFolderProblem(args.owner, o.cwdPackage);
+      if (wrongFolder) throw new Error(wrongFolder);
+      const drift = gitDriftProblem(dirOf(args.owner), o.git ?? runGit);
+      if (drift) throw new Error(drift);
       const ledger = OWNERSHIP.ledgers[args.owner];
       // After the handover the ledger is the owner's (master no longer has rights on it): act as the owner.
       const owner = (await db.query(LEDGER_OWNER_SQL, ledger.split('.'))).rows[0]?.o as string | undefined;
@@ -57,9 +104,11 @@ async function statementsFor(args: RolesArgs, db: pg.Client): Promise<{ sql: str
 // The one door every db:roles command goes through: its statements are planned and then run by
 // runAsOneTransaction, so each command applies completely or not at all (design Review Focus 5). Exported so
 // a test can prove that no command bypasses it.
-export async function runRolesCommand(args: RolesArgs, db: pg.Client): Promise<{ done: number; secret?: string }> {
-  return runAsOneTransaction(db, () => statementsFor(args, db), {
+export async function runRolesCommand(args: RolesArgs, db: pg.Client, o: CommandOptions = {}): Promise<{ done: number; secret?: string }> {
+  return runAsOneTransaction(db, () => statementsFor(args, db, o), {
     rollbackAtEnd: args.scratch,
+    // On scratch too, so the rehearsal runs what live runs (final review M1).
+    lockTimeout: LIVE_LOCK_TIMEOUT,
     // Never repeat a password statement: its text holds the verifier.
     describe: (i, sql) => (args.command === 'new-password' ? 'the password statement' : `statement ${i + 1} (${sql.split('\n')[0].slice(0, 80)})`),
     failed: (what, e) => new Error(`${what} failed: ${describeDbError(e)}`),
@@ -79,6 +128,18 @@ async function confirmLive(command: string): Promise<boolean> {
 async function main() {
   const args = parseRolesArgs(process.argv.slice(2));
   if ('problem' in args) { console.error(`❌ ${args.problem}`); process.exitCode = 1; return; }
+
+  // Everything that can be refused without the database is refused before connecting (and before asking go).
+  const opts: CommandOptions = { notes: [], cwdPackage: packageNameOf('.') };
+  if (args.command === 'fingerprint') {
+    const wrongFolder = fingerprintFolderProblem(args.owner, opts.cwdPackage);
+    if (wrongFolder) { console.error(`❌ ${wrongFolder}`); process.exitCode = 1; return; }
+  }
+  if (args.command === 'handover') {
+    try { opts.suites = await loadSuites(args.apps); } catch (e) { console.error(`❌ ${(e as Error).message}`); process.exitCode = 1; return; }
+    const missing = suitesProblem(OWNERSHIP, opts.suites);
+    if (missing) { console.error(`❌ handover refused, nothing written: ${missing}`); process.exitCode = 1; return; }
+  }
 
   let db: pg.Client;
   let masterUrl: string | undefined;
@@ -102,7 +163,9 @@ async function main() {
     const notSupabase = await onSupabaseProblem(db);
     if (notSupabase) throw new Error(`nothing written: ${notSupabase}`);
     if (!args.scratch && !(await confirmLive(args.command))) { console.log('Nothing written (go was not typed).'); return; }
-    const { done, secret } = await runRolesCommand(args, db);
+    if (args.command === 'handover') console.log('Checking first: every probe of the foundation and both apps, before and after a trial handover (a few minutes; the sites may pause meanwhile)...');
+    const { done, secret } = await runRolesCommand(args, db, opts);
+    for (const n of opts.notes ?? []) console.log(`   ✅ ${n}`);
     if (args.scratch) {
       console.log(`✅ rehearsed on scratch: ${args.command}, ${done} statement(s) ran, then all rolled back (scratch is unchanged).`);
       if (secret) console.log('   (a rehearsal password was set and rolled back: nothing to paste)');
@@ -120,5 +183,11 @@ async function main() {
 
 // Run only when started as the command, not when a test imports runRolesCommand.
 if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
-  main().catch((e) => { console.error(`❌ ${describeDbError(e)}`); process.exitCode = 1; });
+  main().catch((e) => {
+    const said = describeDbError(e);
+    console.error(`❌ ${said}`);
+    // A lock timeout (final review M1): something else was using those tables for more than 5 seconds.
+    if (/lock timeout/i.test(said)) console.error('   Nothing was written: something else was busy with those tables. Wait a minute, then run the same command again.');
+    process.exitCode = 1;
+  });
 }

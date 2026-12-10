@@ -477,7 +477,8 @@ test('fingerprintRows: refuses when an applied file is missing, or an existing f
 
 test('parseRolesArgs: the five commands, --scratch, and new-password names a deploy login', () => {
   assert.deepEqual(parseRolesArgs(['setup']), { command: 'setup', scratch: false });
-  assert.deepEqual(parseRolesArgs(['handover', '--scratch']), { command: 'handover', scratch: true });
+  assert.deepEqual(parseRolesArgs(['handover', '--scratch']), { command: 'handover', scratch: true, apps: [] });
+  assert.deepEqual(parseRolesArgs(['handover', '.', '../MapsInteractiveFun']), { command: 'handover', scratch: false, apps: ['.', '../MapsInteractiveFun'] });
   assert.deepEqual(parseRolesArgs(['--scratch', 'undo']), { command: 'undo', scratch: true });
   assert.deepEqual(parseRolesArgs(['fingerprint', 'palimpath']), { command: 'fingerprint', owner: 'palimpath', scratch: false });
   assert.deepEqual(parseRolesArgs(['new-password', 'vehiclecomparo_deploy']), { command: 'new-password', role: 'vehiclecomparo_deploy', scratch: false });
@@ -544,13 +545,19 @@ function ledgerRecorder(failOnWrite?: number) {
   } } as never };
 }
 const COMMANDS: RolesArgs[] = [
-  { command: 'setup', scratch: false }, { command: 'handover', scratch: false }, { command: 'undo', scratch: false },
+  { command: 'setup', scratch: false }, { command: 'handover', scratch: false, apps: [] }, { command: 'undo', scratch: false },
   { command: 'new-password', role: 'palimpath_deploy', scratch: false }, { command: 'fingerprint', owner: 'foundation', scratch: false },
 ];
+// The handover's check is given stand-in probes for all three owners (each answers the same before and after), and
+// fingerprint is run as if from an app folder whose files match git (its folder and git guards have their own tests).
+const STAND_IN = (owner: 'foundation' | 'palimpath' | 'vehiclecomparo') => ({ owner, people: { owner: 'o@x.example.com', admin: 'a@x.example.com', member: 'm@x.example.com', stranger: 's@x.example.com' },
+  world: async () => {}, probes: [{ name: `${owner} probe`, visitor: 'server' as const, sql: 'select 1' }] });
+const DISPATCH_OPTS = { suites: [STAND_IN('foundation'), STAND_IN('palimpath'), STAND_IN('vehiclecomparo')], snapshotFn: async () => ({ p: [{ r: true }] }),
+  cwdPackage: 'vehiclecomparo', git: () => '' };
 for (const args of COMMANDS) {
   test(`db:roles ${args.command}, through its real dispatch, is one begin...commit with every write inside`, async () => {
     const r = ledgerRecorder();
-    const out = await runRolesCommand(args, r.db);
+    const out = await runRolesCommand(args, r.db, DISPATCH_OPTS);
     const begin = r.calls.indexOf('begin');
     const commit = r.calls.lastIndexOf('commit');
     assert.equal(begin, 0, 'begin is the first thing sent');
@@ -568,12 +575,12 @@ for (const args of COMMANDS) {
 for (const args of COMMANDS) {
   test(`db:roles ${args.command}, through its real dispatch: a failure on the last statement rolls back and commits nothing`, async () => {
     const ok = ledgerRecorder();
-    const n = (await runRolesCommand(args, ok.db)).done;
+    const n = (await runRolesCommand(args, ok.db, DISPATCH_OPTS)).done;
     // Calls so far: the planning reads (fingerprint has 2), begin, search_path, then n statements: the last is the nth after those.
     const lastStatement = ok.calls.length - 1; // 1-based position of the final statement (commit is the very last call)
     assert.ok(n > 0);
     const bad = ledgerRecorder(lastStatement);
-    await assert.rejects(runRolesCommand(args, bad.db), /failed|boom/);
+    await assert.rejects(runRolesCommand(args, bad.db, DISPATCH_OPTS), /failed|boom/);
     assert.equal(control(bad.calls, 'commit'), 0);
     assert.equal(bad.calls.at(-1), 'rollback');
   });

@@ -335,8 +335,34 @@ const ADOPTED_UNBRIDGE = `do $unadopted$
 ${ADOPTED_LOOP(` then
         execute format('revoke execute on function %s from palimpath_owner, vehiclecomparo_owner', p);`)} $unadopted$`;
 
+// The handover's first statement (final review I1): a precondition, not an ordering. After the handover
+// foundation.current_email() and foundation.forget_sign_in() belong to foundation_owner, which has no right on the
+// sign-in records: only 0006's bodies (which ask the master-owned chokepoints) keep working. Run before 0006 (L3
+// before L2), every guest of both apps would be locked out of sign-in. So it refuses unless what 0006 makes is
+// really there: both chokepoints, foundation_owner's right to run them, and the two bodies that call them. It reads
+// the function bodies, not the ledger: a ledger row says a file ran, the body says what the database does now.
+export const HANDOVER_PRECONDITION = `do $precondition$
+declare
+  who text := (select p.prosrc from pg_proc p where p.oid = to_regprocedure('foundation.current_email()'));
+  leaving text := (select p.prosrc from pg_proc p where p.oid = to_regprocedure('foundation.forget_sign_in()'));
+begin
+  if to_regprocedure('foundation_signin.my_verified_email()') is null
+     or to_regprocedure('foundation_signin.forget_sign_in_records(uuid, text)') is null
+     or to_regrole('foundation_owner') is null then
+    raise exception 'db:roles handover refused, nothing written: the sign-in chokepoints or the owner roles do not exist yet. Run L1 first (npm run db:roles -- setup)';
+  end if;
+  if not has_function_privilege('foundation_owner', 'foundation_signin.my_verified_email()', 'execute')
+     or not has_function_privilege('foundation_owner', 'foundation_signin.forget_sign_in_records(uuid, text)', 'execute') then
+    raise exception 'db:roles handover refused, nothing written: foundation_owner may not run the sign-in chokepoints. Run L1 again (npm run db:roles -- setup)';
+  end if;
+  if who is null or position('foundation_signin.my_verified_email' in who) = 0
+     or leaving is null or position('foundation_signin.forget_sign_in_records' in leaving) = 0 then
+    raise exception 'db:roles handover refused, nothing written: foundation migration 0006 has not run here (current_email and forget_sign_in still read the sign-in records themselves, which they could not do after the handover). Run L2 first (npm run db:foundation)';
+  end if;
+end $precondition$`;
+
 export function handoverSql(map: OwnershipMap): string[] {
-  return [...entriesSql(map, (o) => `${o}_owner`), ...CHOKEPOINT_BRIDGE, ...ADOPTED_BRIDGE];
+  return [HANDOVER_PRECONDITION, ...entriesSql(map, (o) => `${o}_owner`), ...CHOKEPOINT_BRIDGE, ...ADOPTED_BRIDGE];
 }
 
 // Master may step into each owner but doesn't inherit its rights, and changing an owned object's owner needs
@@ -395,9 +421,10 @@ export function deployAddress(masterUrl: string, role: string, password: string)
   return u.toString();
 }
 
-// Every live command asks the owner to type go. The answer must come from a person at a keyboard: with no terminal
-// on standard input the question can't be answered (the shell an agent runs commands in has none, so a ! line in
-// Claude Code would wait forever, tried 10 Dec 2026), and "echo go |" would answer it with no one deciding.
+// Every live command asks the owner to type go. The answer must come from a terminal: with no terminal on standard
+// input the question can't be answered (the shell an agent runs commands in has none, so a ! line in Claude Code
+// would wait forever, tried 10 Dec 2026), and "echo go |" would answer it with nothing asked. This is an accident
+// guard, not a lock: a program that fakes a terminal (script, expect) could still answer it.
 export function confirmLiveProblem(o: { stdinIsTTY: boolean | undefined }): string | null {
   if (o.stdinIsTTY === true) return null;
   return 'nothing written: a live db:roles command asks you to type go, so it runs only in a terminal you are typing in: run it in your own terminal';
@@ -417,15 +444,23 @@ export function newPasswordProblem(o: { scratch: boolean; isTTY: boolean | undef
 // applies completely or not at all (design §8). Kept apart from the command line so a test can watch the
 // statements go by. `plan` runs inside the transaction (fingerprint reads the ledger there); `describe` names a
 // failed statement for the error (never repeat a password statement: its text holds the verifier).
+// opts.lockTimeout (live commands, final review M1): the handover's "alter … owner" waits for every table it moves.
+// Behind a long query it would wait, and every visitor's query would queue behind IT. With a lock timeout it gives
+// up instead (the whole command rolls back, nothing written) and the owner simply runs it again.
+export const LIVE_LOCK_TIMEOUT = '5s';
 export async function runAsOneTransaction(
   db: Pick<pg.Client, 'query'>,
   plan: () => Promise<{ sql: string[]; params?: unknown[][]; secret?: string }>,
-  opts: { rollbackAtEnd: boolean; describe: (index: number, sql: string) => string; failed: (what: string, e: unknown) => Error },
+  opts: { rollbackAtEnd: boolean; describe: (index: number, sql: string) => string; failed: (what: string, e: unknown) => Error; lockTimeout?: string },
 ): Promise<{ done: number; secret?: string }> {
   await db.query('begin');
   let done = 0;
   try {
     await db.query("set local search_path = ''");
+    if (opts.lockTimeout !== undefined) {
+      if (!/^\d+(ms|s)$/.test(opts.lockTimeout)) throw new Error(`runAsOneTransaction: lockTimeout ${JSON.stringify(opts.lockTimeout)} must look like 5s or 500ms`);
+      await db.query(`set local lock_timeout = '${opts.lockTimeout}'`);
+    }
     const p = await plan();
     for (const [i, sql] of p.sql.entries()) {
       try {
@@ -482,22 +517,65 @@ export const LEDGER_OWNER_SQL = `select pg_get_userbyid(c.relowner) as o from pg
 // ---- the command line ----
 
 export type RolesArgs =
-  | { command: 'setup' | 'handover' | 'undo'; scratch: boolean }
+  | { command: 'setup' | 'undo'; scratch: boolean }
+  | { command: 'handover'; scratch: boolean; apps: string[] }
   | { command: 'fingerprint'; owner: Owner; scratch: boolean }
   | { command: 'new-password'; role: string; scratch: boolean };
 
-export const ROLES_USAGE = 'db:roles <setup | handover | undo | fingerprint OWNER | new-password ROLE> [--scratch]';
+export const ROLES_USAGE = 'db:roles <setup | handover APP-FOLDER... | undo | fingerprint OWNER | new-password ROLE> [--scratch]';
 
 export function parseRolesArgs(argv: string[]): RolesArgs | { problem: string } {
   const scratch = argv.includes('--scratch');
   const rest = argv.filter((a) => a !== '--scratch');
+  const flags = rest.filter((a) => a.startsWith('--'));
+  if (flags.length) return { problem: `unexpected ${flags.join(' ')}: ${ROLES_USAGE}` };
   const [command, arg, ...extra] = rest;
-  if (extra.length || rest.some((a) => a.startsWith('--'))) return { problem: `unexpected ${extra.concat(rest.filter((a) => a.startsWith('--'))).join(' ')}: ${ROLES_USAGE}` };
-  if (command === 'setup' || command === 'handover' || command === 'undo')
+  // handover names the app folders whose probes it asks before and after (src/db/verified-handover.ts).
+  if (command === 'handover') return { command, scratch, apps: rest.slice(1) };
+  if (extra.length) return { problem: `unexpected ${extra.join(' ')}: ${ROLES_USAGE}` };
+  if (command === 'setup' || command === 'undo')
     return arg === undefined ? { command, scratch } : { problem: `${command} takes no name: ${ROLES_USAGE}` };
   if (command === 'fingerprint')
     return (OWNERS as readonly string[]).includes(arg ?? '') ? { command, owner: arg as Owner, scratch } : { problem: `fingerprint needs an owner (${OWNERS.join(', ')}): ${ROLES_USAGE}` };
   if (command === 'new-password')
     return OWNERS.some((o) => arg === `${o}_deploy`) ? { command, role: arg!, scratch } : { problem: `new-password needs a deploy login (${OWNERS.map((o) => `${o}_deploy`).join(', ')}): ${ROLES_USAGE}` };
   return { problem: ROLES_USAGE };
+}
+
+// ---- which folder (final review I5) ----
+
+// Each app owner's package name, and the folder its checkout lives in under ~/tetsuapps.
+export const APP_HOMES: Record<Exclude<Owner, 'foundation'>, { pkg: string; folder: string }> = {
+  palimpath: { pkg: 'palimpath', folder: 'MapsInteractiveFun' },
+  vehiclecomparo: { pkg: 'vehiclecomparo', folder: 'VehicleComparo' },
+};
+// The owner whose app this folder is, from its package name (null: not one of the apps).
+export function appOwnerOfPackage(pkgName: string | undefined): Owner | null {
+  for (const [o, h] of Object.entries(APP_HOMES)) if (h.pkg === pkgName) return o as Owner;
+  return null;
+}
+
+// fingerprint <owner> reads that owner's migration files from the folder it is run in (the foundation's come with
+// the installed package, so from either app). Run from the other app's folder it would read the wrong files.
+export function fingerprintFolderProblem(owner: Owner, pkgName: string | undefined): string | null {
+  if (owner === 'foundation') return null;
+  if (appOwnerOfPackage(pkgName) === owner) return null;
+  return `nothing fingerprinted: fingerprint ${owner} reads ${owner}'s migration files, so it runs from its own folder: cd ~/tetsuapps/${APP_HOMES[owner as keyof typeof APP_HOMES].folder} (this folder is ${pkgName ? `the package ${JSON.stringify(pkgName)}` : 'not an app'})`;
+}
+
+// ---- the files match git (final review M6) ----
+
+// fingerprint records the files as they are on disk. Where those files are a git checkout's, they must be exactly
+// what git holds at this commit: nothing edited, nothing staged, nothing new and untracked. Where they are not
+// tracked by any git checkout (the foundation's files inside an installed package), they are what npm installed
+// from the pinned release tag, and there is no checkout to compare: null, and the caller says so.
+export function gitDriftProblem(dir: string, git: (args: string[]) => string): string | null {
+  let tracked: string;
+  try { tracked = git(['-C', dir, 'ls-files', '--', '.']).trim(); } catch { return null; }
+  if (!tracked) return null;
+  // Porcelain lines are "XY path", the path from the checkout's top: show only the file name.
+  const files = git(['-C', dir, 'status', '--porcelain', '--untracked-files=all', '--', '.']).split('\n').filter((l) => l.trim())
+    .map((l) => l.slice(3).trim().split('/').pop()!);
+  if (!files.length) return null;
+  return `nothing fingerprinted: the migration files differ from git (${files.slice(0, 4).join(', ')}${files.length > 4 ? ` and ${files.length - 4} more` : ''}). Fingerprints must describe the committed files: commit or undo the change first`;
 }

@@ -10,6 +10,7 @@ export { deployAddressProblem, fingerprintProblems, planMigrations, sha256Of, ty
 export { connectFromEnv, connectTo, describeDbError, envValue, FOUNDATION_DIR, SUPABASE_CA_FILE } from './connect';
 export { addMadeUpSignIn, liveTargetProblem, looksLive, openScratch, projectRefOf, scratchProjectProblem, type ScratchFacts } from './scratch';
 export {
-  deployAddress, fingerprintRows, handoverSql, loginPasswordSql, onSupabaseProblem, OWNERS, pairSql, passwordSql, runAsOneTransaction, setupSql, splitSql, undoSql, type Owner, type OwnershipMap,
+  appOwnerOfPackage, APP_HOMES, deployAddress, fingerprintFolderProblem, fingerprintRows, gitDriftProblem, HANDOVER_PRECONDITION, handoverSql, LIVE_LOCK_TIMEOUT, loginPasswordSql, onSupabaseProblem, OWNERS, pairSql, passwordSql, runAsOneTransaction, setupSql, splitSql, undoSql, type Owner, type OwnershipMap,
 } from './roles';
 export { OWNERSHIP } from '../../db/roles/ownership';
+export { FOUNDATION_SUITE, requiredSuiteOwners, suitesProblem, verifyHandover, type HandoverSuite, type SnapshotFn, type VerifyOptions } from './verified-handover';

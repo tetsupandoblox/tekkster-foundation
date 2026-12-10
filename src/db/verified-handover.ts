@@ -1,0 +1,126 @@
+// The self-verifying handover (migration-safety design §7, §8 L3; final review I2). Before the real handover
+// commits, every probe of the foundation AND of each app is asked twice on this very database, inside the
+// handover's own transaction: once before the objects move, once after. Any difference, any error, or a
+// before-answer that says nothing (a hollow world) stops the whole command: nothing is written, and the differing
+// probe is named.
+//
+// How, for each suite (the foundation's own, then each app's), inside one savepoint that is always rolled back:
+//   1. any owner on the guest list who isn't one of the suite's made-up people steps down to admin (the apps allow
+//      exactly one owner, and on live the real owner is there), then the suite builds its made-up world;
+//   2. its probes are asked (before);
+//   3. the handover's statements run;
+//   4. its probes are asked again (after);
+//   5. roll back to the savepoint: the made-up world AND that trial handover are gone, and the locks they took go too.
+// Only when every suite is identical does the real handover run, the same statements on the same database, in the
+// same transaction, and commit. A trial handover is the real one's twin, so what was checked is what commits.
+//
+// Which suites are required: the foundation's always, and one for every app owner that has entries in the map
+// being handed over. The live map (db/roles/ownership.ts) has both apps, so a live handover needs both apps'
+// probes: db:roles reads each from that app's own folder (scripts/snapshot-probes.ts, export HANDOVER_SUITE),
+// named on the command line. Never fetched from anywhere.
+//
+// Never prints a value on live: the answers hold real guests' names and addresses. Only probe names (and, on
+// scratch, the values) are shown.
+import type pg from 'pg';
+import { addSnapshotWorld, answerCounts, FOUNDATION_PROBES, snapshot, snapshotDiff, substanceFailures, type Probe, type SnapshotPeople } from '../checks/snapshot';
+import { HANDOVER_PRECONDITION, handoverSql, OWNERS, type Owner, type OwnershipMap } from './roles';
+
+// One owner's part of the check. An app's file exports one as HANDOVER_SUITE.
+export interface HandoverSuite {
+  owner: Owner;                                                    // whose probes these are
+  people: SnapshotPeople;                                          // made-up people (example.com addresses)
+  world: (db: pg.Client, people: SnapshotPeople) => Promise<void>; // builds the made-up world, as master, before the handover
+  probes: Probe[];
+  anchors?: (before: Record<string, unknown>) => string[];         // what the before-answers must say ([] = all hold)
+}
+
+// The foundation's own suite: its probes and world (src/checks/snapshot.ts).
+export const FOUNDATION_PEOPLE: SnapshotPeople = {
+  owner: 'snap-owner@handover-check.example.com', admin: 'snap-admin@handover-check.example.com',
+  member: 'snap-member@handover-check.example.com', stranger: 'snap-stranger@handover-check.example.com',
+};
+export const FOUNDATION_SUITE: HandoverSuite = {
+  owner: 'foundation', people: FOUNDATION_PEOPLE, world: addSnapshotWorld, probes: FOUNDATION_PROBES, anchors: substanceFailures,
+};
+
+// The app owners whose probes must be present for this map: every app owner with at least one entry. (A partial
+// map, as the rehearsals use, needs only the apps it moves.)
+export function requiredSuiteOwners(map: OwnershipMap): Owner[] {
+  return OWNERS.filter((o) => o === 'foundation' || map.schemas[o].length > 0 || map.publicObjects[o].length > 0);
+}
+
+// Before connecting: is every required suite here, once, and well-formed? null when yes.
+export function suitesProblem(map: OwnershipMap, suites: HandoverSuite[]): string | null {
+  const seen = new Map<Owner, number>();
+  for (const s of suites) {
+    if (!(OWNERS as readonly string[]).includes(s.owner)) return `a probe set names an unknown owner (${JSON.stringify(s.owner)})`;
+    if (!Array.isArray(s.probes) || s.probes.length === 0) return `${s.owner}'s probe set has no probes`;
+    if (typeof s.world !== 'function') return `${s.owner}'s probe set has no world to build`;
+    seen.set(s.owner, (seen.get(s.owner) ?? 0) + 1);
+  }
+  const twice = [...seen].filter(([, n]) => n > 1).map(([o]) => o);
+  if (twice.length) return `the probes of ${twice.join(', ')} were given twice: name each app's folder once`;
+  // The foundation's own suite is built in (verifyHandover adds it): only the apps' must be given.
+  const missing = requiredSuiteOwners(map).filter((o) => o !== 'foundation' && !seen.has(o));
+  if (missing.length) return `the handover checks every app it moves, and the probes of ${missing.join(' and ')} were not given: run it from VehicleComparo's folder as  npm run db:roles -- handover . ../MapsInteractiveFun`;
+  return null;
+}
+
+export type SnapshotFn = (db: pg.Client, probes: Probe[], people: SnapshotPeople) => Promise<Record<string, unknown>>;
+
+export interface VerifyOptions {
+  map: OwnershipMap;
+  suites: HandoverSuite[];          // the foundation's is added if missing
+  showValues: boolean;              // scratch only: live answers hold real people's data
+  snapshotFn?: SnapshotFn;          // tests replace it
+  afterTrialHandover?: (owner: Owner) => Promise<void>; // scratch sabotage: break something after a trial handover
+}
+
+const SP = 'handover_check';
+
+// Runs the check. Resolves with one line per suite when every suite is identical; throws (naming the probes) when
+// not. Must be called inside the handover's transaction, before its real statements, with search_path ''.
+export async function verifyHandover(db: pg.Client, o: VerifyOptions): Promise<string[]> {
+  const suites = o.suites.some((s) => s.owner === 'foundation') ? o.suites : [FOUNDATION_SUITE, ...o.suites];
+  const problem = suitesProblem(o.map, suites);
+  if (problem) throw new Error(`handover refused, nothing written: ${problem}`);
+  const snap = o.snapshotFn ?? snapshot;
+  // The precondition first, on its own, so its plain words are what the owner sees (not a suite's failure).
+  await db.query(HANDOVER_PRECONDITION);
+  const trial = handoverSql(o.map);
+  const lines: string[] = [];
+  for (const s of suites) {
+    let before: Record<string, unknown> = {}, after: Record<string, unknown> = {};
+    await db.query(`savepoint ${SP}`);
+    try {
+      // The probes run with the database's usual search path, as the apps' own queries do; the handover with none.
+      await db.query('set local search_path to default');
+      const keep = Object.values(s.people);
+      await db.query(`update foundation.members set role = 'admin' where role = 'owner' and left_at is null and email <> all($1::text[])`, [keep]);
+      await s.world(db, s.people);
+      before = await snap(db, s.probes, s.people);
+      await db.query("set local search_path = ''");
+      for (const sql of trial) await db.query(sql);
+      await o.afterTrialHandover?.(s.owner);
+      await db.query('set local search_path to default');
+      after = await snap(db, s.probes, s.people);
+    } catch (e) {
+      throw new Error(`handover refused, nothing written: checking ${s.owner}'s probes stopped (${(e as Error).message})`);
+    } finally {
+      await db.query(`rollback to savepoint ${SP}`).catch(() => {});
+      await db.query(`release savepoint ${SP}`).catch(() => {});
+    }
+    const asked = Object.keys(before).length;
+    const counts = answerCounts(before);
+    if (asked === 0 || counts.substantive === 0)
+      throw new Error(`handover refused, nothing written: ${s.owner}'s probes said nothing before the handover (${asked} asked, ${counts.substantive} with an answer), so an identical "after" would prove nothing`);
+    const hollow = s.anchors?.(before) ?? [];
+    if (hollow.length)
+      throw new Error(`handover refused, nothing written: before the handover, ${s.owner}'s probes did not say what they must (${hollow.length}: ${o.showValues ? hollow.join(' | ') : hollow.map((h) => h.replace(/ \(.*$/, '')).join(' | ')})`);
+    const diff = snapshotDiff(before, after);
+    if (diff.length || Object.keys(after).length !== asked)
+      throw new Error(`handover refused, nothing written: ${diff.length} of ${s.owner}'s probes answer differently after the handover: ${(o.showValues ? diff : diff.map((d) => d.replace(/: was .*$/, ''))).join(' | ')}`);
+    lines.push(`${s.owner}: ${asked} probes, identical before and after (${counts.substantive} with an answer, ${counts.refused} refused both times)`);
+  }
+  return lines;
+}

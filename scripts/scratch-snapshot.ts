@@ -2,7 +2,7 @@
 // scripts/test-scratch.ts after the foundation is installed and setup has run, inside its one rolled-back
 // transaction; every part runs in a savepoint that is rolled back.
 import type pg from 'pg';
-import { addMadeUpSignIn, handoverSql, OWNERSHIP, PUBLIC_WRAPPERS } from '../src/db/index';
+import { addMadeUpSignIn, handoverSql, HANDOVER_PRECONDITION, OWNERSHIP, PUBLIC_WRAPPERS, verifyHandover, type OwnershipMap } from '../src/db/index';
 import { addSnapshotWorld, answerCounts, checkFoundationIdentity, answerKind, checkSnapshotCoverage, FOUNDATION_PROBES, snapshot, snapshotCoverage, snapshotDiff, substanceFailures, type Probe } from '../src/checks/index';
 
 type Expect = (label: string, pass: boolean) => void;
@@ -11,11 +11,14 @@ export async function snapshotRehearsal(db: pg.Client, expect: Expect): Promise<
   // Task 6 — the before-and-after behaviour snapshot (design §7, Review Focus 1): the same questions, as every
   // kind of visitor, before and after ownership moves to foundation_owner. Identical answers and effects.
   const PEOPLE = { owner: 'snap-owner@scratch-test.example.com', admin: 'snap-admin@scratch-test.example.com', member: 'snap-member@scratch-test.example.com', stranger: 'snap-stranger@scratch-test.example.com' };
-  const handOver = async () => {
-    const none = { foundation: [], palimpath: [], vehiclecomparo: [] };
-    for (const s of handoverSql({ schemas: { ...none, foundation: ['foundation'] }, publicObjects: { ...none, foundation: [...PUBLIC_WRAPPERS] }, ledgers: OWNERSHIP.ledgers }))
-      await db.query(s);
+  const none = { foundation: [], palimpath: [], vehiclecomparo: [] };
+  const FOUNDATION_ONLY: OwnershipMap = { schemas: { ...none, foundation: ['foundation'] }, publicObjects: { ...none, foundation: [...PUBLIC_WRAPPERS] }, ledgers: OWNERSHIP.ledgers };
+  // withPrecondition false: the old sabotage C below must reach the snapshot, so it skips the precondition (which,
+  // since the final fix wave, refuses that very state first: case C0).
+  const handOver = async (withPrecondition = true) => {
+    for (const s of handoverSql(FOUNDATION_ONLY)) if (withPrecondition || s !== HANDOVER_PRECONDITION) await db.query(s);
   };
+  const ownerOfMembers = async () => (await db.query(`select pg_get_userbyid(relowner) as o from pg_class where oid = 'foundation.members'::regclass`)).rows[0].o as string;
   // A. GREEN: the real 0006, nothing broken.
   await db.query('savepoint snap_green');
   try {
@@ -86,16 +89,43 @@ export async function snapshotRehearsal(db: pg.Client, expect: Expect): Promise<
   } catch (e) {
     expect(`"who am I", six kinds of visitor, before and after (${(e as Error).message})`, false);
   } finally { await db.query('rollback to savepoint snap_whoami'); }
+  // C0. Final review I1: the handover before 0006 (L3 before L2) is REFUSED by its precondition, with nothing written.
+  // Each part of the precondition is broken in turn: 0001's current_email body; 0001-style forget_sign_in; the
+  // chokepoints' grant to foundation_owner taken away.
+  const OLD_CURRENT_EMAIL = `create or replace function foundation.current_email() returns text language sql stable security definer set search_path = '' as $$
+      select lower(trim(i.identity_data ->> 'email')) from auth.identities i where i.user_id = auth.uid()
+        and i.provider in ('google', 'azure') and coalesce((i.identity_data ->> 'email_verified')::boolean, false) order by i.created_at, i.id limit 1 $$`;
+  const breaks: [string, string, RegExp][] = [
+    ['current_email() with 0001\'s body', OLD_CURRENT_EMAIL, /0006 has not run here/],
+    ['forget_sign_in() not calling the chokepoint', `create or replace function foundation.forget_sign_in() returns trigger language plpgsql security definer set search_path = '' as $f$ begin return null; end $f$`, /0006 has not run here/],
+    ['foundation_owner without its right on my_verified_email', 'revoke execute on function foundation_signin.my_verified_email() from foundation_owner', /may not run the sign-in chokepoints/],
+  ];
+  for (const [what, breakIt, words] of breaks) {
+    await db.query('savepoint snap_pre');
+    try {
+      await db.query(breakIt);
+      const ownerBefore = await ownerOfMembers();
+      let refused = '';
+      await db.query('savepoint snap_pre_try');
+      try { await handOver(); } catch (e) { refused = (e as Error).message; }
+      await db.query('rollback to savepoint snap_pre_try');
+      expect(`SABOTAGE (I1) ${what}: the handover is refused by its precondition (${refused.slice(0, 110) || 'NOT refused'}), and the guest list is still ${ownerBefore}'s`,
+        words.test(refused) && /nothing written/.test(refused) && ownerBefore === 'postgres' && (await ownerOfMembers()) === 'postgres');
+    } catch (e) {
+      expect(`sabotage (I1) ${what} (${(e as Error).message})`, false);
+    } finally { await db.query('rollback to savepoint snap_pre'); }
+  }
+  // ...and with 0006 in place the precondition passes (the plain handover above, case A, ran through it).
+
   // C. Sabotage (the anti-goal): without 0006, current_email() reads auth.identities itself. Owned by
-  // foundation_owner, row rules and missing rights now apply to it: the diff must name it.
+  // foundation_owner, row rules and missing rights now apply to it: the diff must name it. (The precondition is
+  // skipped here, so the snapshot can show what it would have let through.)
   await db.query('savepoint snap_sab1');
   try {
     await addSnapshotWorld(db, PEOPLE);
-    await db.query(`create or replace function foundation.current_email() returns text language sql stable security definer set search_path = '' as $$
-      select lower(trim(i.identity_data ->> 'email')) from auth.identities i where i.user_id = auth.uid()
-        and i.provider in ('google', 'azure') and coalesce((i.identity_data ->> 'email_verified')::boolean, false) order by i.created_at, i.id limit 1 $$`);
+    await db.query(OLD_CURRENT_EMAIL);
     const before = await snapshot(db, FOUNDATION_PROBES, PEOPLE);
-    await handOver();
+    await handOver(false);
     const after = await snapshot(db, FOUNDATION_PROBES, PEOPLE);
     const diff = snapshotDiff(before, after);
     expect(`SABOTAGE without 0006, the direct auth.identities read breaks after the handover, and the diff names it (${diff.length} probes: ${diff.slice(0, 2).map((d) => d.slice(0, 70)).join(' | ')})`,
@@ -241,4 +271,28 @@ export async function snapshotRehearsal(db: pg.Client, expect: Expect): Promise<
   } catch (e) {
     expect(`the identity check's hook lines (security definer, public hook execute) (${(e as Error).message})`, false);
   } finally { await db.query('rollback to savepoint snap_hook2'); }
+
+  // J. Final review I2: the self-verifying handover, as db:roles handover runs it, on scratch (the foundation's suite
+  // and a foundation-only map). Green as is; refused, naming the probes, when something breaks after the trial
+  // handover; and either way nothing is left handed over (the trials are rolled back; only the caller's real
+  // statements would commit).
+  await db.query('savepoint snap_verify');
+  try {
+    const lines = await verifyHandover(db, { map: FOUNDATION_ONLY, suites: [], showValues: true });
+    expect(`the self-verifying handover passes on scratch (${lines.join('; ')}), and leaves the guest list master's (${await ownerOfMembers()})`,
+      lines.length === 1 && /^foundation: \d+ probes, identical/.test(lines[0]) && (await ownerOfMembers()) === 'postgres');
+    let refused = '';
+    try {
+      await verifyHandover(db, { map: FOUNDATION_ONLY, suites: [], showValues: false, afterTrialHandover: async () => {
+        await db.query('set local role foundation_owner');
+        await db.query('alter table foundation.members force row level security');
+        await db.query('reset role');
+      } });
+    } catch (e) { refused = (e as Error).message; }
+    expect(`SABOTAGE (I2) force row security right after the trial handover: the check refuses, naming the probes without their values (${refused.slice(0, 140) || 'NOT refused'})`,
+      /^handover refused, nothing written: \d+ of foundation's probes answer differently/.test(refused) && /foundation\.is_member\(\) as owner/.test(refused) && !/was \[/.test(refused)
+      && (await ownerOfMembers()) === 'postgres');
+  } catch (e) {
+    expect(`the self-verifying handover on scratch (${(e as Error).message})`, false);
+  } finally { await db.query('rollback to savepoint snap_verify'); }
 }

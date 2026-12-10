@@ -85,6 +85,16 @@ export async function checkMigrationSafety(db: pg.Client, map: OwnershipMap, opt
       entries > 0 && objects > entries && wrong.length === 0);
   }
 
+  // 1b. Nothing in public outside the map is master's (final review M7). A schema entry sweeps its whole schema (1),
+  // but public is shared, so its entries are named one by one: an object made in public by hand as master (or by the
+  // dashboard) would stay master's and unseen, and an undo would not move it. Read from live 10 Dec 2026: every
+  // object in public is on the map (no Supabase object lives there), so any other master-owned one is new. An
+  // unmapped object owned by an owner role is an app migration's own new object: fine.
+  const inPublic = await rows(PUBLIC_OBJECTS_SQL);
+  const strays = unmappedMasterObjects(inPublic as PublicObject[], map);
+  c.expect(`nothing in public outside the map is master's (${inPublic.length} objects in public seen${strays.length ? `; not on the map and master's: ${more(strays)}` : ''})`,
+    inPublic.length > 0 && strays.length === 0);
+
   // 2. The owner roles: no login, no row-rule skipping, no superuser, no role creation (and none of the other powers).
   const ownerRoles = await rows(`select rolname, rolcanlogin, rolbypassrls, rolsuper, rolcreaterole, rolcreatedb, rolreplication, rolinherit from pg_roles where rolname = any($1)`, [OWNERS.map((o) => `${o}_owner`)]);
   const badOwners = ownerRoles.filter((r) => r.rolcanlogin || r.rolbypassrls || r.rolsuper || r.rolcreaterole || r.rolcreatedb || r.rolreplication || r.rolinherit)
@@ -204,6 +214,24 @@ export async function checkMigrationSafety(db: pg.Client, map: OwnershipMap, opt
   c.expect(`each of the ${ledgers} ledgers has fingerprint and applied_by${noCols.length ? ` (wrong: ${noCols.join('; ')})` : ''}`, ledgers === OWNERS.length && noCols.length === 0);
 
   return c.result(CHECK_NAME);
+}
+
+// Every object in public that the handover could move: tables, views, sequences (not a table's own), functions,
+// stand-alone types; never an extension's. Its kind, name and owner.
+export type PublicObject = { kind: string; name: string; owner: string };
+export const PUBLIC_OBJECTS_SQL = `
+  select case c.relkind when 'v' then 'view' when 'm' then 'materialized view' when 'S' then 'sequence' when 'f' then 'foreign table' else 'table' end as kind,
+         c.relname as name, pg_get_userbyid(c.relowner) as owner
+    from pg_class c where c.relnamespace = 'public'::regnamespace and c.relkind in ('r','p','v','m','f','S') and ${NOT_EXT('pg_class', 'c.oid')}
+      and not (c.relkind = 'S' and exists (select 1 from pg_depend d where d.classid = 'pg_class'::regclass and d.objid = c.oid
+                                             and d.refclassid = 'pg_class'::regclass and d.deptype in ('a', 'i')))
+  union all select 'function', p.proname, pg_get_userbyid(p.proowner) from pg_proc p where p.pronamespace = 'public'::regnamespace and ${NOT_EXT('pg_proc', 'p.oid')}
+  union all select 'type', t.typname, pg_get_userbyid(t.typowner) from pg_type t where t.typnamespace = 'public'::regnamespace
+      and (t.typtype in ('e', 'd', 'r') or (t.typtype = 'c' and (select relkind from pg_class where oid = t.typrelid) = 'c')) and ${NOT_EXT('pg_type', 't.oid')}`;
+// SUNSET(leaving-supabase): master is the role named postgres (register entry 4).
+export function unmappedMasterObjects(objects: PublicObject[], map: OwnershipMap): string[] {
+  const mapped = new Set(OWNERS.flatMap((o) => map.publicObjects[o]));
+  return objects.filter((x) => x.owner === 'postgres' && !mapped.has(x.name)).map((x) => `${x.kind} public.${x.name}`).sort();
 }
 
 // Every explicit grant on a schema, table-like thing or function, one row per right: kind, object name, who holds it

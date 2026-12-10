@@ -183,7 +183,7 @@ const run = async (db: pg.Client, sqls: string[]) => { for (const s of sqls) awa
 // savepoint, turns exactly its own line red (the other lines stay green).
 async function safetyCheckRehearsal(db: pg.Client, map: OwnershipMap, expect: Expect): Promise<void> {
   const green = await checkMigrationSafety(db, map);
-  expect(`the migration-safety check is green after setup and the handover (${green.lines.length} lines${green.ok ? '' : `: ${green.lines.filter((l) => l.startsWith('❌')).join(' | ')}`})`, green.ok && green.lines.length === 9);
+  expect(`the migration-safety check is green after setup and the handover (${green.lines.length} lines${green.ok ? '' : `: ${green.lines.filter((l) => l.startsWith('❌')).join(' | ')}`})`, green.ok && green.lines.length === 10);
   const sabotages: [string, string[], RegExp][] = [
     ['palimpath_owner given bypassrls', ['alter role palimpath_owner bypassrls'], /each owner role/],
     ['select on foundation.members granted to vehiclecomparo_owner', ['set role foundation_owner', 'grant select on foundation.members to vehiclecomparo_owner', 'reset role'], /the bridges are exactly/],
@@ -203,6 +203,8 @@ async function safetyCheckRehearsal(db: pg.Client, map: OwnershipMap, expect: Ex
     ['a ledger loses its fingerprint column', ['set role vehiclecomparo_owner', 'alter table ops.applied_migrations drop column fingerprint', 'reset role'], /of the .* ledgers/],
     // Task 11 fix round 1: the extensions line (Supabase lets any login do this; design §4, register entry 9).
     ['an extension created (hstore, in schema palimpath)', ['create extension hstore schema palimpath'], /extensions are the recorded ones.*added hstore \(schema palimpath/],
+    // Final review M7: an object made in public by hand, as master, not on the map.
+    ['a table made in public by hand as master', ['create table public.made_by_hand (id int)'], /nothing in public outside the map is master's.*table public\.made_by_hand/],
   ];
   for (const [what, sqls, line] of sabotages) {
     await db.query('savepoint sabotage');
@@ -249,7 +251,7 @@ export async function rolesRehearsal(db: pg.Client, expect: Expect): Promise<voi
     // (ownership says "not handed over yet"), and each of these turns exactly its own line red.
     const pre = await checkMigrationSafety(db, map);
     expect(`between L2 and L3 (set up, 0006 applied, not handed over) the migration-safety check is green with 9 lines (${pre.lines.length} lines${pre.ok ? '' : `: ${pre.lines.filter((l) => l.startsWith('❌')).join(' | ')}`})`,
-      pre.ok && pre.lines.length === 9 && /extensions are the recorded ones/.test(pre.lines[0]) && /not handed over yet/.test(pre.lines[1]) && /for now \(setup's and 0006's/.test(pre.lines.find((l) => /the bridges/.test(l)) ?? ''));
+      pre.ok && pre.lines.length === 10 && /extensions are the recorded ones/.test(pre.lines[0]) && /not handed over yet/.test(pre.lines[1]) && /for now \(setup's and 0006's/.test(pre.lines.find((l) => /the bridges/.test(l)) ?? ''));
     const preSabotages: [string, string[], RegExp, boolean?][] = [
       // A half handover is red on the ownership line, naming that it is half done (the bridges line is red too: the rest of the handover's bridges are missing).
       ['a half handover (one function handed to its owner role, the rest still master\'s)', ['alter function public.keepalive() owner to vehiclecomparo_owner'], /every map entry is owned.*half done/, false],
