@@ -22,3 +22,13 @@ test('M4: a trailing -- comment ends at its own statement; the next statement st
   assert.deepEqual(executed.slice(-2), ['set local role postgres', 'select 1 as r'], 'both statements survive their own comments');
   assert.ok(executed.some((s) => /^set local role authenticated$/.test(s)), "the visitor's role is set");
 });
+
+// ---- M6: Supabase Queues' two schemas ----
+
+test('M6: pgmq and pgmq_public (Supabase Queues) are reserved, owned or read', async () => {
+  const { policyProblems } = await import('../src/db/fence.ts');
+  for (const s of ['pgmq', 'pgmq_public', 'PGMQ']) {
+    assert.equal(policyProblems({ own: ['palimpath', s], reads: [] }).length, 1, `own ${s}`);
+    assert.equal(policyProblems({ own: ['palimpath'], reads: [s] }).length, 1, `reads ${s}`);
+  }
+});

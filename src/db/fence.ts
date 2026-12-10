@@ -67,11 +67,11 @@ const FOUNDATION_PUBLIC_NAMES = new Set([...PUBLIC_WRAPPERS, ...ADOPTED_PUBLIC])
 // Supabase's own schemas (final re-review N7): auth, storage, extensions, realtime, graphql, graphql_public, vault and
 // pgbouncer are on scratch and on live (read 10 Dec 2026); the rest are made by Supabase features or older projects
 // (supabase_* by any of them, pgsodium and pgsodium_masks by its encryption add-on, _realtime and _analytics by its
-// services, net and cron and pgtle by extensions it installs).
-// SUNSET(leaving-supabase): auth, storage, extensions, realtime, _realtime, _analytics, graphql, vault, pgbouncer, supabase_*, pgsodium*, net, cron and pgtle are Supabase's own schemas (register entry 4).
+// services, net, cron and pgtle by extensions it installs, pgmq and pgmq_public by its Queues feature).
+// SUNSET(leaving-supabase): auth, storage, extensions, realtime, _realtime, _analytics, graphql, vault, pgbouncer, supabase_*, pgsodium*, net, cron, pgtle, pgmq and pgmq_public are Supabase's own schemas (register entry 4).
 export const RESERVED_SCHEMAS = ['public', 'auth', 'storage', 'extensions', 'foundation', 'foundation_signin', 'information_schema',
   'realtime', '_realtime', '_analytics', 'graphql', 'graphql_public', 'vault', 'pgbouncer', 'supabase_functions', 'supabase_migrations',
-  'pgsodium', 'pgsodium_masks', 'net', 'cron', 'pgtle'];
+  'pgsodium', 'pgsodium_masks', 'net', 'cron', 'pgtle', 'pgmq', 'pgmq_public'];
 const RESERVED_PREFIXES = ['pg_', 'supabase_'];
 const isReserved = (schema: string) => RESERVED_SCHEMAS.includes(schema) || RESERVED_PREFIXES.some((p) => schema.startsWith(p));
 
