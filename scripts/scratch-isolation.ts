@@ -6,6 +6,7 @@
 // The visitor's write is a made-up sign-in (an example.com address) in Supabase's auth.users, the one table every
 // scratch database has committed. It is deleted again before this returns, and before it starts (a run stopped
 // half-way leaves it behind).
+// SUNSET(leaving-supabase): the visitor's write is a row in auth.users, Supabase's own sign-in table (register entry 5).
 import type pg from 'pg';
 import { openScratch, ROLES_ISOLATION, runAsOneTransaction } from '../src/db/index';
 
