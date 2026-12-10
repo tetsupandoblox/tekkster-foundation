@@ -90,11 +90,14 @@ test('a new file sorting before the last applied one: one problem, naming it', (
   assert.match(p[0], /inserted before an applied migration/);
 });
 
-test('ledger rows not fingerprinted yet: one problem, pointing at db:roles --fingerprint', () => {
+test('ledger rows not fingerprinted yet: one problem, naming the real command (db:roles -- fingerprint <owner>)', () => {
   const d = dir({ '0001_a.sql': A, '0002_b.sql': B });
-  const p = fingerprintProblems(d, [{ filename: '0001_a.sql', fingerprint: null }, { filename: '0002_b.sql', fingerprint: null }]);
+  const rows = [{ filename: '0001_a.sql', fingerprint: null }, { filename: '0002_b.sql', fingerprint: null }];
+  const p = fingerprintProblems(d, rows, 'palimpath');
   assert.equal(p.length, 1);
-  assert.match(p[0], /not fingerprinted yet: run db:roles --fingerprint/);
+  assert.ok(p[0].includes('run: npm run db:roles -- fingerprint palimpath ('), p[0]);
+  assert.doesNotMatch(p[0], /--fingerprint/);
+  assert.ok(fingerprintProblems(d, rows)[0].includes('fingerprint <owner>'));
   assert.match(p[0], /0001_a\.sql, 0002_b\.sql/);
 });
 

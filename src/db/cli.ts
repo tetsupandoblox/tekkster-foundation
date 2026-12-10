@@ -29,7 +29,7 @@ async function main() {
     const wrong = liveTargetProblem(master, apiUrl);
     if (wrong) { console.error(`❌ nothing applied: ${wrong}`); process.exitCode = 1; return; }
     const looker = await connectTo(master);
-    try { state = await ledgerFingerprintState(looker); } finally { await looker.end(); }
+    try { state = await ledgerFingerprintState(looker, (why) => console.error(`   ${why}`)); } finally { await looker.end(); }
   }
   const choice = chooseFoundationLogin(state, { master: !!master, deploy: !!deploy });
   if ('refuse' in choice) { console.error(`❌ nothing applied: ${choice.refuse}`); process.exitCode = 1; return; }

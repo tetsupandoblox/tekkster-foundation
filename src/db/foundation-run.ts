@@ -6,7 +6,7 @@
 // per-file step into foundation_owner as every app's. Never prints an address: errors go through describeDbError.
 import type pg from 'pg';
 import { applyAppMigrations } from './app-migrate';
-import { FOUNDATION_DIR, connectTo, envValue } from './connect';
+import { FOUNDATION_DIR, connectTo, describeDbError, envValue } from './connect';
 import { FOUNDATION_POLICY } from './fence';
 import { recordInstalledVersion } from './migrate';
 import { migrationFiles } from './run';
@@ -33,21 +33,24 @@ export function chooseFoundationLogin(state: LedgerState, set: { master: boolean
 }
 
 // Read-only, as master: has the foundation's ledger got fingerprints on every row? After the handover master can
-// no longer read the ledger itself, so a refused read is retried stepped into foundation_owner (set true is
-// granted to master by db:roles setup). Never writes.
-export async function ledgerFingerprintState(db: pg.Client): Promise<LedgerState> {
-  const has = (await db.query(`select exists (select 1 from pg_attribute where attrelid = to_regclass($1) and attname = 'fingerprint' and not attisdropped) as c`, [FOUNDATION_LEDGER])).rows[0].c;
-  if (!has) return 'not-yet';
-  const count = `select count(*) filter (where fingerprint is null)::int as missing from ${FOUNDATION_LEDGER}`;
-  const read = async (asOwner: boolean) => {
+// no longer read the ledger (not even to look it up by name), so a refused read is retried stepped into
+// foundation_owner (set true is granted to master by db:roles setup). Every query is inside the guarded path: a
+// role that can't look at all gives 'unknown' (never a raw error), and `note` is told why, through describeDbError.
+// An empty ledger that has the column is 'fingerprinted' (setup ran; there is nothing unfingerprinted). Never writes.
+export async function ledgerFingerprintState(db: pg.Client, note: (why: string) => void = () => {}): Promise<LedgerState> {
+  const look = async (asOwner: boolean): Promise<number | null> => {
     await db.query('begin read only');
     try {
       if (asOwner) await db.query('set local role foundation_owner');
-      return (await db.query(count)).rows[0].missing as number;
-    } finally { await db.query('rollback'); }
+      const has = (await db.query(`select exists (select 1 from pg_attribute where attrelid = to_regclass($1) and attname = 'fingerprint' and not attisdropped) as c`, [FOUNDATION_LEDGER])).rows[0].c;
+      if (!has) return null;
+      return (await db.query(`select count(*) filter (where fingerprint is null)::int as missing from ${FOUNDATION_LEDGER}`)).rows[0].missing as number;
+    } finally { await db.query('rollback').catch(() => {}); }
   };
-  let missing: number;
-  try { missing = await read(false); } catch { try { missing = await read(true); } catch { return 'unknown'; } }
+  let missing: number | null;
+  try { missing = await look(false); }
+  catch { try { missing = await look(true); } catch (e) { note(`couldn't read the foundation's ledger: ${describeDbError(e)}`); return 'unknown'; } }
+  if (missing === null) return 'not-yet';
   return missing === 0 ? 'fingerprinted' : 'not-yet';
 }
 

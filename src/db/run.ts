@@ -57,13 +57,13 @@ export function snapshotProblems(dir: string, snapshot: Snapshot): string[] {
 
 // Every way the ledger and the folder disagree: an applied file changed or missing, a new file sorting before
 // the last applied one (it would run out of order, after files that were written assuming it didn't exist),
-// or rows with no fingerprint yet (filled once by db:roles --fingerprint, in the handover).
-export function fingerprintProblems(dir: string, ledger: { filename: string; fingerprint: string | null }[]): string[] {
-  return fingerprintProblemsIn(snapshotOf(dir), dir, ledger);
+// or rows with no fingerprint yet (filled once by `npm run db:roles -- fingerprint <owner>`, in the handover).
+export function fingerprintProblems(dir: string, ledger: { filename: string; fingerprint: string | null }[], owner?: string): string[] {
+  return fingerprintProblemsIn(snapshotOf(dir), dir, ledger, owner);
 }
 
-// The same, judged on a snapshot (dir only names the folder in messages).
-export function fingerprintProblemsIn(snapshot: Snapshot, dir: string, ledger: { filename: string; fingerprint: string | null }[]): string[] {
+// The same, judged on a snapshot (dir only names the folder in messages; owner names the real command to run).
+export function fingerprintProblemsIn(snapshot: Snapshot, dir: string, ledger: { filename: string; fingerprint: string | null }[], owner?: string): string[] {
   const problems: string[] = [];
   const onDisk = snapshot.map((f) => f.file);
   const shaOf = new Map(snapshot.map((f) => [f.file, f.sha256]));
@@ -76,7 +76,7 @@ export function fingerprintProblemsIn(snapshot: Snapshot, dir: string, ledger: {
       problems.push(`${filename} has changed since it was applied (its bytes no longer match the ledger's fingerprint): put it back, and make the change in a new file`);
   }
   if (unfingerprinted.length)
-    problems.push(`${unfingerprinted.length} applied migration(s) not fingerprinted yet: run db:roles --fingerprint (${unfingerprinted.join(', ')})`);
+    problems.push(`${unfingerprinted.length} applied migration(s) not fingerprinted yet: run: npm run db:roles -- fingerprint ${owner ?? '<owner>'} (${unfingerprinted.join(', ')})`);
   const last = [...applied].sort().at(-1);
   if (last !== undefined)
     for (const f of onDisk)

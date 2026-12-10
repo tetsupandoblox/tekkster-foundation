@@ -6,7 +6,8 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
-import { applyFoundationAsDeploy, chooseFoundationLogin, DEPLOY_VAR, MASTER_VAR } from '../src/db/foundation-run.ts';
+import type pg from 'pg';
+import { applyFoundationAsDeploy, chooseFoundationLogin, DEPLOY_VAR, ledgerFingerprintState, MASTER_VAR } from '../src/db/foundation-run.ts';
 import { checkNothingPersonal, hasSecret, isAllowedEmail, personalEmailsIn } from '../src/checks/personal.ts';
 
 // ---- which login ----
@@ -31,6 +32,59 @@ test('no fingerprints yet and no master address: refused', () => {
 test('could not look (no master): the deploy login if set, otherwise refused', () => {
   assert.deepEqual(chooseFoundationLogin('unknown', { master: false, deploy: true }), { use: 'deploy', variable: DEPLOY_VAR });
   assert.ok('refuse' in chooseFoundationLogin('unknown', { master: false, deploy: false }));
+});
+
+test("could not look (no master) and master set but no deploy address: refused, never the master", () => {
+  const r = chooseFoundationLogin('unknown', { master: true, deploy: false });
+  assert.ok('refuse' in r && r.refuse.includes(DEPLOY_VAR));
+  assert.deepEqual(chooseFoundationLogin('unknown', { master: true, deploy: true }), { use: 'deploy', variable: DEPLOY_VAR });
+});
+
+// ---- what the ledger looks like (ledgerFingerprintState), on a scripted stand-in for the connection ----
+
+// readable: 'always' | 'as-owner' (plain reads are refused until "set local role foundation_owner") | 'never'.
+function fakeLedger(o: { hasColumn: boolean; missing?: number; readable?: 'always' | 'as-owner' | 'never' }) {
+  const log: string[] = [];
+  let owner = false;
+  const refuse = () => Object.assign(new Error('permission denied for schema foundation (host db.secret.supabase.co at 10.1.2.3:5432)'), { code: '42501' });
+  const client = { async query(sql: string) {
+    log.push(sql);
+    if (/^set local role foundation_owner/.test(sql)) { owner = true; return { rows: [] }; }
+    if (/^(begin|rollback)/.test(sql)) { if (/^rollback/.test(sql)) owner = false; return { rows: [] }; }
+    const readable = o.readable ?? 'always';
+    if (readable === 'never' || (readable === 'as-owner' && !owner)) throw refuse();
+    if (/pg_attribute/.test(sql)) return { rows: [{ c: o.hasColumn }] };
+    if (/count\(\*\)/.test(sql)) return { rows: [{ missing: o.missing ?? 0 }] };
+    throw new Error('unexpected query: ' + sql);
+  } };
+  return { db: client as unknown as pg.Client, log };
+}
+test('ledger state: no fingerprint column (or no ledger) is not-yet', async () => {
+  assert.equal(await ledgerFingerprintState(fakeLedger({ hasColumn: false }).db), 'not-yet');
+});
+test('ledger state: column present and empty is fingerprinted; every row fingerprinted is fingerprinted', async () => {
+  assert.equal(await ledgerFingerprintState(fakeLedger({ hasColumn: true, missing: 0 }).db), 'fingerprinted');
+});
+test('ledger state: a mixed ledger (some rows without a fingerprint) is not-yet', async () => {
+  assert.equal(await ledgerFingerprintState(fakeLedger({ hasColumn: true, missing: 2 }).db), 'not-yet');
+});
+test('ledger state: master refused at the first query (no schema usage) is retried stepped into foundation_owner, not thrown', async () => {
+  const { db, log } = fakeLedger({ hasColumn: true, missing: 0, readable: 'as-owner' });
+  assert.equal(await ledgerFingerprintState(db), 'fingerprinted');
+  assert.ok(log.some((q) => /set local role foundation_owner/.test(q)));
+});
+test('ledger state: unreadable even as the owner is unknown, never a raw error, and the reason shows no address', async () => {
+  const notes: string[] = [];
+  assert.equal(await ledgerFingerprintState(fakeLedger({ hasColumn: true, readable: 'never' }).db, (w) => notes.push(w)), 'unknown');
+  assert.equal(notes.length, 1);
+  assert.match(notes[0], /permission denied for schema foundation/);
+  assert.doesNotMatch(notes[0], /supabase|10\.1\.2\.3/);
+});
+test('ledger state: it only reads (every query sits inside a read-only transaction that is rolled back)', async () => {
+  const { db, log } = fakeLedger({ hasColumn: true, missing: 0 });
+  await ledgerFingerprintState(db);
+  assert.equal(log[0], 'begin read only');
+  assert.equal(log.at(-1), 'rollback');
 });
 
 // ---- the deploy path refuses a master address (before connecting: the port is unreachable) ----
@@ -107,6 +161,11 @@ test('the secret scanner lets made-up fixture addresses through: loopback, local
   // ...but a host that merely contains the word is not exempt.
   assert.ok(hasSecret(`${name('')}=postgresql://u:p${AT}myexample.co:5432/postgres`));
   assert.ok(hasSecret(`${name('')}=postgresql://u:p${AT}db.notinvalid:5432/postgres`));
+});
+test('the scanner exemption is anchored at the end of the host: a reserved name as the START of a real host is flagged', () => {
+  for (const host of ['127.0.0.1.nip.io', 'localhost.real.com', 'example.com.attacker.net', 'foo.invalid.real.com', 'example.org.evil.io'])
+    for (const tail of [':5432/postgres', '/postgres', ''])
+      assert.ok(hasSecret(`${name('')}=postgresql://u:p${AT}${host}${tail}`), host + tail);
 });
 test('reserved names (.invalid, .example) are never personal email addresses; real-looking ones still are', () => {
   assert.ok(isAllowedEmail(`pw${AT}example.invalid`) && isAllowedEmail(`s3cret${AT}db.projref.example`));

@@ -13,11 +13,12 @@
 //     arguments except transfer_ownership(new_owner text); the trigger ones return trigger). The rule functions
 //     are security definer with execute for signed-in visitors only, as VehicleComparo's are.
 // The foundation's own entries (schema foundation, the public wrappers) are the real ones, from its migrations.
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type pg from 'pg';
-import { handoverSql, OWNERS, OWNERSHIP, setupSql, undoSql, type Owner, type OwnershipMap } from '../src/db/index';
+import { describeDbError, handoverSql, OWNERS, OWNERSHIP, setupSql, undoSql, type Owner, type OwnershipMap } from '../src/db/index';
 import { checkMigrationSafety } from '../src/checks/migration-safety';
 import { recordInstalledVersion } from '../src/db/migrate';
 import { FOUNDATION_LEDGER } from '../src/db/foundation-run';
@@ -354,6 +355,7 @@ export async function rolesRehearsal(db: pg.Client, expect: Expect): Promise<voi
 
     await runnerOnScratch(db, expect);
     await foundationRunnerOnScratch(db, expect);
+    await oldRunnerWindowProbe(db, expect);
   } catch (e) {
     expect(`db:roles over the whole ownership map (${(e as Error).message})`, false);
   } finally { await db.query('rollback to savepoint fullmap'); }
@@ -493,5 +495,46 @@ async function foundationRunnerOnScratch(db: pg.Client, expect: Expect) {
   } finally {
     await db.query('rollback to savepoint foundation_runner');
     rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// Task 8, fix round 1: what the LAST release's (0.5.1) foundation runner does in the window between live steps
+// L3 (the handover) and L4 (the fingerprints). The old code is read-only from git (git show v0.5.1:...), written to a
+// temporary folder with small stand-ins for the three modules it imports (its fence is not under test here: the
+// dummy migration is harmless), and run exactly as it runs live: as master, 'caller' mode (each file in a savepoint,
+// as the commit-mode transactions it really uses), against one pending dummy migration. Called with the database in
+// its handed-over state. Rolled back to a savepoint; the temporary folder is removed.
+async function oldRunnerWindowProbe(db: pg.Client, expect: Expect) {
+  const root = mkdtempSync(join(tmpdir(), 'scratch-old-runner-'));
+  await db.query('savepoint old_runner');
+  try {
+    const show = (path: string) => execFileSync('git', ['show', `v0.5.1:${path}`], { encoding: 'utf8' });
+    mkdirSync(join(root, 'src', 'db'), { recursive: true });
+    mkdirSync(join(root, 'migrations'));
+    writeFileSync(join(root, 'src', 'db', 'migrate.ts'), show('src/db/migrate.ts'));
+    writeFileSync(join(root, 'src', 'version.ts'), show('src/version.ts'));
+    writeFileSync(join(root, 'src', 'db', 'connect.ts'), "export const FOUNDATION_DIR = '';\n");
+    writeFileSync(join(root, 'src', 'db', 'fence.ts'), 'export const foundationFence = () => ({ failures: [] as string[] });\n');
+    writeFileSync(join(root, 'migrations', '0099_window_probe.sql'), 'create table foundation.window_probe (a int primary key);\n');
+    const old = await import(join(root, 'src', 'db', 'migrate.ts')) as typeof import('../src/db/migrate');
+    const who = (await db.query('select current_user as u')).rows[0].u as string;
+    let outcome = '', code = '';
+    try { await old.applyFoundationMigrations(db, { version: '0.5.1', dir: join(root, 'migrations'), mode: 'caller' }); outcome = 'RAN'; }
+    catch (e) { outcome = describeDbError(e); code = (e as { code?: string }).code ?? ''; }
+    // Whatever happened: is anything left? (read as foundation_owner, which master may step into; the old runner's own
+    // savepoints have been rolled back by it on failure.)
+    await db.query('savepoint old_look');
+    await db.query('set local role foundation_owner');
+    const left = (await db.query(`select to_regclass('foundation.window_probe') is not null as tbl,
+        (select count(*) from foundation.applied_migrations where filename = '0099_window_probe.sql')::int as ledger`)).rows[0];
+    await db.query('rollback to savepoint old_look');
+    console.log(`   (the 0.5.1 runner, as ${who} after the handover: ${outcome.slice(0, 160)}${code ? ` [SQLSTATE ${code}]` : ''}; probe table left: ${left.tbl}; ledger row left: ${left.ledger})`);
+    expect(`a 0.5.1 foundation run as master after the handover is refused (${outcome.slice(0, 80)}), and leaves nothing: no table, no ledger row`,
+      outcome !== 'RAN' && code === '42501' && left.tbl === false && left.ledger === 0);
+  } catch (e) {
+    expect(`the 0.5.1 runner probe (${describeDbError(e)})`, false);
+  } finally {
+    await db.query('rollback to savepoint old_runner');
+    rmSync(root, { recursive: true, force: true });
   }
 }

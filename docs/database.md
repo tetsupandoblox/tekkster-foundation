@@ -5,7 +5,7 @@
 **Golden rules:**
 - The database is **shared** by every app on it. Running the command from one app is enough.
 - Within one major version, a foundation change **only adds**. An app on an older 0.x keeps working on a newer database: its code does, and its preflight checks relax where a newer foundation may have added things, but may still ask for an upgrade.
-- Commands that start with `!` are typed into the Claude Code chat box, `!` included.
+- Commands that start with `!` are typed into the Claude Code chat box, `!` included. **Commands that ask you to type `go` or show a password are the exception:** they have no `!`, and you run them in your OWN terminal window (whether a `!` line can answer a typed prompt is untested, so none is shown that way).
 
 ## Rehearse first, on the scratch database
 
@@ -59,7 +59,7 @@ Then run the app's preflight. Its "foundation database version" line turns ✅.
 - **Ledger:** the table that lists which migration files were applied.
 - **Scratch:** the free test database. Nothing is ever saved there.
 
-**Where to type:** all four steps run from an app's folder, in the app's checkout of the migration-safety branch with foundation 0.6.0 installed. The app's `package.json` carries the script:
+**Where to type:** all four steps run from an app's folder, in the app's checkout of the migration-safety branch with foundation 0.6.0 installed. The app's `package.json` carries the `db:roles` script, and its `db:migrate` script (used in L4), which **arrive with each app's 0.6.0 upgrade (Tasks 9 and 10 of the plan)**: until an app has that upgrade, it has neither. The `db:roles` line is:
 
 ```
 "db:roles": "tsx node_modules/tekkster-foundation/src/db/roles-cli.ts"
@@ -67,7 +67,9 @@ Then run the app's preflight. Its "foundation database version" line turns ✅.
 
 *What this does:* lets the app run the foundation's setup script. Inside the foundation's own folder the script is `"db:roles": "tsx src/db/roles-cli.ts"`. Both must run `roles-cli.ts` directly. A wrapper file that only imports it would exit with "success" and do nothing.
 
-**Every live command** asks you to type `go` first, and runs as one transaction: it completes or leaves nothing behind. **Nothing here prints an address or a password**, except the one password line described in L1. Never paste an address, a password or a project reference into the chat.
+**Every `db:roles` live command** (setup, handover, undo, fingerprint) asks you to type `go` first, so each is shown without a `!` and is run in your own terminal window. Each runs as one transaction: it completes or leaves nothing behind. **Nothing here prints an address or a password**, except the one password line described in L1. Never paste an address, a password or a project reference into the chat.
+
+**Before L1 (design step 0): ship the `stamp_author` release first.** VehicleComparo's `stamp_author` function reads the guest list directly. After the handover, owned by `vehiclecomparo_owner`, that read would see no rows and every "created by" and "edited by" stamp would quietly come out empty. So that function changes first, in an ordinary VehicleComparo release applied the old way: it asks the foundation's own "who am I" (`foundation.my_member()`) instead. Apply it, check that stamps still fill in, and only then start L1. (Design §5.3 and §8 step 0.)
 
 **Which steps may fail halfway:** none leave half a job. A refused command says `nothing written` or `nothing applied`.
 
@@ -86,12 +88,12 @@ Then run the app's preflight. Its "foundation database version" line turns ✅.
 - `fingerprint <owner> --scratch` needs that owner's ledger, which setup makes, and its migration files applied.
 - `new-password <role> --scratch` needs the role, which setup makes.
 
-So the order is always: **setup, then the foundation's migrations (db:foundation), then the apps' migrations, then handover.** `npm run test:scratch` does all of that in one transaction. Use it for the rehearsal.
+So these single commands are not a sequence you type. The order the rehearsal follows (setup, the foundation's migrations, the apps' migrations, then handover) is what `npm run test:scratch` does for you **inside one transaction**, which it undoes at the end. Use that one command for the rehearsal.
 
 ### L1. Create the roles, the passwords and the sign-in chokepoints
 
 ```
-! cd ~/tetsuapps/<app> && npm run db:roles -- setup
+cd ~/tetsuapps/<app> && npm run db:roles -- setup
 ```
 
 *What this does:* creates the six roles, the two sign-in chokepoints, the ledgers' new fingerprint columns, and each owner's "new functions start locked" defaults. Nothing changes hands yet, and nothing uses the chokepoints yet. Running it twice changes nothing.
@@ -128,7 +130,7 @@ Then run each app's preflight and look at both live sites.
 ### L3. Hand over ownership
 
 ```
-! cd ~/tetsuapps/<app> && npm run db:roles -- handover
+cd ~/tetsuapps/<app> && npm run db:roles -- handover
 ```
 
 *What this does:* gives every table, view, function and type of the foundation, Palimpath and VehicleComparo to its owner role, and grants the bridges between them, in one transaction.
@@ -136,19 +138,19 @@ Then run each app's preflight and look at both live sites.
 *Undo:*
 
 ```
-! cd ~/tetsuapps/<app> && npm run db:roles -- undo
+cd ~/tetsuapps/<app> && npm run db:roles -- undo
 ```
 
 *What the undo does:* hands everything back to master. It was rehearsed on scratch.
 
-**Do not run any app's migrations between L3 and L4.** Do L4 in the same sitting.
+**The window between L3 and L4.** Do L4 in the same sitting. Between the two, a 0.5.1 foundation run as master is refused: a probe on scratch ran version 0.5.1's own runner code (read from git, unchanged) as master right after a handover, against one new migration file. It stopped with `permission denied for schema foundation` (SQLSTATE 42501), and left nothing behind: no table and no ledger row. That is a refusal, not damage. (An app's own old master-run migrate was not probed separately; it is expected to be refused the same way, because master no longer owns the ledger. Still, do not run any app's migrations between L3 and L4.)
 
 ### L4. Fingerprint the ledgers, then switch the apps
 
 ```
-! cd ~/tetsuapps/<app> && npm run db:roles -- fingerprint foundation
-! cd ~/tetsuapps/<app> && npm run db:roles -- fingerprint palimpath
-! cd ~/tetsuapps/<app> && npm run db:roles -- fingerprint vehiclecomparo
+cd ~/tetsuapps/<app> && npm run db:roles -- fingerprint foundation
+cd ~/tetsuapps/<app> && npm run db:roles -- fingerprint palimpath
+cd ~/tetsuapps/<app> && npm run db:roles -- fingerprint vehiclecomparo
 ```
 
 *What this does:* fills in each applied migration's fingerprint from the file on disk. It refuses if any applied file is missing or no longer matches what was applied.
@@ -180,7 +182,7 @@ Run both apps' preflight, then look at both live sites yourself before the next 
 - `nothing applied: … another owner's deploy login` → the wrong app's address is in `.env.local`.
 - `… has changed since it was applied` → an applied file was edited. Put it back; make the change in a new file.
 - `… is new but was inserted before an applied migration` → rename the new file so it sorts after the last applied one.
-- `… not fingerprinted yet: run db:roles --fingerprint` → L4's fingerprint step has not run for that owner.
+- `… not fingerprinted yet: run: npm run db:roles -- fingerprint <owner> (…)` → L4's fingerprint step has not run for that owner. Run exactly that command (it names the owner).
 - `the gate refused …` → a migration file reaches outside its own area. Nothing was applied.
 
 ## If something says no

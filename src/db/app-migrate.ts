@@ -58,7 +58,7 @@ export async function applyAppMigrations(opts: {
       throw e;
     }
     const done = new Set(ledger.map((r) => r.filename));
-    const problems = [...fingerprintProblemsIn(snapshot, opts.dir, ledger), ...beforeTheGateProblems(gate.skipped, done)];
+    const problems = [...fingerprintProblemsIn(snapshot, opts.dir, ledger, opts.owner), ...beforeTheGateProblems(gate.skipped, done)];
     if (problems.length) throw new Error(`nothing applied: ${problems.join('; ')}`);
 
     // 5. One live step at a time.
