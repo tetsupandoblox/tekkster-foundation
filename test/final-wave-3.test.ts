@@ -105,11 +105,14 @@ test('M1: the phrasebook tags main before the merge, and the undo after L4 uses 
   const undo = l4.indexOf('**Undo after L4.**');
   assert.ok(merge > 0 && undo > merge);
   const undoText = l4.slice(undo);
-  const tag = l4.indexOf('git tag before-migration-safety main');
-  assert.ok(tag > 0 && tag < merge, 'main is tagged first, before the merge moves it');
-  assert.match(l4.slice(0, merge), /cd ~\/tetsuapps\/MapsInteractiveFun && git tag before-migration-safety main/, 'in both apps');
+  const tag = l4.indexOf('git fetch origin && git tag before-migration-safety origin/main');
+  assert.ok(tag > 0 && tag < merge, "GitHub's main is tagged first, before the merge moves it");
+  assert.match(l4.slice(0, merge), /cd ~\/tetsuapps\/VehicleComparo && git fetch origin && git tag before-migration-safety origin\/main/, 'in VehicleComparo');
+  assert.match(l4.slice(0, merge), /cd ~\/tetsuapps\/MapsInteractiveFun && git fetch origin && git tag before-migration-safety origin\/main/, 'in Palimpath');
+  assert.match(undoText, /detached HEAD/, "the undo says git's detached-HEAD message is expected");
   assert.match(undoText, /git checkout before-migration-safety && npm install && npm run db:migrate/);
   assert.match(undoText, /no new foundation migration/i);
+  assert.match(doc, /names any other code, stop and tell Boswell/, 'an unknown refusal code means stop');
   assert.doesNotMatch(undoText, /git checkout main/);
 });
 
