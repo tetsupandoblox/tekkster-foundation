@@ -56,14 +56,14 @@ export async function ledgerFingerprintState(db: pg.Client, note: (why: string) 
 
 // The deploy path: the foundation's files through the one runner, then foundation.installed (as foundation_owner,
 // in its own small transaction, only when every file is applied). Refuses a master address before connecting.
-export async function applyFoundationAsDeploy(opts: { version: string; until?: string; dir?: string; urlVar?: string }):
+export async function applyFoundationAsDeploy(opts: { version: string; until?: string; dir?: string; urlVar?: string; connect?: (url: string) => Promise<pg.Client> }):
     Promise<{ applied: string[]; already: string[]; recorded: boolean }> {
   const dir = opts.dir ?? FOUNDATION_DIR;
   const urlVar = opts.urlVar ?? DEPLOY_VAR;
-  const r = await applyAppMigrations({ dir, policy: FOUNDATION_POLICY, owner: 'foundation', ledger: FOUNDATION_LEDGER, urlVar, until: opts.until });
+  const r = await applyAppMigrations({ dir, policy: FOUNDATION_POLICY, owner: 'foundation', ledger: FOUNDATION_LEDGER, urlVar, until: opts.until, connect: opts.connect });
   const files = migrationFiles(dir);
   if (opts.until && opts.until !== files[files.length - 1]) return { ...r, recorded: false };   // a partial run never records the version
-  const db = await connectTo(envValue(urlVar));
+  const db = await (opts.connect ?? connectTo)(envValue(urlVar));
   try {
     await db.query('begin');
     try {

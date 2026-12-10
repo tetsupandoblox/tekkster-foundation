@@ -67,3 +67,63 @@ test('N2: runAsOneTransaction takes only the isolation levels it knows', async (
   assert.equal(plain.calls[0], 'begin', 'without it, the database default');
   await assert.rejects(runAsOneTransaction(recorder().db, async () => ({ sql: [] }), { ...OPTS, isolation: 'read committed; drop table x' as never }), /isolation/);
 });
+
+// ---- N3 and N5: the runners refuse before the handover (and after its undo) ----
+
+// A stand-in database: logged in as `who`, the ledger owned by `ledgerOwner`. Anything after the owner look-up
+// stops with PAST THE GUARD, so a test can tell "refused at the guard" from "went on".
+function standIn(who: string, ledgerOwner: string) {
+  const calls: string[] = [];
+  const db = {
+    query: async (sql: string) => {
+      calls.push(sql);
+      if (/select current_user/.test(sql)) return { rows: [{ u: who }] };
+      if (/pg_get_userbyid\(c\.relowner\)/.test(sql)) return { rows: [{ o: ledgerOwner }] };
+      throw new Error('PAST THE GUARD');
+    },
+    end: async () => {},
+  };
+  return { calls, connect: async () => db as never };
+}
+async function withEnvVar(name: string, value: string, fn: () => Promise<void>) {
+  const { mkdtempSync } = await import('node:fs'); const { tmpdir } = await import('node:os'); const { join } = await import('node:path');
+  const cwd = process.cwd(), saved = process.env[name];
+  process.chdir(mkdtempSync(join(tmpdir(), 'tf-n3-')));   // no .env.local to load
+  process.env[name] = value;
+  try { await fn(); } finally { process.chdir(cwd); if (saved === undefined) delete process.env[name]; else process.env[name] = saved; }
+}
+async function appFolder(): Promise<string> {
+  const { mkdtempSync, writeFileSync } = await import('node:fs'); const { tmpdir } = await import('node:os'); const { join } = await import('node:path');
+  const d = mkdtempSync(join(tmpdir(), 'tf-n3-app-'));
+  writeFileSync(join(d, '0001_t.sql'), 'create table palimpath.t (a int primary key);\n');
+  return d;
+}
+
+test("N3: the app runner refuses when the ledger is still master's (before L3, or after its undo), and reads nothing more", async () => {
+  const { applyAppMigrations } = await import('../src/db/app-migrate.ts');
+  const dir = await appFolder();
+  await withEnvVar('TF_N3_URL', 'postgresql://palimpath_deploy.abc:pw@127.0.0.1:1/postgres', async () => {
+    const opts = { dir, policy: { own: ['palimpath'], reads: [] }, owner: 'palimpath', ledger: 'palimpath_ops.applied_migrations', urlVar: 'TF_N3_URL' };
+    const master = standIn('palimpath_deploy', 'postgres');
+    await assert.rejects(applyAppMigrations({ ...opts, connect: master.connect }),
+      /^Error: nothing applied: palimpath_ops\.applied_migrations belongs to postgres, not palimpath_owner: the objects are not handed over .*run this app's migrations from main/);
+    assert.equal(master.calls.length, 2, 'who am I, whose is the ledger: then nothing');
+    // Control: handed over, it goes on (to the ledger read).
+    const handed = standIn('palimpath_deploy', 'palimpath_owner');
+    await assert.rejects(applyAppMigrations({ ...opts, connect: handed.connect }), /PAST THE GUARD/);
+  });
+});
+
+test("N5: db:foundation's deploy path refuses the same way, and names the foundation's own way back", async () => {
+  const { applyFoundationAsDeploy, DEPLOY_VAR } = await import('../src/db/foundation-run.ts');
+  await withEnvVar(DEPLOY_VAR, 'postgresql://foundation_deploy.abc:pw@127.0.0.1:1/postgres', async () => {
+    const master = standIn('foundation_deploy', 'postgres');
+    const err = await applyFoundationAsDeploy({ version: '0.6.0', connect: master.connect }).then(() => null, (e: Error) => e);
+    assert.ok(err, 'refused');
+    assert.match(err.message, /^nothing applied: foundation\.applied_migrations belongs to postgres, not foundation_owner: the objects are not handed over/);
+    assert.match(err.message, /run the foundation's migrations from an app's main: npm run db:foundation there is 0\.5\.1's, as master/);
+    assert.equal(master.calls.length, 2);
+    const handed = standIn('foundation_deploy', 'foundation_owner');
+    await assert.rejects(applyFoundationAsDeploy({ version: '0.6.0', connect: handed.connect }), /PAST THE GUARD/);
+  });
+});

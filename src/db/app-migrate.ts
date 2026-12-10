@@ -7,6 +7,7 @@
 // It creates nothing outside a file's transaction: the ledger and the roles are made by db:roles.
 // Every decision lives in run.ts (pure, tested); this file only carries them out.
 // Never prints an address: every error goes through describeDbError.
+import type pg from 'pg';
 import { connectTo, describeDbError, envValue } from './connect';
 import { fence, type MigrationPolicy } from './fence';
 import { LEDGER_OWNER_SQL } from './roles';
@@ -16,9 +17,14 @@ import {
 } from './run';
 
 // The ledger must be its owner role's: the state after the handover (L3). null when it is.
+// Until the handover is (re)done, the way back is main's checkout, whose 0.5.1 runner logs in as master. For the
+// foundation (db:foundation's deploy path, final re-review N5) that is db:foundation from an app's main.
 export function ledgerOwnerProblem(ledger: string, owner: string, actualOwner: string | undefined): string | null {
   if (actualOwner === `${owner}_owner`) return null;
-  return `nothing applied: ${ledger} belongs to ${actualOwner ?? 'nobody (it does not exist)'}, not ${owner}_owner: the objects are not handed over (before live step L3, or after its undo). Until the handover is done, run this app's migrations from main (docs/database.md, "Undo after L4")`;
+  const wayBack = owner === 'foundation'
+    ? "run the foundation's migrations from an app's main: npm run db:foundation there is 0.5.1's, as master"
+    : "run this app's migrations from main";
+  return `nothing applied: ${ledger} belongs to ${actualOwner ?? 'nobody (it does not exist)'}, not ${owner}_owner: the objects are not handed over (before live step L3, or after its undo). Until the handover is done, ${wayBack} (docs/database.md, "Undo after L4")`;
 }
 
 export async function applyAppMigrations(opts: {
@@ -26,6 +32,7 @@ export async function applyAppMigrations(opts: {
   ledger: string;
   urlVar?: string;
   until?: string;
+  connect?: (url: string) => Promise<pg.Client>;   // tests give a stand-in database
 }): Promise<{ applied: string[]; already: string[]; beforeTheGate: number }> {
   const named = appOptionsProblem(opts);
   if (named) throw new Error(named);
@@ -45,7 +52,7 @@ export async function applyAppMigrations(opts: {
   const address = deployAddressProblem(url, deploy);
   if (address) throw new Error(`nothing applied: ${address}`);
 
-  const db = await connectTo(url);
+  const db = await (opts.connect ?? connectTo)(url);
   try {
     // 3. And the database agrees.
     const who = (await db.query('select current_user as u')).rows[0].u as string;
