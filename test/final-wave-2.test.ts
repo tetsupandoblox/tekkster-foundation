@@ -25,7 +25,7 @@ test('N9: on live, a database error inside the check is shown by its code and wo
   await assert.rejects(verifyHandover(recorder().db, { map: OWNERSHIP, suites: [suite('foundation'), breaks('palimpath'), suite('vehiclecomparo')], showValues: false, snapshotFn: same }),
     (e: Error) => {
       assert.match(e.message, /^handover refused, nothing written: checking palimpath's probes stopped \(database error 23514: guard_members: /);
-      assert.doesNotMatch(e.message, /person\.test/, 'no address');
+      assert.doesNotMatch(e.message, /person\.invalid/, 'no address');
       assert.doesNotMatch(e.message, /Real Owner Name/, 'no quoted or listed value');
       assert.doesNotMatch(e.message, /Failing row contains \(/, 'no row');
       assert.match(e.message, /values hidden on live/);
@@ -35,7 +35,7 @@ test('N9: on live, a database error inside the check is shown by its code and wo
 
 test('N9: on scratch the whole message is shown (the people there are made up)', async () => {
   await assert.rejects(verifyHandover(recorder().db, { map: OWNERSHIP, suites: [suite('foundation'), breaks('palimpath'), suite('vehiclecomparo')], showValues: true, snapshotFn: same }),
-    /checking palimpath's probes stopped \(guard_members: real\.owner@person\.test may not become "Real Owner Name"; Failing row contains/);
+    /checking palimpath's probes stopped \(guard_members: real\.owner@person\.invalid may not become "Real Owner Name"; Failing row contains/);
 });
 
 test('N9: an error that is not the database\'s (no code) keeps its words, still with no address', async () => {
