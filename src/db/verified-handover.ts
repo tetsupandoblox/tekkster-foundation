@@ -23,6 +23,7 @@
 // scratch, the values) are shown.
 import type pg from 'pg';
 import { addSnapshotWorld, answerCounts, FOUNDATION_PROBES, snapshot, snapshotDiff, substanceFailures, type Probe, type SnapshotPeople } from '../checks/snapshot';
+import { describeDbError } from './connect';
 import { HANDOVER_PRECONDITION, handoverSql, OWNERS, type Owner, type OwnershipMap } from './roles';
 
 // One owner's part of the check. An app's file exports one as HANDOVER_SUITE.
@@ -78,6 +79,22 @@ export interface VerifyOptions {
 
 const SP = 'handover_check';
 
+// An error met inside the check, said without any row's values on live (final re-review N9). The step-down touches
+// the real owner's row, so a trigger's or a check's words can carry their address or name. On live: the SQLSTATE
+// code and the words, with everything from "Failing row contains" or DETAIL on cut, every quoted part and every
+// address replaced. On scratch the people are made up, so the whole message is shown. Never an address either way.
+export function checkErrorWords(e: unknown, showValues: boolean): string {
+  const said = describeDbError(e);
+  if (showValues) return said;
+  const code = (e as { code?: string })?.code;
+  const words = said
+    .replace(/\s*(?:Failing row contains|DETAIL:?)[\s\S]*$/i, '')
+    .replace(/"[^"]*"/g, '"…"').replace(/'[^']*'/g, "'…'")
+    .replace(/\([^()]*\)=\([^()]*\)/g, '(…)=(…)')
+    .replace(/[^\s"'(),;<>]+@[^\s"'(),;<>]+/g, '<address>');
+  return code ? `database error ${code}: ${words} (values hidden on live)` : words;
+}
+
 // Runs the check. Resolves with one line per suite when every suite is identical; throws (naming the probes) when
 // not. Must be called inside the handover's transaction, before its real statements, with search_path ''.
 export async function verifyHandover(db: pg.Client, o: VerifyOptions): Promise<string[]> {
@@ -113,7 +130,7 @@ export async function verifyHandover(db: pg.Client, o: VerifyOptions): Promise<s
       await db.query('set local search_path to default');
       after = await snap(db, s.probes, s.people);
     } catch (e) {
-      throw new Error(`handover refused, nothing written: checking ${s.owner}'s probes stopped (${(e as Error).message})`);
+      throw new Error(`handover refused, nothing written: checking ${s.owner}'s probes stopped (${checkErrorWords(e, o.showValues)})`);
     } finally {
       await db.query(`rollback to savepoint ${SP}`).catch(() => {});
       await db.query(`release savepoint ${SP}`).catch(() => {});
