@@ -72,11 +72,23 @@ export function extensionDifferences(recorded: Extension[], actual: Extension[])
   return out;
 }
 
+// What the line says after its differences (final review M2, ruling: still red either way, never silenced).
+// Only new version numbers, nothing added, dropped, moved or re-owned: most likely Supabase updating its platform,
+// so the line says so calmly and names the refresh. Anything else keeps the alarm.
+export const VERSION_ONLY_ADVICE = 'only new version numbers, most likely a Supabase platform update: if nobody changed an extension, record the new list (in the foundation: npm run db:extensions -- ../VehicleComparo/.env.local, then release)';
+export const EXTENSION_ALARM = 'if nobody changed an extension on purpose, stop and tell Boswell (design §5.9)';
+export function extensionsAdvice(differences: string[]): string {
+  if (differences.length === 0) return '';
+  return differences.every((d) => d.startsWith('re-versioned ')) ? VERSION_ONLY_ADVICE : EXTENSION_ALARM;
+}
+
 // The line. Positive counts: no extension seen, or none recorded, is red (every Postgres database has plpgsql).
+// What it cannot see (Task 11 review minor 4): an extension dropped and made again with the same schema, owner and
+// version. What the drop took with it shows elsewhere (the objects that used it, other checks); design §5.9.
 export function extensionsLine(recorded: Extension[], actual: Extension[], source: string): { label: string; ok: boolean } {
   const d = extensionDifferences(recorded, actual);
   return {
-    label: `the database's extensions are the recorded ones (${actual.length} seen, ${recorded.length} recorded in ${source}${d.length ? `; ${d.join('; ')}` : ''})`,
+    label: `the database's extensions are the recorded ones (${actual.length} seen, ${recorded.length} recorded in ${source}${d.length ? `; ${d.join('; ')}; ${extensionsAdvice(d)}` : ''})`,
     ok: actual.length > 0 && recorded.length > 0 && d.length === 0,
   };
 }

@@ -7,7 +7,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  extensionDifferences, extensionsLine, RECORDED_EXTENSIONS, RECORDED_EXTENSIONS_FILE, readRecordedExtensions,
+  extensionDifferences, extensionsAdvice, extensionsLine, RECORDED_EXTENSIONS, RECORDED_EXTENSIONS_FILE, readRecordedExtensions,
   recordedExtensionsFor, rememberScratchExtensions, serializeExtensions, type Extension,
 } from '../src/checks/extensions.ts';
 import { checkMigrationSafety } from '../src/checks/migration-safety.ts';
@@ -104,4 +104,28 @@ test('checkMigrationSafety: an explicit list wins (the login proof judges its ow
   const r = await checkMigrationSafety(db as never, OWNERSHIP, { extensions: { list: [PLPGSQL], source: 'this run\'s start' } });
   assert.equal(r.ok, true);
   assert.match(r.lines[0], /1 seen, 1 recorded in this run's start/);
+});
+
+// ---- final review M2: a version-only change is red, with its own calm words; anything else keeps the alarm ----
+test('M2: only re-versioned → still red, says "platform update" and names the refresh; never the alarm', () => {
+  const bumped = BASE.map((e, i) => (i === 0 ? { ...e, version: e.version + '.1' } : e));
+  const l = extensionsLine(BASE, bumped, 'db/extensions.json');
+  assert.equal(l.ok, false, 'still red: the list must be refreshed and released');
+  assert.match(l.label, /re-versioned .*only new version numbers, most likely a Supabase platform update.*npm run db:extensions/);
+  assert.doesNotMatch(l.label, /tell Boswell/);
+});
+test('M2: added, missing, moved or re-owned (alone or with a version change) keeps the alarm', () => {
+  const variants = [
+    [...BASE, { name: 'dblink', schema: 'extensions', owner: 'postgres', version: '1.2' }],
+    BASE.slice(1),
+    BASE.map((e, i) => (i === 0 ? { ...e, schema: 'public' } : e)),
+    BASE.map((e, i) => (i === 0 ? { ...e, owner: 'someone', version: e.version + '.1' } : e)),
+  ];
+  for (const v of variants) {
+    const l = extensionsLine(BASE, v, 'x');
+    assert.equal(l.ok, false);
+    assert.match(l.label, /stop and tell Boswell/);
+    assert.doesNotMatch(l.label, /platform update/);
+  }
+  assert.equal(extensionsAdvice([]), '');
 });
