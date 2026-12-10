@@ -59,6 +59,34 @@ export const FOUNDATION_POLICY: MigrationPolicy = {
 };
 const FOUNDATION_PUBLIC_NAMES = new Set([...PUBLIC_WRAPPERS, ...ADOPTED_PUBLIC]);
 
+// Schemas no app's policy may own or read (final review M5): one line in an app's policy (own: ['foundation']) would
+// otherwise switch the gate off for the foundation's schema. public is owned only through ownsPublic / publicNames
+// (and needs no read: rule 13 always allows naming it). The foundation's own policy (this very object, not a copy)
+// is the only one that owns foundation and reads foundation_signin. An app may read foundation: its published
+// functions and the guest list's member ID are what the apps are meant to reference.
+// SUNSET(leaving-supabase): auth, storage, extensions, realtime, graphql, vault, pgbouncer, supabase_*, net and cron are Supabase's own schemas (register entry 4).
+export const RESERVED_SCHEMAS = ['public', 'auth', 'storage', 'extensions', 'foundation', 'foundation_signin', 'information_schema',
+  'realtime', 'graphql', 'graphql_public', 'vault', 'pgbouncer', 'supabase_functions', 'supabase_migrations', 'net', 'cron'];
+const isReserved = (schema: string) => RESERVED_SCHEMAS.includes(schema) || schema.startsWith('pg_');
+export function policyProblems(policy: MigrationPolicy): string[] {
+  const out: string[] = [];
+  const isFoundation = policy === FOUNDATION_POLICY;
+  for (const raw of policy.own) {
+    const s = raw.toLowerCase();
+    if (isFoundation && s === 'foundation') continue;
+    if (s === 'public') out.push('policy: own lists public; an app owns public objects only through ownsPublic or publicNames');
+    else if (s === 'foundation') out.push("policy: own lists foundation; only the foundation's own policy (FOUNDATION_POLICY itself) owns it");
+    else if (isReserved(s)) out.push(`policy: own lists ${s}, a schema no app may own (it is master's, Supabase's or Postgres's own)`);
+  }
+  for (const raw of policy.reads) {
+    const s = raw.toLowerCase();
+    if (s === 'foundation' || (isFoundation && s === 'foundation_signin')) continue;
+    if (s === 'public') out.push('policy: reads lists public; public needs no read (every file may name it, and changing it is judged by ownsPublic)');
+    else if (isReserved(s)) out.push(`policy: reads lists ${s}, a schema no app may read in a migration (the sign-in records are read only through the foundation)`);
+  }
+  return out;
+}
+
 // Characters that continue an unquoted name (so "x$a$" is one name, not the start of a $a$ body).
 const NAME_CHAR = /[A-Za-z0-9_$\u0080-\uffff]/;
 // If a quoted token starts at i, its kind and where it ends: a 'string' (E'...' reads backslash escapes), a
@@ -406,11 +434,19 @@ function dynamicSqlProblems(sql: string, code: string): string[] {
     if (k.kind === 'word' && lower(k) === 'execute') {
       const next = lower(toks[i + 1]), before = statementBefore(i);
       const grantOn = next === 'on' && (before.includes('grant') || before.includes('revoke'));
-      const triggerCall = (next === 'function' || next === 'procedure') && before.includes('trigger') && isIdent(toks[i + 2])
+      // A trigger's "execute function f(...)" only in a statement that IS "create [or replace] [constraint] trigger"
+      // (Task 11 review minor 1: "returns trigger" earlier in a function's own statement is not enough).
+      let at = 0;
+      if (before[at] === 'create') at++;
+      if (before[at] === 'or' && before[at + 1] === 'replace') at += 2;
+      if (before[at] === 'constraint') at++;
+      const createsTrigger = before[0] === 'create' && before[at] === 'trigger';
+      const triggerCall = (next === 'function' || next === 'procedure') && createsTrigger && isIdent(toks[i + 2])
         && (toks[i + 3]?.t === '(' || (toks[i + 3]?.t === '.' && isIdent(toks[i + 4]) && toks[i + 5]?.t === '('));
       if (!grantOn && !triggerCall && !seen.has('execute')) {
         seen.add('execute');
-        out.push('uses EXECUTE (SQL run from a string, which the gate cannot read: write the statement straight in the body)');
+        // Task 11 review minor 2: the word is read wherever it stands, so a label, column or parameter named execute is refused too.
+        out.push('uses EXECUTE (SQL run from a string, which the gate cannot read: write the statement straight in the body; if execute is only a name here, such as a label, column or parameter, rename it)');
       }
       continue;
     }
@@ -433,6 +469,9 @@ function dynamicSqlProblems(sql: string, code: string): string[] {
 
 export function fence(dir: string, policy: MigrationPolicy): { checked: number; skipped: string[]; failures: string[] } {
   const failures: string[] = [], skipped: string[] = [];
+  // A policy that names a reserved schema judges nothing: every file is refused until the policy is fixed.
+  const bad = policyProblems(policy);
+  if (bad.length) return { checked: 0, skipped, failures: bad };
   const own = policy.own.map((s) => s.toLowerCase()).filter((s) => !MASTER_OWNED_SCHEMAS.includes(s));
   const publicNames = new Set((policy.publicNames ?? []).map((n) => n.toLowerCase()));
   const ownsPublic = !!policy.ownsPublic;

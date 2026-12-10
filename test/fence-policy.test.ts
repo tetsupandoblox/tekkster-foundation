@@ -7,7 +7,7 @@ import { cpSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  ADOPTED_PUBLIC, fence, FOUNDATION_POLICY, foundationFence, MASTER_OWNED_SCHEMAS, readBeforeTheGate, stripComments, SYSTEM_SCHEMAS,
+  ADOPTED_PUBLIC, fence, FOUNDATION_POLICY, foundationFence, MASTER_OWNED_SCHEMAS, policyProblems, readBeforeTheGate, stripComments, SYSTEM_SCHEMAS,
   type MigrationPolicy,
 } from '../src/db/fence.ts';
 import * as db from '../src/db/index.ts';
@@ -90,9 +90,9 @@ test('the new rules hold for the foundation too', () => {
   assert.ok(leaver.some((m) => /auth\.users/.test(m)), "the leaver's deletion is the foundation's exception only");
 });
 
-test('a master-owned schema stays outside even if a policy lists it as its own', () => {
+test('a master-owned schema stays outside even if a policy lists it as its own (since M5: the policy itself is refused)', () => {
   const f = failuresOf("create function foundation_signin.f() returns int language sql set search_path = '' as $$ select 1 $$;", { own: ['foundation', 'foundation_signin'], reads: [] });
-  assert.ok(f.some((m) => /foundation_signin\.f/.test(m)), f.join('\n'));
+  assert.ok(f.some((m) => /own lists foundation_signin/.test(m)) && f.some((m) => /own lists foundation;/.test(m)), f.join('\n'));
 });
 
 // What an app's migration really does stays allowed.
@@ -674,9 +674,9 @@ for (const [what, sql] of NAMES_ALLOWED)
   test(`reads enforced: allows ${what}`, () => assert.deepEqual(failuresOf(sql), []));
 
 test('reads enforced: the policy decides (the same reference passes once its schema is declared)', () => {
-  const sql = 'create table palimpath.t (id uuid references auth.users(id));';
+  const sql = 'create table palimpath.t (id uuid references geo.places(id));';
   assert.ok(failuresOf(sql).length >= 1);
-  assert.deepEqual(failuresOf(sql, { ...PAL, reads: ['foundation', 'auth'] }), []);
+  assert.deepEqual(failuresOf(sql, { ...PAL, reads: ['foundation', 'geo'] }), []);
 });
 test('reads enforced: VehicleComparo\'s 0019 shape passes with its policy (reads foundation, owns ops)', () => {
   const vc: MigrationPolicy = { own: ['ops'], ownsPublic: true, reads: ['foundation'] };
@@ -687,5 +687,37 @@ test('reads enforced: VehicleComparo\'s 0019 shape passes with its policy (reads
 test('reads enforced: the foundation may call its master-owned chokepoints (reads foundation_signin); an app may not', () => {
   const sql = "create or replace function foundation.current_email() returns text language sql stable security definer set search_path = '' as $$ select foundation_signin.my_verified_email() $$;";
   assert.deepEqual(failuresOf(sql, FOUNDATION_POLICY), []);
-  assert.ok(failuresOf(sql, { ...FOUNDATION_POLICY, reads: [] }).some((m) => /foundation_signin/.test(m)));
+  // A copy of the foundation's policy is not the foundation's policy (M5); an app's policy may not read the chokepoints.
+  assert.ok(failuresOf(sql, { ...FOUNDATION_POLICY, reads: [] }).some((m) => /only the foundation's own policy/.test(m)));
+  assert.ok(failuresOf(sql, { ...PAL, reads: ['foundation', 'foundation_signin'] }).some((m) => /reads lists foundation_signin/.test(m)));
+});
+
+// ---- final review M5: no app policy owns or reads a reserved schema ----
+test('M5: an app policy may not own a reserved schema, nor read one other than foundation; every file is refused until fixed', () => {
+  for (const own of ['foundation', 'public', 'auth', 'storage', 'extensions', 'foundation_signin', 'pg_catalog', 'pg_toast', 'information_schema', 'Foundation', 'vault']) {
+    const f = failuresOf('create table palimpath.t (id int);', { own: ['palimpath', own], reads: [] });
+    assert.ok(f.length >= 1 && f.every((m) => /^policy: own lists/.test(m)), `${own}: ${f.join(' | ')}`);
+  }
+  for (const reads of ['public', 'auth', 'storage', 'foundation_signin', 'pg_catalog', 'extensions']) {
+    const f = failuresOf('create table palimpath.t (id int);', { own: ['palimpath'], reads: [reads] });
+    assert.ok(f.length === 1 && /^policy: reads lists/.test(f[0]), `${reads}: ${f.join(' | ')}`);
+  }
+  // what the apps really declare stays fine
+  assert.deepEqual(policyProblems(PAL), []);
+  assert.deepEqual(policyProblems({ own: ['ops'], ownsPublic: true, reads: ['foundation'] }), []);
+  assert.deepEqual(policyProblems(FOUNDATION_POLICY), []);
+  assert.equal(fence(dir({ '0001_a.sql': 'create table palimpath.t (id int);' }), { own: ['foundation'], reads: [] }).checked, 0, 'a refused policy judges nothing');
+});
+
+// ---- Task 11 review minors 1 and 2: the trigger allow is tight; the EXECUTE message names the name case ----
+test("minor 1: a trigger's execute function is allowed only in create [or replace] [constraint] trigger", () => {
+  assert.deepEqual(failuresOf('create trigger t after insert on palimpath.t for each row execute function palimpath.f();'), []);
+  assert.deepEqual(failuresOf('create or replace trigger t after insert on palimpath.t for each row execute function palimpath.f();'), []);
+  assert.deepEqual(failuresOf('create constraint trigger t after insert on palimpath.t deferrable for each row execute procedure palimpath.f();'), []);
+  const loose = failuresOf("create function palimpath.f() returns trigger language plpgsql set search_path = '' as $$ begin execute function palimpath.g(); end $$;");
+  assert.ok(loose.some((m) => /uses EXECUTE/.test(m)), "'returns trigger' earlier in the statement no longer allows it: " + loose.join(' | '));
+});
+test('minor 2: the EXECUTE refusal says what to do when execute is only a name', () => {
+  const f = failuresOf("create function palimpath.f() returns void language plpgsql set search_path = '' as $$ begin <<execute>> loop exit; end loop; end $$;");
+  assert.ok(f.some((m) => /if execute is only a name here, such as a label, column or parameter, rename it/.test(m)), f.join(' | '));
 });
