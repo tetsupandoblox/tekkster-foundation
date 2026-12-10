@@ -88,6 +88,12 @@ export async function verifyHandover(db: pg.Client, o: VerifyOptions): Promise<s
   // The precondition first, on its own, so its plain words are what the owner sees (not a suite's failure).
   await db.query(HANDOVER_PRECONDITION);
   const trial = handoverSql(o.map);
+  // Constraints that wait until commit (live's guest list has one: VehicleComparo's exactly-one-owner trigger).
+  // The world and the probes queue their checks; Postgres refuses to change a table's owner while any are queued
+  // ("pending trigger events"). So they run just before the trial handover, then go back to waiting, so the
+  // after snapshot runs with the same rules as the before one.
+  const waiting = (await db.query(`select format('%I.%I', n.nspname, c.conname) as name from pg_constraint c
+    join pg_namespace n on n.oid = c.connamespace where c.condeferrable and c.condeferred order by 1`)).rows.map((r: { name: string }) => r.name);
   const lines: string[] = [];
   for (const s of suites) {
     let before: Record<string, unknown> = {}, after: Record<string, unknown> = {};
@@ -99,8 +105,10 @@ export async function verifyHandover(db: pg.Client, o: VerifyOptions): Promise<s
       await db.query(`update foundation.members set role = 'admin' where role = 'owner' and left_at is null and email <> all($1::text[])`, [keep]);
       await s.world(db, s.people);
       before = await snap(db, s.probes, s.people);
+      await db.query('set constraints all immediate');
       await db.query("set local search_path = ''");
       for (const sql of trial) await db.query(sql);
+      if (waiting.length) await db.query(`set constraints ${waiting.join(', ')} deferred`);
       await o.afterTrialHandover?.(s.owner);
       await db.query('set local search_path to default');
       after = await snap(db, s.probes, s.people);

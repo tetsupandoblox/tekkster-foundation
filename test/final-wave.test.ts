@@ -84,6 +84,32 @@ const ALL3 = [suite('foundation'), suite('palimpath'), suite('vehiclecomparo')];
 // A snapshot stand-in: answers from a counter, so a test can make "after" differ.
 const same = async () => ({ 'a probe': [{ r: true }], 'another': [{ r: 'x' }] });
 
+test("I2: the trial handover first runs the checks the world left waiting (live's one-owner trigger is deferred), then puts them back to deferred for the after snapshot", async () => {
+  const calls: string[] = [];
+  const db = { query: async (sql: string) => {
+    calls.push(sql);
+    return { rows: /condeferred/.test(sql) ? [{ name: '"foundation"."members_exactly_one_owner"' }] : [] };
+  } } as never;
+  await verifyHandover(db, { map: OWNERSHIP, suites: ALL3, showValues: false, snapshotFn: same });
+  const trial = handoverSql(OWNERSHIP);
+  for (const owner of ['foundation', 'palimpath', 'vehiclecomparo']) {
+    const w = calls.indexOf(`-- world ${owner}`);
+    const end = calls.indexOf('rollback to savepoint handover_check', w);
+    const inside = calls.slice(w, end);
+    const now = inside.indexOf('set constraints all immediate');
+    const first = inside.indexOf(trial[0]);
+    const back = inside.indexOf('set constraints "foundation"."members_exactly_one_owner" deferred');
+    assert.ok(now > 0 && now < first, `${owner}: the waiting checks run before the trial handover (Postgres refuses to re-own a table with trigger events pending)`);
+    assert.ok(back > first + trial.length - 1, `${owner}: and go back to deferred after it`);
+    assert.ok(back < inside.indexOf('set local search_path to default', first), `${owner}: before the after snapshot`);
+  }
+  // No deferred constraint on the database: nothing to put back.
+  const r = recorder();
+  await verifyHandover(r.db, { map: OWNERSHIP, suites: ALL3, showValues: false, snapshotFn: same });
+  assert.ok(r.calls.includes('set constraints all immediate'));
+  assert.ok(!r.calls.some((c) => /^set constraints .* deferred$/.test(c)));
+});
+
 test('I2: the suites needed: the foundation always; each app with entries in the map (a partial map needs fewer)', () => {
   assert.deepEqual(requiredSuiteOwners(OWNERSHIP), ['foundation', 'palimpath', 'vehiclecomparo']);
   const none = { foundation: [], palimpath: [], vehiclecomparo: [] };
