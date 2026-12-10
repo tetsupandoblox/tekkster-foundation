@@ -13,4 +13,4 @@ export {
   appOwnerOfPackage, APP_HOMES, deployAddress, fingerprintFolderProblem, fingerprintRows, gitDriftProblem, HANDOVER_PRECONDITION, handoverSql, LIVE_LOCK_TIMEOUT, loginPasswordSql, ROLES_ISOLATION, onSupabaseProblem, OWNERS, pairSql, passwordSql, runAsOneTransaction, setupSql, splitSql, undoSql, type Owner, type OwnershipMap,
 } from './roles';
 export { OWNERSHIP } from '../../db/roles/ownership';
-export { FOUNDATION_SUITE, requiredSuiteOwners, suitesProblem, verifyHandover, type HandoverSuite, type SnapshotFn, type VerifyOptions } from './verified-handover';
+export { FOUNDATION_SUITE, requiredSuiteOwners, suitesProblem, verifyHandover, type HandoverSuite, type SnapshotFn, type SuiteTiming, type VerifyOptions } from './verified-handover';

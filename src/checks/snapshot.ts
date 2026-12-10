@@ -20,6 +20,8 @@ export interface Probe {
   name: string; visitor: Visitor; sql: string | string[];
   covers?: string[];          // definer functions it exercises that its text doesn't name (trigger functions): 'schema.name'
   onlyIfExists?: string;      // skipped when this function (e.g. 'public.is_member()') doesn't exist on the database
+  world?: string[];           // run first in the probe's own savepoint, as master, before the visitor is set: the part of
+                              // the made-up world that would lock visitors out if it lasted the whole suite (N1)
 }
 export interface SnapshotPeople { owner: string; admin: string; member: string; stranger: string }
 
@@ -38,7 +40,14 @@ const EVENT = (who: string) => `'{"user": {"email": "{${who}}"}}'::jsonb`;
 const ASK_AS_OWNER = ['set local role {tableOwner}'];
 const SIGN_INS = (who: string) => `select (select count(*) from auth.users where id = '{${who}Sub}') as accounts, (select count(*) from auth.identities where user_id = '{${who}Sub}') as logins`;
 
-export const FOUNDATION_PROBES: Probe[] = [
+// The made-up world's "signed-in visitors and the server may write the guest list" rule (an app's own rules would
+// decide who may; here none do, so the foundation's triggers and definer functions are what is under test). Made
+// inside each probe's own savepoint, as the guest list's owner, never once for the whole suite (final re-review N1):
+// create policy takes Postgres's strongest lock on the guest list, kept until its savepoint is rolled back, and every
+// signed-in visitor of both sites waits on that lock. Per probe it is held for one probe, then released.
+export const WORLD_RULE = ['set local role {tableOwner}', 'create policy snapshot_world_all on foundation.members for all to authenticated, service_role using (true) with check (true)', 'reset role'];
+
+const PROBES_WITHOUT_WORLD: Probe[] = [
   // READS: every definer function, as each visitor.
   ...eachAsOwner('foundation.current_email()', 'select foundation.current_email() as e'),
   ...each('public.current_email()', 'select public.current_email() as e'),
@@ -132,17 +141,19 @@ export const FOUNDATION_PROBES: Probe[] = [
   { name: 'a former guest made for history', visitor: 'server',
     sql: [...ASK_AS_OWNER, `select foundation.add_former_guest() is not null as made`, 'reset role', `select count(*) filter (where email is null and left_at is not null) as former_guests from foundation.members`] },
 ];
+export const FOUNDATION_PROBES: Probe[] = PROBES_WITHOUT_WORLD.map((p) => ({ ...p, world: WORLD_RULE }));
 
 // ── The made-up world ──────────────────────────────────────────────────────────────────────────────────
 // Four made-up people, each signed in with a verified Google login; the owner, admin and member are on the guest
 // list (the stranger signed in but is not); the member has a second login on a different address and a gamer name;
-// one former guest exists; and the guest list is writable by signed-in visitors and the server, as an app's would be. Call it once, inside a transaction that is always rolled back.
+// one former guest exists; and the guest list is writable by signed-in visitors and the server, as an app's would be
+// (the grants here; the rule that lets them, WORLD_RULE, is made inside each foundation probe). Call it once, inside a
+// transaction that is always rolled back. Nothing here locks the guest list against visitors: grants take no lock on
+// the table, inserts and the update take the same lock every visitor's write does (checked on scratch, 10 Dec 2026).
 export async function addSnapshotWorld(db: pg.Client, people: SnapshotPeople): Promise<void> {
-  // What an app does on its own: lets signed-in visitors and the server write the guest list (the app's own rules
-  // would decide who may; here none do, so the foundation's triggers and definer functions are what is under test).
+  // What an app does on its own: lets signed-in visitors and the server write the guest list.
   await db.query('grant insert, update, delete on foundation.members to authenticated, service_role');
   await db.query('grant select on foundation.members to service_role');
-  await db.query(`create policy snapshot_world_all on foundation.members for all to authenticated, service_role using (true) with check (true)`);
   const subs: Record<string, string> = {};
   for (const p of PERSON) subs[p] = await addMadeUpSignIn(db, people[p]);
   for (const [p, role] of [['owner', 'owner'], ['admin', 'admin'], ['member', 'member']] as const)
@@ -183,18 +194,31 @@ export async function snapshot(db: pg.Client, probes: Probe[], people: SnapshotP
   const fill = (s: string, visitor: Visitor) => s.replace(/\{(owner|admin|member|stranger)(Id|Sub)?\}/g, (_, p, kind) => (kind === 'Id' ? ids[p] : kind === 'Sub' ? subs[p] : people[p as keyof SnapshotPeople]) ?? 'none')
     .replace(/\{formerId\}/g, formerId ?? 'none').replace(/\{role\}/g, roleOf(visitor)).replace(/\{memberId\}/g, ids.member ?? 'none').replace(/\{tableOwner\}/g, tableOwner);
 
+  // Which optional functions exist, asked once (not once per probe).
+  const optional = [...new Set(probes.flatMap((p) => (p.onlyIfExists ? [p.onlyIfExists] : [])))];
+  const exists = new Set<string>(optional.length
+    ? (await db.query('select f, to_regprocedure(f) is not null as e from unnest($1::text[]) as f', [optional])).rows.filter((r: { e: boolean }) => r.e).map((r: { f: string }) => r.f)
+    : []);
+  // A literal for the claims (the made-up addresses can't hold a quote, checked above; IDs are UUIDs).
+  const literal = (v: string) => `'${v.replace(/'/g, "''")}'`;
+  const statement = (sql: string) => sql.trim().replace(/;+\s*$/, '');
+
   const out: Record<string, unknown> = {};
   for (const probe of probes) {
-    if (probe.onlyIfExists && !(await db.query('select to_regprocedure($1) is not null as e', [probe.onlyIfExists])).rows[0].e) continue;
-    await db.query('savepoint snapshot_probe');
+    if (probe.onlyIfExists && !exists.has(probe.onlyIfExists)) continue;
+    // Two round trips per probe (final re-review N1: on live every round trip of the "after" answers is time the
+    // moved tables stay locked). The first: savepoint, the probe's world, the visitor's claims and role, then the
+    // probe's statements, as one message; Postgres runs them in order and stops at the first error. The answer is
+    // the last statement's rows. The second: back to the savepoint, which also lets go of every lock the probe took.
+    const claims = probe.visitor === 'anon' ? { role: 'anon' } : probe.visitor === 'server' ? { role: 'service_role' }
+      : { sub: subs[probe.visitor], email: people[probe.visitor], role: 'authenticated' };
+    const batch = ['savepoint snapshot_probe', ...(probe.world ?? []).map((s) => fill(s, probe.visitor)),
+      `select set_config('request.jwt.claims', ${literal(JSON.stringify(claims))}, true)`, `set local role ${roleOf(probe.visitor)}`,
+      ...(Array.isArray(probe.sql) ? probe.sql : [probe.sql]).map((s) => fill(s, probe.visitor))].map(statement);
     try {
-      const claims = probe.visitor === 'anon' ? { role: 'anon' } : probe.visitor === 'server' ? { role: 'service_role' }
-        : { sub: subs[probe.visitor], email: people[probe.visitor], role: 'authenticated' };
-      await db.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify(claims)]);
-      await db.query(`set local role ${roleOf(probe.visitor)}`);
-      let rows: unknown[] = [];
-      for (const s of Array.isArray(probe.sql) ? probe.sql : [probe.sql]) rows = (await db.query(fill(s, probe.visitor))).rows;
-      out[probe.name] = canonical(rows);
+      const results = await db.query(batch.join('; '));
+      const last = Array.isArray(results) ? results[results.length - 1] : results;
+      out[probe.name] = canonical(last.rows ?? []);
     } catch (e) {
       const code = (e as { code?: string }).code;
       if (!code) throw e;     // not the database's answer: a broken connection or a bug here. Never swallow it.
@@ -202,8 +226,7 @@ export async function snapshot(db: pg.Client, probes: Probe[], people: SnapshotP
       // name an owner and so legitimately differ, but a raise's text is the foundation's own and must not change.
       out[probe.name] = code === 'P0001' ? { error: code, message: (e as Error).message } : { error: code };
     } finally {
-      await db.query('rollback to savepoint snapshot_probe');
-      await db.query('release savepoint snapshot_probe');
+      await db.query('rollback to savepoint snapshot_probe; release savepoint snapshot_probe');
     }
   }
   return JSON.parse(Object.entries(labels).reduce((s, [id, label]) => s.split(id).join(label), JSON.stringify(out)));

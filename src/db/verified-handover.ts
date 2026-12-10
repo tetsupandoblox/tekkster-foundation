@@ -75,7 +75,15 @@ export interface VerifyOptions {
   showValues: boolean;              // scratch only: live answers hold real people's data
   snapshotFn?: SnapshotFn;          // tests replace it
   afterTrialHandover?: (owner: Owner) => Promise<void>; // scratch sabotage: break something after a trial handover
+  timings?: SuiteTiming[];          // filled with how long each suite took (final re-review N1: how long the sites wait)
 }
+
+// How long one suite took, in milliseconds. `held`: from the trial handover's first statement to the savepoint's
+// rollback: the time every table it moves is locked against visitors (alter … owner takes Postgres's strongest
+// lock, kept until the rollback). `worldAndBefore`: the made-up world and the before answers, when nothing of the
+// visitors' is locked against reading (the guest list's world rule is made per probe, src/checks/snapshot.ts).
+export interface SuiteTiming { owner: Owner; worldAndBefore: number; held: number }
+const seconds = (ms: number) => `${(ms / 1000).toFixed(1)} s`;
 
 const SP = 'handover_check';
 
@@ -114,6 +122,8 @@ export async function verifyHandover(db: pg.Client, o: VerifyOptions): Promise<s
   const lines: string[] = [];
   for (const s of suites) {
     let before: Record<string, unknown> = {}, after: Record<string, unknown> = {};
+    const t0 = Date.now();
+    let tTrial = 0, tHeldEnd = 0;
     await db.query(`savepoint ${SP}`);
     try {
       // The probes run with the database's usual search path, as the apps' own queries do; the handover with none.
@@ -124,6 +134,7 @@ export async function verifyHandover(db: pg.Client, o: VerifyOptions): Promise<s
       before = await snap(db, s.probes, s.people);
       await db.query('set constraints all immediate');
       await db.query("set local search_path = ''");
+      tTrial = Date.now();
       for (const sql of trial) await db.query(sql);
       if (waiting.length) await db.query(`set constraints ${waiting.join(', ')} deferred`);
       await o.afterTrialHandover?.(s.owner);
@@ -133,8 +144,11 @@ export async function verifyHandover(db: pg.Client, o: VerifyOptions): Promise<s
       throw new Error(`handover refused, nothing written: checking ${s.owner}'s probes stopped (${checkErrorWords(e, o.showValues)})`);
     } finally {
       await db.query(`rollback to savepoint ${SP}`).catch(() => {});
+      tHeldEnd = Date.now();
       await db.query(`release savepoint ${SP}`).catch(() => {});
     }
+    const timing: SuiteTiming = { owner: s.owner, worldAndBefore: (tTrial || tHeldEnd) - t0, held: tTrial ? tHeldEnd - tTrial : 0 };
+    o.timings?.push(timing);
     const asked = Object.keys(before).length;
     const counts = answerCounts(before);
     if (asked === 0 || counts.substantive === 0)
@@ -145,7 +159,7 @@ export async function verifyHandover(db: pg.Client, o: VerifyOptions): Promise<s
     const diff = snapshotDiff(before, after);
     if (diff.length || Object.keys(after).length !== asked)
       throw new Error(`handover refused, nothing written: ${diff.length} of ${s.owner}'s probes answer differently after the handover: ${(o.showValues ? diff : diff.map((d) => d.replace(/: was .*$/, ''))).join(' | ')}`);
-    lines.push(`${s.owner}: ${asked} probes, identical before and after (${counts.substantive} with an answer, ${counts.refused} refused both times)`);
+    lines.push(`${s.owner}: ${asked} probes, identical before and after (${counts.substantive} with an answer, ${counts.refused} refused both times; the tables it moves were held ${seconds(timing.held)})`);
   }
   return lines;
 }
