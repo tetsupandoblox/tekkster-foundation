@@ -3,7 +3,7 @@
 // transaction; every part runs in a savepoint that is rolled back.
 import type pg from 'pg';
 import { addMadeUpSignIn, handoverSql, OWNERSHIP, PUBLIC_WRAPPERS } from '../src/db/index';
-import { addSnapshotWorld, answerCounts, answerKind, checkSnapshotCoverage, FOUNDATION_PROBES, snapshot, snapshotCoverage, snapshotDiff, substanceFailures, type Probe } from '../src/checks/index';
+import { addSnapshotWorld, answerCounts, checkFoundationIdentity, answerKind, checkSnapshotCoverage, FOUNDATION_PROBES, snapshot, snapshotCoverage, snapshotDiff, substanceFailures, type Probe } from '../src/checks/index';
 
 type Expect = (label: string, pass: boolean) => void;
 
@@ -191,4 +191,24 @@ export async function snapshotRehearsal(db: pg.Client, expect: Expect): Promise<
   } catch (e) {
     expect(`sabotage: the anchors (${(e as Error).message})`, false);
   } finally { await db.query('rollback to savepoint snap_sab6'); }
+  // I. The identity check's bouncer lines after the handover (found by VehicleComparo's rehearsal, Task 9): the master
+  // that runs the checks no longer owns the hook, so the check asks as the owner role. Green after the handover; and
+  // still red when the bouncer is broken (it lets a stranger in), so the lines have not gone blind.
+  await db.query('savepoint snap_hook');
+  try {
+    await addSnapshotWorld(db, PEOPLE);
+    const sub = (await db.query('select id from auth.users where email = $1', [PEOPLE.owner])).rows[0].id as string;
+    const hookLines = (r: { lines: string[] }) => r.lines.filter((l) => /hook_before_user_created admits a guest/.test(l));
+    await handOver();
+    const r = await checkFoundationIdentity(db, { userId: sub, email: PEOPLE.owner });
+    const lines = hookLines(r);
+    expect(`after the handover both bouncer lines of the identity check are green (${lines.length} lines: ${lines.map((l) => l.slice(0, 2)).join(' ')})`, lines.length === 2 && lines.every((l) => l.startsWith('✅')));
+    await db.query('set local role foundation_owner');
+    await db.query(`create or replace function foundation.hook_before_user_created(event jsonb) returns jsonb language sql security definer set search_path = '' as $$ select '{}'::jsonb $$`);
+    await db.query('reset role');
+    const broken = hookLines(await checkFoundationIdentity(db, { userId: sub, email: PEOPLE.owner }));
+    expect(`...and red when the bouncer lets a stranger in (${broken.filter((l) => l.startsWith('❌')).length} of ${broken.length} red)`, broken.length === 2 && broken.some((l) => l.startsWith('❌')));
+  } catch (e) {
+    expect(`the identity check's bouncer lines after the handover (${(e as Error).message})`, false);
+  } finally { await db.query('rollback to savepoint snap_hook'); }
 }

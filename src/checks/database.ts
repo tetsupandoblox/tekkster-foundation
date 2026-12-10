@@ -7,7 +7,7 @@ import { type CheckResult, lineCollector } from './types';
 import { newerVersion } from '../version';
 
 // SUNSET(leaving-supabase): the visitors are Supabase's API roles, signed in through request.jwt.claims (register entry 6).
-type Visitor = { role: 'authenticated' | 'anon'; claims: Record<string, unknown> };
+type Visitor = { role: string; claims: Record<string, unknown> };
 type Rows = { rows: Record<string, unknown>[] } | { err: string };
 
 async function as(db: pg.Client, v: Visitor | null, sql: string, params: unknown[] = []): Promise<Rows> {
@@ -224,7 +224,11 @@ export async function checkFoundationIdentity(db: pg.Client, member: { userId: s
 
   // 8. Both bouncers admit a guest and refuse a stranger; the sign-in system may run the foundation one.
   for (const fn of ['public.hook_before_user_created', 'foundation.hook_before_user_created']) {
-    const ask = async (e: string) => rowsOf(await as(db, null, `select ${fn}($1::jsonb) as v`, [JSON.stringify({ user: { email: e } })]))?.[0]?.v as Record<string, any> | undefined;
+    // Asked as the role that may run it: the session's own role while it owns the function (before the handover), and
+    // the function's owner role after (the master that runs the checks no longer owns it, and holds no right to run it).
+    const owner = (await one(`select quote_ident(pg_get_userbyid(p.proowner)) as o, pg_get_userbyid(p.proowner) = current_user as mine from pg_proc p where p.oid = to_regprocedure($1)`, [`${fn}(jsonb)`]));
+    const asOwner: Visitor | null = owner.o && !owner.mine ? { role: owner.o as string, claims: {} } : null;
+    const ask = async (e: string) => rowsOf(await as(db, asOwner, `select ${fn}($1::jsonb) as v`, [JSON.stringify({ user: { email: e } })]))?.[0]?.v as Record<string, any> | undefined;
     const guest = await ask(email), out = await ask('stranger@example.com');
     c.expect(`${fn} admits a guest and refuses a stranger ("guest list")`, JSON.stringify(guest) === '{}' && out?.error?.http_code === 403 && /guest list/i.test(out?.error?.message ?? ''));
   }
