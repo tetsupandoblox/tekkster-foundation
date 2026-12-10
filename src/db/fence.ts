@@ -18,7 +18,9 @@
 // through the master-owned chokepoint, §5.7; the foundation's 0001–0005, which did it directly, were applied before
 // the gate: db/migrations/before-the-gate.json fingerprints them.) A DO block has exactly one allowed shape (rule
 // 10). What no static reader can see: SQL built at run time (execute format(...)). That relies on review, the database's own lock, and on the empty search
-// path the runner sets, which makes any unqualified name fail.
+// path the runner sets, which makes any unqualified name fail. One known hole in that lock (the login proof,
+// 10 Dec 2026): on Supabase, supautils carries out create / alter / drop of its "privileged" extensions as its own
+// superuser for any role, so an extension statement built at run time is not refused by the database.
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -302,10 +304,14 @@ const ROW_RECORDS = new Set(['new', 'old', 'excluded']);
 // Functions whose string argument is an object name, and the reg* casts that read a string as one.
 const NAME_IN_STRING_CALLS = new Set(['nextval', 'currval', 'setval', 'to_regclass', 'to_regproc', 'to_regprocedure',
   'to_regtype', 'to_regnamespace', 'to_regoper', 'to_regoperator', 'to_regcollation']);
+// The object-identifier types, which read a string as an object name in every spelling: 's.t'::regclass,
+// cast('s.t' as regclass) and the typed literal regclass 's.t' (each also as pg_catalog.regclass).
+const REG_TYPES = new Set(['regclass', 'regcollation', 'regconfig', 'regdictionary', 'regnamespace', 'regoper', 'regoperator',
+  'regproc', 'regprocedure', 'regrole', 'regtype']);
 
 // Every schema-qualified object a file names, as [schema, shown name]: (a) a dotted name in the SQL, including
 // bodies, quoted and spaced; (b) a name inside a string that Postgres reads as an object name ('s.t'::regclass,
-// nextval('s.seq')). A two-part a.b is ambiguous (schema.object, or table-or-alias.column): it counts as a
+// cast('s.t' as regclass), regclass 's.t', nextval('s.seq')). A two-part a.b is ambiguous (schema.object, or table-or-alias.column): it counts as a
 // schema reference when it can only be an object (after from/join/references/::…, before ( or %, in a from
 // list, or with three parts), and otherwise unless its first part is a name the file itself binds (an alias, a
 // table's own name, a CTE, a variable). The row records new, old and excluded are never schemas.
@@ -329,7 +335,14 @@ function schemaReferences(sql: string, code: string): [string, string][] {
     // (b) names inside strings
     if (k.kind === 'string') {
       const prev = toks[i - 1], before = toks[i - 2];
-      const asName = (toks[i + 1]?.t === '::' && /^reg\w+$/i.test(lower(toks[i + 2])))
+      // A reg* type starting at token j (optionally pg_catalog.reg*); and one ending just before the string.
+      const regAfter = (j: number) => REG_TYPES.has(lower(toks[j])) && toks[j + 1]?.t !== '.'
+        || (lower(toks[j]) === 'pg_catalog' && toks[j + 1]?.t === '.' && REG_TYPES.has(lower(toks[j + 2])));
+      const regBefore = isIdent(prev) && REG_TYPES.has(lower(prev))
+        && (before?.t !== '.' || lower(toks[i - 3]) === 'pg_catalog');
+      const asName = (toks[i + 1]?.t === '::' && regAfter(i + 2))
+        || (lower(toks[i + 1]) === 'as' && calls[calls.length - 1] === 'cast' && prev?.t === '(' && regAfter(i + 2))
+        || regBefore
         || (prev?.t === '(' && NAME_IN_STRING_CALLS.has(lower(before)));
       const m = asName ? sql.slice(k.start + 1, k.end - 1).match(/^\s*("(?:[^"]|"")+"|[^\s."(]+)\s*\.\s*("(?:[^"]|"")+"|[^\s."(]+)/) : null;
       if (m) refs.push([unquote(m[1]), `${unquote(m[1])}.${unquote(m[2])}`]);

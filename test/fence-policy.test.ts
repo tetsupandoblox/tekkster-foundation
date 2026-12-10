@@ -580,6 +580,12 @@ const UNDECLARED: [string, string, RegExp][] = [
   ['a block comment around the dot', 'create view palimpath.v as select * from auth/**/./**/users;', /auth\.users/],
   ['a name inside a string cast to regclass', "create view palimpath.v as select 'auth.users'::regclass as r;", /auth\.users/],
   ['a sequence named in nextval', "create table palimpath.t (id bigint default nextval('ops.seq'));", /ops\.seq/],
+  ['a name inside a string, in cast( … as regclass)', "create view palimpath.v as select cast('auth.users' as regclass) as r;", /auth\.users/],
+  ['a name inside a string, in cast( … as pg_catalog.regproc)', "create view palimpath.v as select cast('ops.f' as pg_catalog.regproc) as r;", /ops\.f/],
+  ['a name inside a string, in cast( … as regtype), spaced and quoted', "create view palimpath.v as select CAST ( '\"auth\" . \"factor_type\"' AS \"regtype\" ) as r;", /auth\.factor_type/],
+  ['a typed literal: regclass \'x.y\'', "create view palimpath.v as select regclass 'auth.users' as r;", /auth\.users/],
+  ['a typed literal: pg_catalog.regprocedure \'x.y()\'', "create view palimpath.v as select pg_catalog.regprocedure 'ops.f()' as r;", /ops\.f/],
+  ['a typed literal in a body', "create function palimpath.f() returns void language plpgsql set search_path = '' as $$ begin perform regclass 'ops.secret'; end $$;", /ops\.secret/],
   ['a master-owned schema, named by an app', "create view palimpath.v as select foundation_signin.my_verified_email() as e;", /foundation_signin\.my_verified_email/],
 ];
 for (const [what, sql, why] of UNDECLARED)
@@ -598,6 +604,7 @@ const NAMES_ALLOWED: [string, string][] = [
   ['a table name as the qualifier', 'create view palimpath.v as select members.id from foundation.members;'],
   ['extract … from and is distinct from', 'create view palimpath.v as select extract(epoch from t.at) as e, t.a is distinct from t.b as d from palimpath.t t;'],
   ['a CTE', 'create view palimpath.v as with s as (select 1 as v) select s.v from s;'],
+  ['own names in cast( … as regclass) and typed literals; a cast to text keeps its string', "create view palimpath.v as select cast('palimpath.t' as regclass) as a, regclass 'palimpath.t' as b, cast('auth.users' as text) as c, text 'ops.secret' as d;"],
   ['pg_catalog, and own names in strings', "create view palimpath.v as select pg_catalog.now() as n, 'palimpath.t'::regclass as r; create table palimpath.u (id bigint default nextval('palimpath.u_id_seq'));"],
   ['a plpgsql row variable', "create function palimpath.f() returns void language plpgsql set search_path = '' as $$ declare r palimpath.t%rowtype; begin r.x := 1; perform r.x; end $$;"],
   ['strings and comments that mention other schemas', "-- reads auth.users? no\ncomment on table palimpath.t is 'not auth.users';"],
