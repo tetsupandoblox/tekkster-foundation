@@ -33,7 +33,7 @@
 1. **A privileged function that silently returns nothing after the handover** (row rules now apply to its owner). Expected: identical answers and effects, reads and writes → Task 6's snapshot over every definer function, plus Task 9's VehicleComparo triggers.
 2. **The master address pasted into `MIGRATE_DATABASE_URL`**, or a deploy URL naming another app's deploy role. Expected: the runner refuses before running anything → Task 2 tests.
 3. **An applied migration edited after the fact, or a file inserted before an applied one.** Expected: refuse, naming the file → Task 2 tests.
-4. **A migration whose dangerous statement hides in a function body, a `do` block, quoted identifiers or odd spacing** (`"foundation" . "members"`, `DELETE/**/FROM`). Expected: the gate still refuses; and where it can't see (`execute format`), the database refuses → Task 1 hostile set + Task 11 login proof.
+4. **A migration whose dangerous statement hides in a function body, a `do` block, quoted identifiers or odd spacing** (`"foundation" . "members"`, `DELETE/**/FROM`). Expected: the gate still refuses; and where it can't see (`execute format`), the database refuses → Task 1 hostile set + Task 11 login proof. *(Later, 10 Dec: on Supabase the database does not refuse extension changes; see design §5.9 for the three layers that answer it.)*
 5. **Running `db:roles` twice, or half-failing.** Expected: the second run changes nothing; a failure leaves nothing half-done (one transaction) → Task 4 tests.
 
 ---

@@ -60,64 +60,67 @@ Then run the app's preflight. Its "foundation database version" line turns ✅.
 - **Fingerprint:** a short code computed from a migration file's bytes. It proves the file was not edited after it was applied.
 - **Ledger:** the table that lists which migration files were applied.
 - **Scratch:** the free test database. Nothing is ever saved there.
+- **Preflight:** an app's read-only live checks (`npm run preflight`). Nothing is saved.
+- **Pin:** the foundation version an app's `package.json` asks for, such as `#v0.6.0`.
 
-**Where to type:** all four steps run from an app's folder, in the app's checkout of the migration-safety branch with foundation 0.6.0 installed. The app's `package.json` carries the `db:roles` script, and its `db:migrate` script (used in L4), which **arrive with each app's 0.6.0 upgrade (Tasks 9 and 10 of the plan)**: until an app has that upgrade, it has neither. The `db:roles` line is:
+**The order at a glance:**
 
-```
-"db:roles": "tsx node_modules/tekkster-foundation/src/db/roles-cli.ts"
-```
+| Step | What happens | Where |
+|---|---|---|
+| 0 | Rehearse everything on scratch | the foundation, and both apps |
+| S | Ship VehicleComparo's migration 0019 the old way | VehicleComparo, on `main` |
+| R | Release the foundation (tag `v0.6.0`), move both app branches to it | the foundation, then both apps |
+| L1 | Create the roles, the passwords and the sign-in chokepoints | either app |
+| L2 | The foundation switches to the sign-in chokepoints (0006) | either app |
+| L3 | Hand over ownership (it checks itself first) | VehicleComparo, naming Palimpath's folder |
+| L4 | Fingerprint the ledgers, then run each app's new migrate once | each owner's own folder |
 
-*What this does:* lets the app run the foundation's setup script. Inside the foundation's own folder the script is `"db:roles": "tsx src/db/roles-cli.ts"`. Both must run `roles-cli.ts` directly. A wrapper file that only imports it would exit with "success" and do nothing.
+**After every step:** run both apps' preflight, then look at both live sites yourself before the next step.
 
-**Every `db:roles` live command** (setup, handover, undo, fingerprint) asks you to type `go` first, so each is shown without a `!` and is run in your own terminal window. Each runs as one transaction: it completes or leaves nothing behind. **Nothing here prints an address or a password**, except the one password line described in L1. Never paste an address, a password or a project reference into the chat.
+**Every `db:roles` live command** (setup, new-password, handover, undo, fingerprint) asks you to type `go` first. So each is shown without a `!`, and you run it in your own terminal window. Each runs as one transaction: it completes, or leaves nothing behind. **Nothing here prints an address or a password**, except the one password line in L1. Never paste an address, a password or a project reference into the chat.
 
-**Before L1 (design step 0): ship VehicleComparo's migration 0019 first, the old way.** Three VehicleComparo functions read the guest list directly: `stamp_author` (fills in "created by" and "edited by"), `can_set_cap` (lets the owner set the AI spending cap) and `keepalive` (the daily job that keeps the database awake). After the handover each is owned by `vehiclecomparo_owner`, which has no right to read the guest list. So the first would quietly stamp nothing, and the other two would stop with "permission denied". Migration 0019 changes all three to ask the foundation instead (`foundation.my_member()` and `foundation.directory()`), and each answers exactly as before. It is its own commit on VehicleComparo's migration-safety branch (the first of two), so it can go out as an ordinary release, applied by the runner `main` has today, which logs in as the master. Run these from VehicleComparo's folder, in order:
-
-```
-cd ~/tetsuapps/VehicleComparo && git log --oneline main..migration-safety~1 && git diff --stat main migration-safety~1
-```
-
-*What this does:* lists the one commit that is about to join `main`, and the files it touches. *What to look for:* one commit, "0019: stamp_author, can_set_cap and keepalive ask the foundation who you are", and one file, `supabase/migrations/0019_stamp_author_asks_the_foundation.sql`. Anything else means stop.
-
-```
-cd ~/tetsuapps/VehicleComparo && git checkout main && git merge --ff-only migration-safety~1 && npm run db:migrate
-```
-
-*What this does:* moves `main` forward by exactly that commit (it refuses if `main` has moved on), then applies the one waiting migration with today's runner, as the master. (If `npm run db:migrate` complains about a missing or mismatched package right after switching to `main`, run `npm install` first: `main` pins an older foundation than the migration-safety branch, and switching checkouts does not reinstall it.) *What to look for:* `✅ applied          0019_stamp_author_asks_the_foundation.sql`. *Undo:* none needed for the database in the short term, because 0019's functions answer exactly as before; to go back, apply the previous definitions of the three functions (`stamp_author` in migration 0018, `can_set_cap` in 0008, `keepalive` in 0015).
-
-```
-cd ~/tetsuapps/VehicleComparo && npm run preflight
-```
-
-*What this does:* the read-only live checks (nothing is saved). *What to look for:* every line passes, and the "member stamps" lines show the owner's ID still stamped. Only then start L1. After step 0, go back to the migration-safety branch (`git checkout migration-safety`) for L1 to L4, and run `npm install` straight after switching if the two branches pin different foundation versions (they do: `main` pins the old one, the branch the new one), so the installed foundation matches the branch you are standing on. (Design §5.3 and §8 step 0.)
+**If a `db:roles` command says `lock timeout`:** nothing was written. Something else was busy with those tables for more than 5 seconds. Wait a minute, then run the same command again.
 
 **Which steps may fail halfway:** none leave half a job. A refused command says `nothing written` or `nothing applied`.
 
 ### 0. First, rehearse on scratch
 
+The foundation's own rehearsal:
+
 ```
 ! cd ~/tetsuapps/tekkster-foundation && npm run test:scratch
 ```
 
-*What this does:* on the empty scratch database, in one transaction that is always undone, builds stand-ins for both apps, runs setup, handover, undo, the fingerprints, the stepped-in runner (for an app and for the foundation) and the attack lists.
-*What to look for:* every line starts with a green tick, and the last line says everything was rolled back. Any red cross means stop.
-*Undo:* none needed. Nothing was saved.
+*What this does:* on the empty scratch database, in one transaction that is always undone, builds stand-ins for both apps, then runs setup, the handover (and its refusal before 0006), the handover's own before-and-after check, undo, the fingerprints, the stepped-in runner and the attack lists.
+*What to look for:* every line starts with a green tick, then `rolled back: the scratch database is unchanged` and `SCRATCH TESTS PASS`. Any red cross means stop.
 
-Then the login proof: a real deploy login, through the pooler, trying the attack list.
+Each app's rehearsal. Each one builds that app's whole database on scratch, walks every live step in order (S, L1 to L4), runs every check and every attack on the owner roles, then undoes everything. VehicleComparo's takes about 70 minutes.
+
+```
+! cd ~/tetsuapps/VehicleComparo && npm run rehearse
+! cd ~/tetsuapps/MapsInteractiveFun && npm run rehearse
+```
+
+*What to look for:* in each, the line `the handover's own before-and-after check passes, as L3 runs it`, then `rolled back: nothing was saved on the scratch database` and `REHEARSAL PASS`.
+*Needs:* the scratch database's address in each app's own `.env.local`, as `SCRATCH_DATABASE_URL`. Copy the value from the foundation's `.env.local`.
+
+The login proof: a real deploy login, through the pooler, trying the attack list.
 
 ```
 ! cd ~/tetsuapps/tekkster-foundation && npm run login-proof
 ```
 
-*What this does:* on scratch only, makes a throwaway pair of roles (`proof_owner` and `proof_deploy`) with setup's own statements, logs in as `proof_deploy` with a random password that is never shown, and tries each attack: becoming master, SQL built at run time, other schemas, the guest list, the sign-in records, roles, schemas, extensions, other roles' defaults. It also runs the real runner as that login. Then it drops everything it made. Unlike the rehearsal, it has to save the roles for a moment (a second login can't see unsaved ones), so a run that is stopped half-way leaves them behind; the next run drops them first and says so.
-*What to look for:* every attack refused with its code, or (seven extension attacks) caught by the extensions line, and the last lines `✅ 0 proof roles left` and `LOGIN PROOF PASS`. Why seven are only caught: on Supabase, any login can create, move and drop Supabase's own list of extensions (its `supautils` add-on does it as its superuser), and the database does not refuse it. The gate refuses it in migrations, in every spelling. A stolen deploy password typing it by hand is what the extensions line is for (next section).
-*Undo:* none needed. It drops what it made.
+*What this does:* on scratch only, makes a throwaway pair of roles (`proof_owner` and `proof_deploy`) with setup's own statements, logs in as `proof_deploy` with a random password that is never shown, and tries each attack: becoming master, SQL built at run time, other schemas, the guest list, the sign-in records, roles, schemas, extensions, other roles' defaults. It also runs the real runner as that login. Then it drops everything it made. Unlike the rehearsals, it has to save the roles for a moment (a second login can't see unsaved ones). So a run that is stopped half-way leaves them behind; the next run drops them first and says so.
+*What to look for:* every attack refused with its code, or (seven extension attacks) caught by the extensions line, then `✅ 0 proof roles left` and `✅ LOGIN PROOF PASS`. Why seven are only caught: on Supabase, any login can create, move and drop Supabase's own list of extensions (its `supautils` add-on does it as its superuser), and the database does not refuse it. The gate refuses it in migrations, in every spelling. A stolen deploy password typing it by hand is what the extensions line is for (next section).
+*Undo for all of step 0:* none needed. Nothing was saved.
 
 ### The extensions line, and refreshing its list
 
 **What it is:** the first line of the migration-safety check, in both apps' preflight: `the database's extensions are the recorded ones`. It compares every extension's name, schema, owner and version with a list the foundation keeps, `db/extensions.json`. It is green on live from day one; it does not wait for the live steps.
 
-*If it goes red:* it names each extension that was added, is missing, moved, re-owned or re-versioned. If nobody changed an extension on purpose, **stop and tell Boswell**: on Supabase a stolen deploy password can do this, and the database does not refuse it (design §5.9).
+*If it goes red:* it names each extension that was added, is missing, moved, re-owned or re-versioned, and then says one of two things:
+- `only new version numbers, most likely a Supabase platform update: …` → nothing was added, dropped, moved or re-owned. If nobody changed an extension, record the new list (below) and release the foundation. The line stays red until then.
+- `if nobody changed an extension on purpose, stop and tell Boswell` → **stop and tell Boswell**: on Supabase a stolen deploy password can do this, and the database does not refuse it (design §5.9).
 
 *After a deliberate extension change* (done by hand, as master), record the new list:
 
@@ -139,10 +142,110 @@ On scratch the line compares with what scratch had when the run started, so rehe
 
 So these single commands are not a sequence you type. The order the rehearsal follows (setup, the foundation's migrations, the apps' migrations, then handover) is what `npm run test:scratch` does for you **inside one transaction**, which it undoes at the end. Use that one command for the rehearsal.
 
+
+**A note on the single commands.** `npm run db:roles -- setup --scratch` can be run alone on scratch: it only needs an empty database. The others cannot be run alone on an empty scratch database, because each scratch run is undone when it ends:
+- `handover --scratch` and `undo --scratch` need the six roles, the sign-in chokepoints and every object in the ownership map to exist first (the foundation's tables, both apps' tables).
+- `fingerprint <owner> --scratch` needs that owner's ledger, which setup makes, and its migration files applied.
+- `new-password <role> --scratch` needs the role, which setup makes.
+
+So these single commands are not a sequence you type. The rehearsals above do them, in order, inside one transaction they undo at the end.
+
+### S. Ship VehicleComparo's migration 0019, the old way
+
+**Why first:** three VehicleComparo functions read the guest list directly: `stamp_author` (fills in "created by" and "edited by"), `can_set_cap` (lets the owner set the AI spending cap) and `keepalive` (the daily job that keeps the database awake). After the handover, each is owned by `vehiclecomparo_owner`, which has no right to read the guest list. So the first would quietly stamp nothing, and the other two would stop with "permission denied". Migration 0019 changes all three to ask the foundation instead (`foundation.my_member()` and `foundation.directory()`). Each answers exactly as before (measured on scratch by the rehearsal). It ships as an ordinary release, applied by the runner `main` has today, which logs in as master.
+
+**It is one commit** on VehicleComparo's migration-safety branch, with the message *"0019: stamp_author, can_set_cap and keepalive ask the foundation who you are"*. It changes two files: it adds the migration, and it adds one line to `scripts/rehearse.ts` (the rehearsal's own list of live steps learns that 0019 is applied the old way). No app code changes.
+
+First, check it:
+
+```
+cd ~/tetsuapps/VehicleComparo && git checkout migration-safety && npm run step0
+```
+
+*What this does:* asks git (nothing else) whether that commit is exactly as described: found by its message, sitting directly on top of `main`, changing exactly those two files, and holding the same 0019 as the branch's tip.
+*What to look for:* four green ticks, then `STEP 0 IS WHAT'S EXPECTED`, and the next command with the commit's ID filled in. Anything else says `do not merge`: stop and tell Boswell.
+
+Then run the command it printed, plus the install and the migrate. It looks like this, with its own ID in place of `<ID>`:
+
+```
+cd ~/tetsuapps/VehicleComparo && git checkout main && git merge --ff-only <ID> && npm install && npm run db:migrate
+```
+
+*What this does:* moves `main` forward by exactly that commit (it refuses if `main` has moved on), installs what `main` pins (foundation 0.5.1), then applies the one waiting migration with today's runner, as master.
+*What to look for:* `✅ applied          0019_stamp_author_asks_the_foundation.sql`.
+
+```
+cd ~/tetsuapps/VehicleComparo && npm run preflight
+```
+
+*What to look for:* every line passes, and the "member stamps" lines show the owner's ID still stamped.
+
+Then put `main` on GitHub, **with your go** (this is the one push in step S):
+
+```
+cd ~/tetsuapps/VehicleComparo && git push origin main
+```
+
+*What this does:* sends the one commit to GitHub. If Vercel builds VehicleComparo from `main` (it usually does), this starts a new deployment of the same app code: the site does not change, because the commit holds no app code. The daily keep-awake job (7 am Pacific) is the first real visitor of the new `keepalive`.
+*Undo for step S:* none needed in the short term, because 0019's functions answer exactly as before. To go back, apply the previous definitions of the three functions (`stamp_author` in migration 0018, `can_set_cap` in 0008, `keepalive` in 0015).
+
+Last, go back to the branch:
+
+```
+cd ~/tetsuapps/VehicleComparo && git checkout migration-safety && npm install
+```
+
+### R. Release the foundation, and move both app branches to it
+
+**Why here:** L1 to L4 use commands that only foundation 0.6.0 has (`db:roles`, migration 0006). So 0.6.0 must exist as a release, and both apps' migration-safety branches must pin it, before L1.
+
+R1. Check the release:
+
+```
+! cd ~/tetsuapps/tekkster-foundation && git checkout migration-safety && npm run release:check
+```
+
+*What to look for:* `RELEASE CHECK PASS — ready to tag v0.6.0`. (It was already green on 10 Dec 2026, including the history check: the made-up addresses in Task 2's tests use reserved test hosts, which the check knows are not personal. So no history rewrite is needed.)
+
+R2. Merge, tag and push, **with your go**:
+
+```
+cd ~/tetsuapps/tekkster-foundation && git checkout main && git merge --ff-only migration-safety && git tag v0.6.0 && git push origin main v0.6.0
+```
+
+*What this does:* moves the foundation's `main` to the branch (it refuses if `main` has moved on), names that point `v0.6.0`, and sends both to GitHub. The foundation repository is public.
+*What to look for:* the push lists `main` and `v0.6.0`.
+*Undo:* a tag that was pushed is never moved. If 0.6.0 turns out wrong, the fix is 0.6.1.
+
+R3. Move each app's branch to the release (run each line; each ends with a commit on that app's branch, not pushed):
+
+```
+cd ~/tetsuapps/VehicleComparo && git checkout migration-safety && npm install github:tetsupandoblox/tekkster-foundation#v0.6.0 && git commit -m "Foundation 0.6.0" package.json package-lock.json
+cd ~/tetsuapps/MapsInteractiveFun && git checkout migration-safety && npm install github:tetsupandoblox/tekkster-foundation#v0.6.0 && git commit -m "Foundation 0.6.0" package.json package-lock.json
+```
+
+*What this does:* changes the pin to `#v0.6.0`, installs that release (replacing any development copy), and records the pin and the lockfile.
+*What to look for:* `npm install` ends without an error, and git reports `2 files changed`.
+
+Then each app's preflight:
+
+```
+cd ~/tetsuapps/VehicleComparo && npm run preflight
+cd ~/tetsuapps/MapsInteractiveFun && npm run preflight
+```
+
+*What to look for:* exactly ONE red line in each, the version line, and it is **supposed to be** red until L2:
+
+`the database's foundation (0.5.1) is at least this app's (0.6.0): run npm run db:foundation`
+
+The "foundation installed" lines are green (the pin, the installed copy and the lockfile all say 0.6.0). The migration-safety check says `not set up yet: db:roles setup has not run on this database (live step L1), so there is nothing to judge`. Any other red line means stop.
+
+**What visitors run:** the live sites are built from each app's `main`, which still pins 0.5.1. They stay on it until each branch is merged after L4. That is fine: 0.6.0's database changes only add.
+
 ### L1. Create the roles, the passwords and the sign-in chokepoints
 
 ```
-cd ~/tetsuapps/<app> && npm run db:roles -- setup
+cd ~/tetsuapps/VehicleComparo && npm run db:roles -- setup
 ```
 
 *What this does:* creates the six roles, the two sign-in chokepoints, the ledgers' new fingerprint columns, and each owner's "new functions start locked" defaults. Nothing changes hands yet, and nothing uses the chokepoints yet. Running it twice changes nothing.
@@ -152,92 +255,108 @@ cd ~/tetsuapps/<app> && npm run db:roles -- setup
 Now one password per deploy login. **Run this in your OWN terminal window, not through Claude and not with a `!` in front.** The password is shown once on screen, and it must never enter a chat transcript. Passwords live on the laptop only: never on Vercel, never on GitHub.
 
 ```
-cd ~/tetsuapps/<app> && npm run db:roles -- new-password palimpath_deploy
+cd ~/tetsuapps/VehicleComparo && npm run db:roles -- new-password vehiclecomparo_deploy
+cd ~/tetsuapps/VehicleComparo && npm run db:roles -- new-password palimpath_deploy
+cd ~/tetsuapps/VehicleComparo && npm run db:roles -- new-password foundation_deploy
 ```
 
-*What this does:* sets a new random password on that one login, and prints one line to paste into the app's `.env.local`.
+*What this does:* sets a new random password on that one login, and prints one line to paste into an `.env.local`.
 *What to look for:* `✅ new-password: 1 statement(s), committed.` and one line starting with the variable's name.
-*If the first command that uses the new line says `password authentication failed`:* wait 15 seconds and run it again. Supabase's connection pooler refuses the first login after a password change, then refreshes its copy of the password (seen on the scratch database, 10 Dec 2026; sunset register entry 3).
 *Paste it:*
-- `palimpath_deploy` and `vehiclecomparo_deploy` go into their own app's `.env.local` as `MIGRATE_DATABASE_URL`.
-- `foundation_deploy` goes into **both** apps' `.env.local` as `FOUNDATION_MIGRATE_DATABASE_URL` (the same value in both).
+- `vehiclecomparo_deploy` → VehicleComparo's `.env.local`, as `MIGRATE_DATABASE_URL`.
+- `palimpath_deploy` → Palimpath's `.env.local` (in `~/tetsuapps/MapsInteractiveFun`), as `MIGRATE_DATABASE_URL`.
+- `foundation_deploy` → **both** apps' `.env.local`, as `FOUNDATION_MIGRATE_DATABASE_URL` (the same value in both).
 
-Do it once per role: `palimpath_deploy`, `vehiclecomparo_deploy`, `foundation_deploy`.
+*If the first command that uses a new line says `password authentication failed`:* wait 15 seconds and run it again. Supabase's connection pooler refuses the first login after a password change, then refreshes its copy of the password (seen on the scratch database, 10 Dec 2026; sunset register entry 3).
 *Undo:* run it again for that role. The old password stops working at once, so paste the new line over the old one.
 
-**Then run the preflight, and expect exactly ONE red line.**
-
-```
-cd ~/tetsuapps/<app> && npm run preflight
-```
-
-*What this does:* the read-only live checks (nothing is saved).
-*What to look for:* between L1 and L2 the database still says foundation 0.5.1 while the app expects 0.6.0, so this one line is red, and it is **supposed to be**:
-
-`the database's foundation (0.5.1) is at least this app's (0.6.0): run npm run db:foundation`
-
-It is under "foundation database version". It turns green by itself at L2 (`npm run db:foundation` is exactly what it tells you to run). **Every other line must be green.** Any other red line, or this line red after L2, means stop. (The check is not softened on purpose: it is correct, and it is the line that tells you L2 is next.)
+**Then run both preflights.** *What to look for:* still exactly ONE red line in each, the version line from R3. The migration-safety check now says `ownership is not handed over yet (live step L3): all <n> objects of the <m> map entries are still master's`, and its bridges line says `for now (setup's, 0006's not applied yet; the handover adds the rest)`. Every other line is green. Any other red line means stop.
 
 ### L2. The foundation switches over to the sign-in chokepoints
 
 ```
-! cd ~/tetsuapps/<app> && npm run db:foundation
+! cd ~/tetsuapps/VehicleComparo && npm run db:foundation
 ```
 
 *What this does:* applies foundation migration 0006, still as master (the ledger has no fingerprints yet). Behaviour is identical for everyone: only the route changes. It also grants the apps' owner roles the few rights they need on the foundation.
 *What to look for:* `✅ applied          0006_signin_chokepoints_and_bridges.sql`, then `Database foundation version: 0.6.0.`
 *Undo:* a new migration that points back. There is no one-line undo.
 
-Then run each app's preflight and look at both live sites.
+**Then run both preflights.** *What to look for:* **every line green**, the version line included. The migration-safety check still says `ownership is not handed over yet (live step L3)`, and its bridges line now says `for now (setup's and 0006's; the handover adds the rest)`.
 
-### L3. Hand over ownership
+### L3. Hand over ownership (it checks itself first)
+
+**Pick a quiet hour.** While the handover checks itself, the tables it moves are briefly locked, so the two sites may pause, and a visitor's request can fail after 8 seconds and need a reload. How long the check takes on live has not been measured yet (scratch was down when it was built); expect a few minutes.
+
+Run it from VehicleComparo's folder, naming Palimpath's folder too (the handover reads each app's checks from its own folder):
 
 ```
-cd ~/tetsuapps/<app> && npm run db:roles -- handover
+cd ~/tetsuapps/VehicleComparo && npm run db:roles -- handover . ../MapsInteractiveFun
 ```
 
-*What this does:* gives every table, view, function and type of the foundation, Palimpath and VehicleComparo to its owner role, and grants the bridges between them, in one transaction.
-*What to look for:* type `go`, then `✅ handover: <n> statement(s), committed.` Then preflight both apps and look at both sites.
+*What this does:* first refuses, with nothing written, if L2 has not run (the sign-in functions must already ask the chokepoints; otherwise every guest would be locked out). Then, inside the one transaction, for the foundation and each app: builds made-up visitors, asks every one of that app's checks, tries the handover, asks them again, and undoes all of that. Only if every answer is identical does it hand every table, view, function and type of the foundation, Palimpath and VehicleComparo to its owner role, grant the bridges between them, and commit.
+*What to look for:* type `go`, then `Checking first: …`, then three green lines, one per owner, each `<owner>: <n> probes, identical before and after …`, then `✅ handover: <n> statement(s), committed.`
+*If it says `handover refused, nothing written: …`:* nothing changed. Stop and tell Boswell, copying the line (it names the checks that differed, never a guest's data).
+
+**Then run both preflights.** *What to look for:* **every line green**. The migration-safety check now says `every map entry is owned by its owner role (<m> entries, <n> objects)` and `nothing in public outside the map is master's (<n> objects in public seen)`.
+
 *Undo:*
 
 ```
-cd ~/tetsuapps/<app> && npm run db:roles -- undo
+cd ~/tetsuapps/VehicleComparo && npm run db:roles -- undo
 ```
 
 *What the undo does:* hands everything back to master. It was rehearsed on scratch.
 
-**The window between L3 and L4.** Do L4 in the same sitting. Between the two, a 0.5.1 foundation run as master is refused: a probe on scratch ran version 0.5.1's own runner code (read from git, unchanged) as master right after a handover, against one new migration file. It stopped with `permission denied for schema foundation` (SQLSTATE 42501), and left nothing behind: no table and no ledger row. That is a refusal, not damage. (An app's own old master-run migrate was not probed separately; it is expected to be refused the same way, because master no longer owns the ledger. Still, do not run any app's migrations between L3 and L4.)
-
-### L4. Fingerprint the ledgers, then switch the apps
+**What changes for you after L3.** Master no longer owns the guest list or VehicleComparo's tables.
+- **Adding or editing rows** (`npm run seed:admin`, or the Supabase dashboard's table editor) is expected to keep working. Read from live on 10 Dec 2026: master does not hold Supabase's "write everything" role (`pg_write_all_data`), but it inherits the server role (`service_role`), which may add, change and delete rows in the guest list and in all 12 VehicleComparo tables, and master skips row rules. Not yet tried after a real handover.
+- **Changing a table's or function's shape by hand** (adding a column, replacing a function) as master is refused: only the owner may. Do it as a migration. In an emergency, in the dashboard's SQL editor, step into the owner first, make the change, and step back out:
 
 ```
-cd ~/tetsuapps/<app> && npm run db:roles -- fingerprint foundation
-cd ~/tetsuapps/<app> && npm run db:roles -- fingerprint palimpath
-cd ~/tetsuapps/<app> && npm run db:roles -- fingerprint vehiclecomparo
+set role foundation_owner;
+-- the change, for the guest list and the foundation's functions
+reset role;
 ```
 
-*What this does:* fills in each applied migration's fingerprint from the file on disk. It refuses if any applied file is missing or no longer matches what was applied.
+  Use `vehiclecomparo_owner` for VehicleComparo's tables and functions, and `palimpath_owner` for Palimpath's.
+- **Every new table, view or sequence an app makes from now on must grant its rights explicitly** (to `anon`, `authenticated`, `service_role` as needed). Supabase's automatic grants apply only to objects master makes. Without them the app, even the server, gets "permission denied". VehicleComparo already grants explicitly (its migrations 0004 and 0009).
+
+**The window between L3 and L4.** Do L4 in the same sitting. Between the two, a 0.5.1 foundation run as master is refused: a probe on scratch ran version 0.5.1's own runner code (read from git, unchanged) as master right after a handover, against one new migration file. It stopped with `permission denied for schema foundation` (SQLSTATE 42501), and left nothing behind. That is a refusal, not damage. Do not run any app's migrations between L3 and L4.
+
+### L4. Fingerprint the ledgers, then run each app's new migrate once
+
+Each fingerprint runs from its owner's own folder: it reads that owner's migration files from the folder it is run in. (The foundation's come with the installed package, so it runs from either app.)
+
+```
+cd ~/tetsuapps/VehicleComparo && npm run db:roles -- fingerprint foundation
+cd ~/tetsuapps/VehicleComparo && npm run db:roles -- fingerprint vehiclecomparo
+cd ~/tetsuapps/MapsInteractiveFun && npm run db:roles -- fingerprint palimpath
+```
+
+*What this does:* fills in each applied migration's fingerprint from the file on disk. It refuses, with nothing written, if it is run from the wrong app's folder (it names the right one), if the app's migration files differ from what git holds (edited, staged or new and uncommitted: commit or undo first), if an applied file is missing, or if one no longer matches its fingerprint.
 *What to look for:* `✅ fingerprint: <n> statement(s), committed.` for each.
 *Undo:* none needed. A fingerprint only describes a file that was already applied.
 
-Then, in each app: change the foundation pin to `#v0.6.0`, run `npm install`, and run its migrate once.
+Then each app's migrate, once. The pins already moved at R3.
 
 ```
-! cd ~/tetsuapps/<app> && npm run db:migrate
+! cd ~/tetsuapps/VehicleComparo && npm run db:migrate
+! cd ~/tetsuapps/MapsInteractiveFun && npm run db:migrate
 ```
 
-*What this does:* logs in as the app's own deploy login, checks that every applied file still matches its fingerprint, and applies nothing.
+*What this does:* logs in as the app's own deploy login, checks that the objects are handed over and that every applied file still matches its fingerprint, and applies nothing.
 *What to look for:* `Done: 0 applied now, <n> already there`.
-*Undo:* change the pin back to the old tag and run `npm install`.
 
 From now on `npm run db:foundation` also uses the foundation's own login when it finds fingerprints in the ledger:
 - *What to look for:* `Ran as the foundation's own login`.
 - If `FOUNDATION_MIGRATE_DATABASE_URL` is missing it refuses, and never falls back to master.
 - It also refuses if that variable holds a master address or another app's login.
 
-### After each step
+**Then run both preflights.** *What to look for:* **every line green**, with the same migration-safety lines as after L3.
 
-Run both apps' preflight, then look at both live sites yourself before the next step.
+**Then, with your go, merge each app's branch to `main` and push.** That is an ordinary release of each app, and Vercel builds it. Boswell prepares it as its own step.
+
+**Undo after L4.** Run L3's undo (above). From then on each app's new `db:migrate` refuses, with nothing applied: `… belongs to postgres, not <owner>_owner: the objects are not handed over …`. Until the handover is redone, run migrations the old way, from `main`'s checkout (`git checkout main && npm install && npm run db:migrate`): `main` still pins 0.5.1 and its own master-run runner. The fingerprints stay in the ledgers; the old runner ignores them.
 
 ### If something says no
 
@@ -245,8 +364,13 @@ Run both apps' preflight, then look at both live sites yourself before the next 
 - `nothing applied: … another owner's deploy login` → the wrong app's address is in `.env.local`.
 - `… has changed since it was applied` → an applied file was edited. Put it back; make the change in a new file.
 - `… is new but was inserted before an applied migration` → rename the new file so it sorts after the last applied one.
-- `… not fingerprinted yet: run: npm run db:roles -- fingerprint <owner> (…)` → L4's fingerprint step has not run for that owner. Run exactly that command (it names the owner).
+- `… not fingerprinted yet: run: npm run db:roles -- fingerprint <owner> (…)` → L4's fingerprint step has not run for that owner. Run exactly that command (it names the owner), from that owner's folder.
+- `nothing fingerprinted: fingerprint <owner> reads <owner>'s migration files, so it runs from its own folder: cd …` → run it from the folder it names.
+- `nothing fingerprinted: the migration files differ from git (…)` → commit or undo the change it names, then run it again.
+- `handover refused, nothing written: … Run L2 first` → L2 (`npm run db:foundation`) has not run. Run it, check the preflights, then L3 again.
+- `handover refused, nothing written: … were not given` → run the handover exactly as L3 shows, naming Palimpath's folder.
 - `the gate refused …` → a migration file reaches outside its own area. Nothing was applied.
+- `policy: own lists …` or `policy: reads lists …` → an app's `scripts/migration-policy.ts` names a schema no app may own or read. Nothing was applied. That's a mistake in the app; tell Boswell.
 
 ## If something says no
 

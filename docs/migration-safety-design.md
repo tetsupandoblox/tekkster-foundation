@@ -24,7 +24,7 @@ And every migration runs as the **master** database account, which may do anythi
 
 **This design fixes both layers:**
 - **B. One gate for every app.** The foundation's thorough fence learns to guard any app. Each app declares which schemas are its own. Everything else is refused.
-- **C. The database itself refuses.** Each app's migrations log in as that app's own limited database user, which owns only that app's schemas. Whatever the SQL says, Postgres says no outside them.
+- **C. The database itself refuses.** Each app's migrations log in as that app's own limited database user, which owns only that app's schemas. Whatever the SQL says, Postgres says no outside them. (One exception on Supabase, extensions: §5.9.)
 
 **The principle: two independent locks.** The gate catches mistakes early, with a readable reason. The database catches whatever the gate misses. Neither trusts the other.
 
@@ -296,6 +296,11 @@ The 26 Nov **sunset register** already covers code that exists only because of a
 
 **Is it worse than before?** No. Until this project, every migration ran as master, which can do all of this anyway. It only breaks the promise "where the gate can't see, the database refuses", for extensions, on Supabase.
 
+**Known limits of the line** (Task 11 review, 10 Dec 2026):
+- It cannot see an extension **dropped and made again** with the same schema, owner and version. What the drop took with it (a column default, a function that used it) shows in other checks, not in this line. Recording each extension's internal ID would catch it, but a Supabase platform upgrade can give every extension a new ID, which would cry wolf; so it is left as a written limit.
+- On scratch, the list is what the database had when the run opened it. A scratch database that already carried an unwanted extension at that moment is judged green. The live line is unaffected: it compares with the committed list.
+- **A change of version only** (nothing added, dropped, moved or re-owned) is most likely Supabase updating its platform. The line stays red, but says so calmly and names the refresh command. Anything else keeps the alarm ("stop and tell Boswell"). There is no local switch to silence it.
+
 **Moving off Supabase** removes the hole: a login without `create` on the database cannot make or drop extensions there. The line can then stay as a cheap tripwire, or go.
 
 ---
@@ -327,10 +332,12 @@ All in the house style: positive counts, and every check sabotaged once to prove
 
 **Nothing changed for visitors (the anti-goal):**
 - **Before-and-after answers for every privileged function, reads AND writes.** Before the handover, record each function's answers for a fixed set of made-up visitors (owner, admin, member, stranger, signed out). Also record what the triggers *do* on writes, each rolled back: the stamps, the guest-list guard, exactly-one-owner, leaving (sign-in records deleted, and only the leaver's), and the value history. After the handover, every answer and every effect must be identical. Run on the rehearsal with made-up guests; on live, inside rolled-back transactions, as the existing checks already do.
+- **On live, inside the handover itself** (added by the final review, I2): `db:roles handover` asks every probe of the foundation and of both apps, before and after a trial handover, on the live database, in savepoints that are rolled back, before the real statements run. Any difference, any error, or a before-answer that says nothing, and the whole command rolls back, naming the probe. Details in §8 L3.
 - Both apps' full preflights, and VehicleComparo's attack list (`preflight:sabotage`), green on the rehearsal and live.
 
 **Ownership is what this design says:**
-- Every object in `foundation`, `palimpath`, `palimpath_ops`, `ops` and app-owned `public` has the expected owner. Nothing that a migration creates is owned by `postgres`.
+- Every object in `foundation`, `palimpath`, `palimpath_ops`, `ops` and app-owned `public` has the expected owner. Nothing that a migration creates is owned by `postgres`. Since the final review (M7): no object in `public` that is off the map is `postgres`'s (read from live 10 Dec 2026: all 32 objects in `public` are on the map; no Supabase object lives there).
+- **Objects an owner role makes get no automatic grants.** Supabase's default grants (to `anon`, `authenticated` and `service_role`) are set for the role `postgres` only. A table, view or sequence that an owner role creates after the handover gets none of them: every new one must grant explicitly what the app needs, or the app (even the server, `service_role`) gets "permission denied". VehicleComparo already grants explicitly (its 0004 and 0009).
 - Each `_owner` role: no login, no row-rule skipping, no superuser, no role creation. Each `_deploy` role: login, no rights of its own, may step into exactly one role.
 - The bridges are exactly the listed ones: an unexpected grant goes red.
 - **"New functions start locked" still holds.** Today that default is set for `postgres` only (VehicleComparo 0002/0004/0006, foundation 0001, Palimpath 0001). Defaults apply only to objects made by the role that set them, so `db:roles` sets the same defaults for each `_owner` role. A check makes a throwaway function as each owner, rolled back, and proves visitors can't run it.
@@ -346,7 +353,12 @@ The handover is one script, `npm run db:roles`, run by the owner with master, **
 1. **Scratch rehearsal**, start to finish: install the foundation, both apps' migrations (with made-up data), record the before-answers, run the handover, run every check, run both apps' attack lists.
 2. **Live, step L1: create the six roles and their passwords, the two chokepoints (§5.7), the ledger columns, and each owner's "start locked" defaults.** Nothing changes ownership yet, and nothing uses the chokepoints yet. Undo: drop them.
 3. **Live, step L2: the foundation switches over to the chokepoints** (foundation migration 0006, applied the old way, still as master). Behaviour is identical; only the route changes. Undo: a migration pointing back.
-4. **Live, step L3: hand over ownership and grant the bridges**, one transaction. The before-answers are recorded inside the same script, first. Undo: hand ownership back to `postgres` (the script has an `--undo`, rehearsed).
+4. **Live, step L3: hand over ownership and grant the bridges**, one transaction. Undo: hand ownership back to `postgres` (`db:roles undo`, rehearsed).
+   - **A precondition, not an ordering** (final review I1): the handover's first statement refuses, with nothing written, unless 0006 has really run: both chokepoints exist, `foundation_owner` may run them, and the bodies of `current_email()` and `forget_sign_in()` call them. Run before L2, it would have locked every guest out of sign-in.
+   - **The before-and-after answers, inside the same transaction** (final review I2). For the foundation, then each app (its probes are read from its own folder, named on the command line): in a savepoint, any real owner steps down to admin, the made-up world is built, the probes are asked, a trial handover runs (exactly the real statements), the probes are asked again, and everything in the savepoint is rolled back. Only when every suite answers identically does the real handover run and commit. On live, a difference names the probe but never shows its values (they hold real guests' data).
+   - **Its cost:** while a suite runs, the trial handover holds locks on the tables it moves, so visitors' requests to them wait (Supabase gives up on them after 8 seconds). The check takes about two snapshots per suite; how long that is on live has not been measured (scratch was down when this was built). Run L3 at a quiet hour.
+   - **A partial map** (the rehearsals hand over the foundation and one app) needs only the suites of the apps it moves. The live map moves both apps, so the live handover needs both apps' folders.
+   - Every live `db:roles` transaction sets `lock_timeout = '5s'`: if a long query holds a table, the command gives up and rolls back instead of making every visitor queue behind it. Run it again.
 5. **Live, step L4: fingerprint the ledgers** and switch both apps to the foundation's runner (each app's pin, then a run that applies nothing).
    - **Why this order:** every step leaves both apps fully working. Had the handover come before the switch, `current_email()` would have been owned by a role that can't read the sign-in tables: a lockout until the next step.
 6. **Each step:** preflight both apps, then the owner's look at both live sites before the next.

@@ -79,7 +79,8 @@ Two habits of the pooler come with it, both seen on scratch (10 Dec 2026) and ha
 - the handover and undo (`grant <owner>_owner to postgres`, and "back to `postgres`");
 - the bridge list (`postgres` may read the guest list, for the chokepoints);
 - the migration-safety check (which grants to `postgres` it expects);
-- the fence's list of master-owned schemas (`foundation_signin`);
+- the fence's list of master-owned schemas (`foundation_signin`), and its reserved schemas no app may own or read, which name Supabase's own schemas (`auth`, `storage`, `realtime`, `vault`, … ; final review M5);
+- the migration-safety check's "nothing in public outside the map is master's" line;
 - the runner's refusal of a master login.
 
 **Why it exists.** On Supabase the master is not a true superuser and is always called `postgres`. On another host the owner of the database may have another name, and may be a real superuser, which changes what it can do without a bridge.
