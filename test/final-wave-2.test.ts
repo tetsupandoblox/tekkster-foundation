@@ -183,7 +183,7 @@ function snapDb(fail?: RegExp) {
       if (/to_regprocedure/.test(sql)) return { rows: [{ name: 'x', e: true }] };
       if (fail && fail.test(sql)) throw Object.assign(new Error('refused'), { code: '42501' });
       // A batch: one result per statement; the probe's answer is the last one's rows.
-      if (/^savepoint snapshot_probe;/.test(sql)) return sql.split(';').filter((x) => x.trim()).map((_, i, all) => ({ rows: i === all.length - 1 ? [{ r: 'last' }] : [{ r: 'not last' }] }));
+      if (/^savepoint snapshot_probe\n;/.test(sql)) return sql.split('\n;\n').filter((x) => x.trim()).map((_, i, all) => ({ rows: i === all.length - 1 ? [{ r: 'last' }] : [{ r: 'not last' }] }));
       return { rows: [] };
     },
   };
@@ -196,10 +196,10 @@ test('N1: each probe is two round trips: everything up to its answer in one, its
   const probes = [{ name: 'a', visitor: 'member' as const, sql: ['set local role {tableOwner}', 'select 1 as r'] }, { name: 'b', visitor: 'anon' as const, sql: 'select 2 as r' }];
   const out = await snapshot(s.db, probes, PEOPLE);
   assert.deepEqual(out, { a: [{ r: 'last' }], b: [{ r: 'last' }] }, "the answer is the last statement's rows");
-  const batches = s.sent.filter((q) => /^savepoint snapshot_probe;/.test(q));
+  const batches = s.sent.filter((q) => /^savepoint snapshot_probe\n;/.test(q));
   const backs = s.sent.filter((q) => q === 'rollback to savepoint snapshot_probe; release savepoint snapshot_probe');
   assert.equal(batches.length, 2); assert.equal(backs.length, 2);
-  assert.match(batches[0], /^savepoint snapshot_probe; select set_config\('request\.jwt\.claims', '\{"sub":"[^']+","email":"m@t\.example\.com","role":"authenticated"\}', true\); set local role authenticated; set local role postgres; select 1 as r$/);
+  assert.match(batches[0], /^savepoint snapshot_probe\n;\nselect set_config\('request\.jwt\.claims', '\{"sub":"[^']+","email":"m@t\.example\.com","role":"authenticated"\}', true\)\n;\nset local role authenticated\n;\nset local role postgres\n;\nselect 1 as r$/);
   // a refused probe is still answered by its code, and still rolled back
   const f = snapDb(/select 2/);
   const refused = await snapshot(f.db, probes, PEOPLE);
@@ -213,8 +213,8 @@ test("N1: the foundation's open world rule is made inside each probe's savepoint
   assert.deepEqual(WORLD_RULE, ['set local role {tableOwner}', 'create policy snapshot_world_all on foundation.members for all to authenticated, service_role using (true) with check (true)', 'reset role']);
   const s = snapDb();
   await snapshot(s.db, [FOUNDATION_PROBES[0]], PEOPLE);
-  const batch = s.sent.find((q) => /^savepoint snapshot_probe;/.test(q))!;
-  assert.match(batch, /^savepoint snapshot_probe; set local role postgres; create policy snapshot_world_all on foundation\.members .*; reset role; select set_config\('request\.jwt\.claims'/, 'made first, before the visitor is set');
+  const batch = s.sent.find((q) => /^savepoint snapshot_probe\n;/.test(q))!;
+  assert.match(batch, /^savepoint snapshot_probe\n;\nset local role postgres\n;\ncreate policy snapshot_world_all on foundation\.members [^\n]*\n;\nreset role\n;\nselect set_config\('request\.jwt\.claims'/, 'made first, before the visitor is set');
   // ...and the world itself no longer makes it (it held Postgres's strongest lock on the guest list for the whole suite).
   const w: string[] = [];
   await addSnapshotWorld({ query: async (sql: string) => { w.push(sql); return { rows: [{ id: '00000000-0000-0000-0000-000000000002' }] }; } } as never, PEOPLE);

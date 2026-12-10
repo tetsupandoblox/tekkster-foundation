@@ -216,7 +216,7 @@ export async function snapshot(db: pg.Client, probes: Probe[], people: SnapshotP
       `select set_config('request.jwt.claims', ${literal(JSON.stringify(claims))}, true)`, `set local role ${roleOf(probe.visitor)}`,
       ...(Array.isArray(probe.sql) ? probe.sql : [probe.sql]).map((s) => fill(s, probe.visitor))].map(statement);
     try {
-      const results = await db.query(batch.join('; '));
+      const results = await db.query(batch.join('\n;\n'));
       const last = Array.isArray(results) ? results[results.length - 1] : results;
       out[probe.name] = canonical(last.rows ?? []);
     } catch (e) {
