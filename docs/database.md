@@ -268,7 +268,7 @@ cd ~/tetsuapps/VehicleComparo && npm run db:roles -- new-password foundation_dep
 - `foundation_deploy` → **both** apps' `.env.local`, as `FOUNDATION_MIGRATE_DATABASE_URL` (the same value in both).
 
 *If the first command that uses a new line says `password authentication failed`:* wait 15 seconds and run it again. Supabase's connection pooler refuses the first login after a password change, then refreshes its copy of the password (seen on the scratch database, 10 Dec 2026; sunset register entry 3).
-*Undo:* run it again for that role. The old password stops working at once, so paste the new line over the old one.
+*Undo:* run it again for that role. The old password stops working at once for new connections (checked through the pooler on scratch, 10 Dec 2026), so paste the new line over the old one. A connection already open keeps working until it closes.
 
 **Then run both preflights.** *What to look for:* still exactly ONE red line in each, the version line from R3. The migration-safety check now says `ownership is not handed over yet (live step L3): all <n> objects of the <m> map entries are still master's`, and its bridges line says `for now (setup's, 0006's not applied yet; the handover adds the rest)`. Every other line is green. Any other red line means stop.
 
