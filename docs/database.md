@@ -69,7 +69,25 @@ Then run the app's preflight. Its "foundation database version" line turns ✅.
 
 **Every `db:roles` live command** (setup, handover, undo, fingerprint) asks you to type `go` first, so each is shown without a `!` and is run in your own terminal window. Each runs as one transaction: it completes or leaves nothing behind. **Nothing here prints an address or a password**, except the one password line described in L1. Never paste an address, a password or a project reference into the chat.
 
-**Before L1 (design step 0): ship the `stamp_author` release first.** VehicleComparo's `stamp_author` function reads the guest list directly. After the handover, owned by `vehiclecomparo_owner`, that read would see no rows and every "created by" and "edited by" stamp would quietly come out empty. So that function changes first, in an ordinary VehicleComparo release applied the old way: it asks the foundation's own "who am I" (`foundation.my_member()`) instead. Apply it, check that stamps still fill in, and only then start L1. (Design §5.3 and §8 step 0.)
+**Before L1 (design step 0): ship VehicleComparo's migration 0019 first, the old way.** Three VehicleComparo functions read the guest list directly: `stamp_author` (fills in "created by" and "edited by"), `can_set_cap` (lets the owner set the AI spending cap) and `keepalive` (the daily job that keeps the database awake). After the handover each is owned by `vehiclecomparo_owner`, which has no right to read the guest list. So the first would quietly stamp nothing, and the other two would stop with "permission denied". Migration 0019 changes all three to ask the foundation instead (`foundation.my_member()` and `foundation.directory()`), and each answers exactly as before. It is its own commit on VehicleComparo's migration-safety branch (the first of two), so it can go out as an ordinary release, applied by the runner `main` has today, which logs in as the master. Run these from VehicleComparo's folder, in order:
+
+```
+cd ~/tetsuapps/VehicleComparo && git log --oneline main..migration-safety~1 && git diff --stat main migration-safety~1
+```
+
+*What this does:* lists the one commit that is about to join `main`, and the files it touches. *What to look for:* one commit, "0019: stamp_author, can_set_cap and keepalive ask the foundation who you are", and one file, `supabase/migrations/0019_stamp_author_asks_the_foundation.sql`. Anything else means stop.
+
+```
+cd ~/tetsuapps/VehicleComparo && git checkout main && git merge --ff-only migration-safety~1 && npm run db:migrate
+```
+
+*What this does:* moves `main` forward by exactly that commit (it refuses if `main` has moved on), then applies the one waiting migration with today's runner, as the master. *What to look for:* `✅ applied          0019_stamp_author_asks_the_foundation.sql`. *Undo:* none needed for the database in the short term, because 0019's functions answer exactly as before; to go back, apply the previous definitions of the three functions (`stamp_author` in migration 0018, `can_set_cap` in 0008, `keepalive` in 0015).
+
+```
+cd ~/tetsuapps/VehicleComparo && npm run preflight
+```
+
+*What this does:* the read-only live checks (nothing is saved). *What to look for:* every line passes, and the "member stamps" lines show the owner's ID still stamped. Only then start L1. After step 0, go back to the migration-safety branch (`git checkout migration-safety`) for L1 to L4. (Design §5.3 and §8 step 0.)
 
 **Which steps may fail halfway:** none leave half a job. A refused command says `nothing written` or `nothing applied`.
 
