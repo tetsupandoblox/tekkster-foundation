@@ -375,6 +375,7 @@ The fingerprints stay in the ledgers; the old runners ignore them. Then `git che
 
 - `nothing applied: … the master account` → the variable holds the master address. Paste the deploy line from `new-password` instead.
 - `nothing applied: … another owner's deploy login` → the wrong app's address is in `.env.local`.
+- `nothing applied: can't tell which Supabase project the addresses belong to`, from `npm run db:foundation` after L4 → the app pins 0.6.0, whose reader didn't know a deploy login's address. Move the pin to 0.6.1 or later (`npm install github:tetsupandoblox/tekkster-foundation#v0.6.1`). On a later version it means an address isn't a Supabase address at all: check `.env.local`.
 - `… has changed since it was applied` → an applied file was edited. Put it back; make the change in a new file.
 - `… is new but was inserted before an applied migration` → rename the new file so it sorts after the last applied one.
 - `… not fingerprinted yet: run: npm run db:roles -- fingerprint <owner> (…)` → L4's fingerprint step has not run for that owner. Run exactly that command (it names the owner), from that owner's folder.

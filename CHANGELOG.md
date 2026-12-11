@@ -2,6 +2,14 @@
 
 One entry per release, one line per module, every time.
 
+## 0.6.1 — 2026-12-10
+  Identity:        no migration.
+  Access:          fix: npm run db:foundation now accepts the foundation's own login line exactly as db:roles new-password prints it. Before connecting, it checks that the database address and the app's address name the same Supabase project, and it could read the project only out of master's pooler user (postgres.<project>), not a deploy login's (foundation_deploy.<project>). So once the ledger had fingerprints it refused with "can't tell which Supabase project the addresses belong to", nothing written (found on live at L4, 10 Dec 2026). The apps' own db:migrate was never affected.
+  Classification:  not yet
+  Security:        unchanged: the same-project check still runs, and now also tells a deploy line for another project apart ("different projects").
+  Compliance:      not yet
+  Upgrading:       change the pin to #v0.6.1, run npm install, then npm run db:foundation once (nothing to apply; it runs as the foundation's own login and records 0.6.1).
+
 ## 0.6.0 — 2026-12-10
   Identity:        migration 0006: the guest list asks the two sign-in chokepoints (foundation_signin.my_verified_email, foundation_signin.forget_sign_in_records) instead of reading Supabase's sign-in tables itself, so it keeps working once the foundation's objects belong to a limited owner. Same answers, same effects; only the route changes. It also grants the apps' owner roles the few rights they need on the foundation (the schema, references on the guest list for VehicleComparo's member-ID links, and the foundation functions the apps call).
   Access:          migrations now run as limited logins. Two roles per owner (the foundation, Palimpath, VehicleComparo): a no-login <owner>_owner that owns the objects, and an <owner>_deploy login that may only step into it. One shared gate (fence(dir, policy)) judges every owner's files; one runner (applyAppMigrations) applies them, stepping into the owner for each file with an empty search path, and records a fingerprint of every applied file. db:foundation uses the foundation's own login (FOUNDATION_MIGRATE_DATABASE_URL) once the ledger has fingerprints, and refuses a master address on that path. New: npm run db:roles (setup, handover, undo, fingerprint, new-password), master-run, one transaction per command, rehearsable on scratch.
