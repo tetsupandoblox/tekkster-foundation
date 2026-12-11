@@ -11,7 +11,8 @@
 // - Since foundation 0007 (Ostiarch phase 1) the same map is also data: foundation.apps, seeded by 0007 with exactly
 //   these schemas, public objects (the foundation's include its doorways can and can_use) and ledgers. The scratch
 //   suite (block access0007) holds the two to each other. Until the online commands read the table (Ostiarch Task 4),
-//   this file is the one they use.
+//   this file is the one they use. Foundation 0008 adds the doorway request_change (the one change path) to both: here
+//   through PUBLIC_WRAPPERS, in the table by 0008's own update (block change0008 holds them equal again).
 import { ADOPTED_PUBLIC, PUBLIC_WRAPPERS } from '../../src/db/fence';
 import type { OwnershipMap } from '../../src/db/roles';
 

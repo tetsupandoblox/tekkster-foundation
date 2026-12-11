@@ -176,6 +176,15 @@ test('0007 (apps, roles, capabilities, can()) is judged by the gate, not skipped
   const { FOUNDATION_DIR } = await import('../src/db/connect.ts');
   const r = foundationFence(FOUNDATION_DIR);
   assert.ok(!r.skipped.includes('0007_apps_roles_capabilities.sql'), '0007 is after the gate: never skipped');
-  assert.equal(r.checked, 2, `0006 and 0007 are both read (${r.checked} checked)`);
+  assert.ok(r.checked >= 2, `0006 and 0007 are both read (${r.checked} checked)`);
+  assert.deepEqual(r.failures, []);
+});
+
+// Ostiarch phase 1, Task 2: 0008 (the one change path, the chained log, declare()) is judged by the gate too, and passes.
+test('0008 (request_change, the change log, declare()) is judged by the gate, not skipped, and passes', async () => {
+  const { FOUNDATION_DIR } = await import('../src/db/connect.ts');
+  const r = foundationFence(FOUNDATION_DIR);
+  assert.ok(!r.skipped.includes('0008_change_path_and_log.sql'), '0008 is after the gate: never skipped');
+  assert.equal(r.checked, 3, `0006, 0007 and 0008 are read (${r.checked} checked)`);
   assert.deepEqual(r.failures, []);
 });

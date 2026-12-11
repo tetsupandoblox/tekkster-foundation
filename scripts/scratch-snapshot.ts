@@ -2,7 +2,7 @@
 // scripts/test-scratch.ts after the foundation is installed and setup has run, inside its one rolled-back
 // transaction; every part runs in a savepoint that is rolled back.
 import type pg from 'pg';
-import { addMadeUpSignIn, DOORWAYS_0007, handoverSql, HANDOVER_PRECONDITION, OWNERSHIP, PUBLIC_WRAPPERS, verifyHandover, type OwnershipMap } from '../src/db/index';
+import { addMadeUpSignIn, DOORWAYS_0007, DOORWAYS_0008, handoverSql, HANDOVER_PRECONDITION, OWNERSHIP, PUBLIC_WRAPPERS, verifyHandover, type OwnershipMap } from '../src/db/index';
 import { addSnapshotWorld, answerCounts, checkFoundationIdentity, answerKind, checkSnapshotCoverage, FOUNDATION_PROBES, snapshot, snapshotCoverage, snapshotDiff, substanceFailures, type Probe } from '../src/checks/index';
 
 type Expect = (label: string, pass: boolean) => void;
@@ -12,8 +12,8 @@ export async function snapshotRehearsal(db: pg.Client, expect: Expect): Promise<
   // kind of visitor, before and after ownership moves to foundation_owner. Identical answers and effects.
   const PEOPLE = { owner: 'snap-owner@scratch-test.example.com', admin: 'snap-admin@scratch-test.example.com', member: 'snap-member@scratch-test.example.com', stranger: 'snap-stranger@scratch-test.example.com' };
   const none = { foundation: [], palimpath: [], vehiclecomparo: [] };
-  // The L3 handover, rehearsed on the database as it was then (0001–0006): 0007's doorways don't exist yet here.
-  const FOUNDATION_ONLY: OwnershipMap = { schemas: { ...none, foundation: ['foundation'] }, publicObjects: { ...none, foundation: PUBLIC_WRAPPERS.filter((n) => !DOORWAYS_0007.includes(n)) }, ledgers: OWNERSHIP.ledgers };
+  // The L3 handover, rehearsed on the database as it was then (0001–0006): 0007's and 0008's doorways don't exist yet here.
+  const FOUNDATION_ONLY: OwnershipMap = { schemas: { ...none, foundation: ['foundation'] }, publicObjects: { ...none, foundation: PUBLIC_WRAPPERS.filter((n) => !DOORWAYS_0007.includes(n) && !DOORWAYS_0008.includes(n)) }, ledgers: OWNERSHIP.ledgers };
   // withPrecondition false: the old sabotage C below must reach the snapshot, so it skips the precondition (which,
   // since the final fix wave, refuses that very state first: case C0).
   const handOver = async (withPrecondition = true) => {

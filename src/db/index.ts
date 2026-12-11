@@ -1,6 +1,6 @@
 // The foundation's database half: its runner, its fence, the scratch guard and the connection helper.
 export {
-  ADOPTED_PUBLIC, DOORWAYS_0007, fence, FOUNDATION_POLICY, foundationFence, MASTER_OWNED_SCHEMAS, PUBLIC_WRAPPERS, SYSTEM_SCHEMAS, readBeforeTheGate, type MigrationPolicy, type PolicyContext,
+  ADOPTED_PUBLIC, DOORWAYS_0007, DOORWAYS_0008, fence, FOUNDATION_POLICY, foundationFence, MASTER_OWNED_SCHEMAS, PUBLIC_WRAPPERS, SYSTEM_SCHEMAS, readBeforeTheGate, type MigrationPolicy, type PolicyContext,
 } from './fence';
 export { applyFoundationMigrations, newerVersion } from './migrate';
 export { appMigrateCli, applyAppMigrations } from './app-migrate';

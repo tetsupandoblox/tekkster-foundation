@@ -18,7 +18,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type pg from 'pg';
-import { describeDbError, DOORWAYS_0007, handoverSql, OWNERS, OWNERSHIP, setupSql, undoSql, type Owner, type OwnershipMap } from '../src/db/index';
+import { describeDbError, DOORWAYS_0007, DOORWAYS_0008, handoverSql, OWNERS, OWNERSHIP, setupSql, undoSql, type Owner, type OwnershipMap } from '../src/db/index';
 import { checkMigrationSafety } from '../src/checks/migration-safety';
 import { recordInstalledVersion } from '../src/db/migrate';
 import { FOUNDATION_LEDGER } from '../src/db/foundation-run';
@@ -221,9 +221,9 @@ async function safetyCheckRehearsal(db: pg.Client, map: OwnershipMap, expect: Ex
 }
 
 export async function rolesRehearsal(db: pg.Client, expect: Expect): Promise<void> {
-  // The whole map as it stood at L3 (0001–0006): this rehearsal runs before 0007, so 0007's doorways aren't there yet.
+  // The whole map as it stood at L3 (0001–0006): this rehearsal runs before 0007, so 0007's and 0008's doorways aren't there yet.
   // (scripts/test-scratch.ts's block access0007 rehearses the handover of the foundation's part with them.)
-  const map: OwnershipMap = { ...OWNERSHIP, publicObjects: { ...OWNERSHIP.publicObjects, foundation: OWNERSHIP.publicObjects.foundation.filter((n) => !DOORWAYS_0007.includes(n)) } };
+  const map: OwnershipMap = { ...OWNERSHIP, publicObjects: { ...OWNERSHIP.publicObjects, foundation: OWNERSHIP.publicObjects.foundation.filter((n) => !DOORWAYS_0007.includes(n) && !DOORWAYS_0008.includes(n)) } };
   const total = MAP_ENTRIES(map);
   await db.query('savepoint fullmap');
   try {

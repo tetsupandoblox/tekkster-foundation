@@ -31,8 +31,11 @@ import { fileURLToPath } from 'node:url';
 // The public doorways 0007 adds (Ostiarch design §6.3): "may the signed-in person do this in this app?". Listed apart so
 // a rehearsal of a database from before 0007 (the L3 handover, run on 0006) can leave out names it can't have yet.
 export const DOORWAYS_0007 = ['can', 'can_use'];
+// The public doorway 0008 adds (Ostiarch design §6.5): the one change path, request_change. Listed apart for the same
+// reason: a rehearsal of a database from before 0008 leaves it out.
+export const DOORWAYS_0008 = ['request_change'];
 // The public names that are compatibility wrappers for the foundation (§15.4), and its public doorways.
-export const PUBLIC_WRAPPERS = ['members', 'current_email', 'my_member', 'member_directory', 'hook_before_user_created', 'leave_guest_list', ...DOORWAYS_0007];
+export const PUBLIC_WRAPPERS = ['members', 'current_email', 'my_member', 'member_directory', 'hook_before_user_created', 'leave_guest_list', ...DOORWAYS_0007, ...DOORWAYS_0008];
 // The guest-list rules VehicleComparo wrote, which the foundation adopts as they are (design §5.3).
 export const ADOPTED_PUBLIC = ['check_one_owner', 'guard_members', 'transfer_ownership', 'is_member', 'can_administer', 'can_manage_admins'];
 // The system schemas every owner may name as a reference, with no policy saying so (rule 13). Only pg_catalog:

@@ -132,7 +132,7 @@ Two habits of the pooler come with it, both seen on scratch (10 Dec 2026) and ha
 4. Update the visitors in `src/checks/database.ts` and `src/checks/snapshot.ts`, the roles in the migration-safety check, and the three rehearsal scripts (`scripts/scratch-roles.ts`, `scripts/scratch-snapshot.ts`, `scripts/test-scratch.ts`), which name the roles and set the claims.
 5. Re-run the snapshot and scratch tests.
 
-**Foundation files:** `src/db/migrate.ts`, `db/migrations/0007_apps_roles_capabilities.sql`, `src/checks/migration-safety.ts`, `src/checks/snapshot.ts`, `src/checks/database.ts`, `scripts/scratch-roles.ts`, `scripts/scratch-snapshot.ts`, `scripts/test-scratch.ts`
+**Foundation files:** `src/db/migrate.ts`, `db/migrations/0007_apps_roles_capabilities.sql`, `db/migrations/0008_change_path_and_log.sql`, `src/checks/migration-safety.ts`, `src/checks/snapshot.ts`, `src/checks/database.ts`, `scripts/scratch-roles.ts`, `scripts/scratch-snapshot.ts`, `scripts/test-scratch.ts`, `scripts/scratch-change0008.ts`
 
 **Untagged applied migrations that name these roles (do not edit):** `db/migrations/0001_identity.sql` to `0005_member_id_fixed_precise_leaving.sql`.
 
