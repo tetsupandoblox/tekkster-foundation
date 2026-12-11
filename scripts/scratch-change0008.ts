@@ -183,6 +183,16 @@ export async function change0008(db: pg.Client, expect: Expect, ctx: { ownerSub:
         && (await one('select name from foundation.members where id = $1', [legacyId])).name === 'Larry Legacy');
     });
 
+    // Two current rows that differ only in capitals: refuse (23505), never pick one; nothing written, nothing logged.
+    await trial(async () => {
+      await db.query(`do $d$ declare c text; begin for c in select conname from pg_constraint where conrelid = 'foundation.members'::regclass and contype = 'c'
+        and pg_get_constraintdef(oid) ~ 'lower' loop execute format('alter table foundation.members drop constraint %I', c); end loop; end $d$`);
+      await db.query('insert into foundation.members (email, name) values ($1, $2), ($3, $4)', [at('Dana.Dupe'), 'Dana Dupe', at('dana.dupe'), 'Dana Dupe Again']);
+      await refusal('Joan whitelists an address held by two current rows that differ only in capitals', joan, 'whitelist', 'palimpath',
+        { email: ` ${at('DANA.dupe')} `, name: 'Another Name', role: 'member' }, /differ only in capitals/, '23505')
+        .then((wrong) => E(`Joan whitelists an address matching two current rows that differ only in capitals: refused 23505 with no address in the words, nothing written, nothing logged${wrong ? `; wrong: ${wrong}` : ''}`, !wrong));
+    });
+
     // ── An Admin can't raise anyone's power, their own included (Review Focus 1) ──────────────────────────────
     await refusals("Joan's attempts beyond an Admin of Palimpath", [
       ['set_role on herself', joan, 'set_role', 'palimpath', { member: joanId, role: 'member' }, /your own role/],

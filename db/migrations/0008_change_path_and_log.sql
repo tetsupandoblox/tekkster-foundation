@@ -236,6 +236,12 @@ begin
   if given is null then
     raise exception using errcode = '22023', message = 'whitelist always gives a role in the app: name one.';
   end if;
+  -- More than one current row can match when a legacy table holds the same address in two capitalisations.
+  -- Picking one would be arbitrary (and could give the square to the wrong row), so refuse and name no address.
+  -- 23505 (unique_violation): the guest list holds a duplicate; it is not a permission problem (not 42501).
+  if (select count(*) from foundation.members m where lower(trim(m.email)) = addr and m.left_at is null) > 1 then
+    raise exception using errcode = '23505', message = 'Two guest-list rows differ only in capitals: tidy them before whitelisting this address.';
+  end if;
   select m.id into who from foundation.members m where lower(trim(m.email)) = addr and m.left_at is null;
   if who is null then
     insert into foundation.members (email, name) values (addr, person_name) returning id into who;
