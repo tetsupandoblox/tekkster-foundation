@@ -506,6 +506,26 @@ function dynamicSqlProblems(sql: string, code: string): string[] {
   return out;
 }
 
+// Rule 17 (Ostiarch phase 1, Task 6): "who is asking?" is answered only by the foundation (Ostiarch design §6.7): its
+// caller_member_id() asks current_email(), which alone reads the sign-in system, through the chokepoint. An app's
+// migration never asks the sign-in system itself: no name in the auth schema (auth.uid(), auth.jwt(), auth.role(),
+// auth.users, auth.identities, …; quoted, spaced, in any capitals, or as a name inside a string read as one), and no
+// reading of the sign-in token's claims (current_setting('request.jwt.claims'), …; setting them, as a test does, is
+// set_config's business and stays allowed: review round 2). current_setting's setting name
+// must be one whole plain literal, so a name built at run time can't spell the claims. Comments are not references.
+// Shared by the gate (every policy but the foundation's own) and checkAuthStaysInFoundation (src/checks/auth-boundary.ts).
+export const ASK_THE_FOUNDATION = 'ask the foundation (can, can_use, my_member)';
+export function whoIsAskingProblems(text: string): string[] {
+  const sql = readSql(text, true), code = blankStrings(sql);
+  const out: string[] = [], seen = new Set<string>();
+  for (const [schema, shown] of schemaReferences(sql, code))
+    if (schema === 'auth' && !seen.has(shown)) { seen.add(shown); out.push(`names ${shown} (schema auth, the sign-in system): an app never asks it who is asking; ${ASK_THE_FOUNDATION}`); }
+  if (/(?:"current_setting"|\bcurrent_setting\b)\s*\(\s*'\s*request\.jwt\.claim/i.test(sql)) out.push(`reads the sign-in token's claims itself (request.jwt.claims): an app never decides who is asking; ${ASK_THE_FOUNDATION}`);
+  for (const [call, literal] of sql.matchAll(/(?:"current_setting"|\bcurrent_setting\b)\s*\(\s*(?:('(?:[^']|'')*')(?=\s*[,)]))?/gi))
+    if (!literal) out.push(`uses ${call.replace(/\s+/g, ' ')}… with a setting name built at run time (it could spell the sign-in token's claims); write the name as one plain literal, or ${ASK_THE_FOUNDATION}`);
+  return out;
+}
+
 export function fence(dir: string, policy: MigrationPolicy, ctx: PolicyContext = {}): { checked: number; skipped: string[]; failures: string[] } {
   const failures: string[] = [], skipped: string[] = [];
   // A policy that names a reserved schema (or, with the map, another app's) judges nothing: every file is refused until the policy is fixed.
@@ -515,6 +535,7 @@ export function fence(dir: string, policy: MigrationPolicy, ctx: PolicyContext =
   const publicNames = new Set((policy.publicNames ?? []).map((n) => n.toLowerCase()));
   const ownsPublic = !!policy.ownsPublic;
   const reads = policy.reads.map((r) => r.toLowerCase());
+  const isFoundation = policy === FOUNDATION_POLICY;
   const owned = `what it owns (${[...own, ...(ownsPublic ? ['its public names'] : []), ...(publicNames.size ? ['its named public objects'] : [])].join(', ') || 'nothing'})`;
 
   // Inside = a schema it owns, a public name on its list, or (ownsPublic) any public name but the foundation's.
@@ -714,13 +735,17 @@ export function fence(dir: string, policy: MigrationPolicy, ctx: PolicyContext =
     const declared = new Set([...own, ...reads, ...SYSTEM_SCHEMAS, 'public']);
     const reported = new Set<string>();
     for (const [schema, shown] of schemaReferences(sql, code)) {
-      if (declared.has(schema) || reported.has(shown)) continue;
+      if (declared.has(schema) || reported.has(shown) || (schema === 'auth' && !isFoundation)) continue; // auth: rule 17's words
       reported.add(shown);
       fail(`names ${shown}, but schema ${schema} is not one it owns or reads (own: ${own.join(', ') || 'none'}; reads: ${reads.join(', ') || 'none'}; system: ${SYSTEM_SCHEMAS.join(', ')}); declare it in the policy's reads if this reference is meant`);
     }
 
     // 14–16. No SQL run from a string (the login proof's extension hole, 10 Dec 2026: see the header).
     for (const why of dynamicSqlProblems(sql, code)) fail(why);
+
+    // 17. An app never asks the sign-in system who is asking (whoIsAskingProblems, above). The foundation's own policy is
+    // the one place that does, through foundation_signin; any other schema it names is still rule 13's.
+    if (!isFoundation) for (const why of whoIsAskingProblems(bytes.toString('utf8'))) fail(why);
   }
   return { checked, skipped, failures };
 }

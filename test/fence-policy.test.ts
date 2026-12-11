@@ -721,3 +721,53 @@ test('minor 2: the EXECUTE refusal says what to do when execute is only a name',
   const f = failuresOf("create function palimpath.f() returns void language plpgsql set search_path = '' as $$ begin <<execute>> loop exit; end loop; end $$;");
   assert.ok(f.some((m) => /if execute is only a name here, such as a label, column or parameter, rename it/.test(m)), f.join(' | '));
 });
+
+// ---- Ostiarch phase 1, Task 6: an app never asks the sign-in system who is asking ----
+// Who is asking is answered only by the foundation (design §6.7). An app's migration that names auth (auth.uid(),
+// auth.jwt(), auth.users, …) or reads the sign-in token's claims itself is refused, with the words that say where to ask.
+const ASK = /ask the foundation \(can, can_use, my_member\)/;
+const WHO_IS_ASKING: [string, string][] = [
+  ['a row rule on auth.uid()', 'create table palimpath.t (owner uuid); create policy mine on palimpath.t using (auth.uid() = owner);'],
+  ['select auth.jwt()', 'create function palimpath.f() returns jsonb language sql as $$ select auth.jwt() $$;'],
+  ['auth.users', 'create view palimpath.v as select id from auth.users;'],
+  ['auth.identities', 'create view palimpath.v as select user_id from auth.identities;'],
+  ['auth.role()', 'create function palimpath.f() returns text language sql as $$ select auth.role() $$;'],
+  ['capitals: AUTH.UID()', 'create table palimpath.t (owner uuid); create policy mine on palimpath.t using (AUTH.UID() = owner);'],
+  ['a quoted schema: "auth".uid()', 'create table palimpath.t (owner uuid); create policy mine on palimpath.t using ("auth".uid() = owner);'],
+  ['spaces: auth . uid ()', 'create table palimpath.t (owner uuid); create policy mine on palimpath.t using (auth . uid () = owner);'],
+  ['a name in a string: \'auth.users\'::regclass', "create function palimpath.f() returns oid language sql as $$ select 'auth.users'::regclass::oid $$;"],
+  ["the token's claims read directly", "create function palimpath.f() returns text language sql as $$ select current_setting('request.jwt.claims', true) $$;"],
+  ["one claim read directly", "create table palimpath.t (owner text); create policy mine on palimpath.t using (owner = current_setting('request.jwt.claim.sub', true));"],
+  ['a setting name built at run time', "create function palimpath.f() returns text language sql as $$ select current_setting('request.jwt.' || 'claims', true) $$;"],
+];
+for (const [what, sql] of WHO_IS_ASKING)
+  for (const [who, policy] of [['Palimpath', PAL], ['VehicleComparo', VC]] as const)
+    test(`who is asking: ${who}'s gate refuses ${what}, and says to ask the foundation`, () => {
+      const f = failuresOf(sql.replaceAll('palimpath.', who === 'VehicleComparo' ? 'public.' : 'palimpath.'), policy);
+      assert.ok(f.some((l) => ASK.test(l)), f.join('\n') || 'no failure at all');
+    });
+
+test('who is asking: one failure per reference, not a second one from rule 13', () => {
+  const f = failuresOf('create table palimpath.t (owner uuid); create policy mine on palimpath.t using (auth.uid() = owner);');
+  assert.equal(f.length, 1, f.join('\n'));
+  assert.match(f[0], /auth\.uid/);
+  assert.match(f[0], ASK);
+});
+
+test('who is asking: a comment that mentions auth.uid() is not a reference', () => {
+  assert.deepEqual(failuresOf('-- never auth.uid(): ask the foundation\ncreate table palimpath.t (a int);'), []);
+});
+
+test("who is asking: asking the foundation is allowed (can, can_use, my_member through the reads)", () => {
+  assert.deepEqual(failuresOf("create table palimpath.t (owner uuid); create policy mine on palimpath.t using (foundation.can_use('palimpath'));"), []);
+});
+
+test("who is asking: the foundation's own gate keeps its own words (rule 13), not the app's", () => {
+  const f = fence(dir({ '0001_a.sql': 'create function foundation.f() returns uuid language sql as $$ select auth.uid() $$;' }), FOUNDATION_POLICY).failures;
+  assert.ok(f.length >= 1, 'still refused');
+  assert.ok(!f.some((l) => ASK.test(l)), f.join('\n'));
+});
+
+test("who is asking: current_setting with a plain literal name of the app's own is allowed", () => {
+  assert.deepEqual(failuresOf("create function palimpath.f() returns boolean language sql as $$ select coalesce(current_setting('palimpath.transfer', true), '') = 'on' $$;"), []);
+});

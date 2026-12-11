@@ -10,6 +10,7 @@ import { isolationOnScratch } from './scratch-isolation';
 import { change0008 } from './scratch-change0008';
 import { reads0009 } from './scratch-reads0009';
 import { declareViaRunner } from './scratch-declaration';
+import { integrity } from './scratch-integrity';
 import { defaultsInForce, supabaseDefaultsSql } from './scratch-defaults';
 import { fourthAppAfterHandover, ownershipAt0006, ownershipFromTable, tableEqualsCodeAt0007 } from './scratch-ownership';
 import { addSnapshotWorld, checkFoundationDatabase, checkFoundationIdentity, checkSnapshotCoverage, FOUNDATION_PROBES, snapshot, snapshotCoverage, snapshotDiff, type CheckResult, type Probe } from '../src/checks/index';
@@ -939,6 +940,10 @@ async function main() {
     // ── declareViaRunner: access.ts, sent by the shared runner (Ostiarch phase 1, Task 5) ──────────────────────────
     // In scripts/scratch-declaration.ts, with the Supabase-style defaults still in force. Everything it does is rolled back inside it.
     await declareViaRunner(db, expect);
+
+    // ── integrity: the access-integrity check, before and after the handover (Ostiarch phase 1, Task 6) ────────────────
+    // In scripts/scratch-integrity.ts, with the Supabase-style defaults still in force. Everything it does is rolled back inside it.
+    await integrity(db, expect);
 
     // One former guest stays in place while the checks run, as on any database where someone has left.
     await db.query('select foundation.add_former_guest()');

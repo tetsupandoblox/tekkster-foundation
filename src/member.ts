@@ -25,3 +25,20 @@ export async function memberFor<M>(supabase: SupabaseClient): Promise<MemberLook
   const row = Array.isArray(rows) ? rows[0] : null;
   return { signedIn: true, email, member: (row as M | undefined) ?? null };
 }
+
+export type AccessLookup<M> = MemberLookup<M> & { canUse: boolean };
+
+// memberFor, then: may this person use this app? Asked of the database (can_use, Ostiarch phase 1), never decided here.
+// canUse is true only when can_use answers exactly true. It fails closed: any error (an rpc error, a thrown exception,
+// an answer that is not a boolean) is false. Nothing is logged, because an error's text may hold an email. Someone
+// signed out, or not on the guest list, can use nothing, so can_use isn't asked for them.
+export async function accessFor<M>(supabase: SupabaseClient, app: string): Promise<AccessLookup<M>> {
+  const who = await memberFor<M>(supabase);
+  if (!who.signedIn || !who.member) return { ...who, canUse: false };
+  let canUse = false;
+  try {
+    const { data, error } = await supabase.rpc('can_use', { app });
+    canUse = !error && data === true;
+  } catch { canUse = false; }
+  return { ...who, canUse };
+}

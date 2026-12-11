@@ -10,3 +10,5 @@ export { extensionDifferences, extensionsAdvice, extensionsLine, readExtensions,
 export { checkSunsetRegister, checkSupabaseSweep } from './sunset';
 export { FOUNDATION_PROBES, WORLD_RULE, addSnapshotWorld, answerCounts, answerKind, checkSnapshotCoverage, snapshot, snapshotCoverage, snapshotDiff, SUBSTANCE_ANCHORS, substanceFailures, type AnswerKind, type Probe, type SnapshotPeople } from './snapshot';
 export { checkDeclaration } from './declaration';
+export { checkAuthStaysInFoundation } from './auth-boundary';
+export { checkAccessIntegrity } from './access-integrity';
