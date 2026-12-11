@@ -305,8 +305,15 @@ Each app's Rules tab may raise it to "everyone" (§5.5).
 |---|---|
 | **1** | Apps as rows (plus migration safety reading them); per-app roles, capabilities, `can()`; per-app access ("you don't have access to…"); Ostiarch: People × Apps grid, Apps & their roles, Log, basic My account; Admins scoped to their apps; VehicleComparo's `/admin` retires; the "who is asking stays inside the foundation" check (§6.7). |
 | **2** | Groups, app parts, grants, the square's panel. |
-| **3** | 2a-ii provider-account link; the authenticator app; the Rules tab and its first rule (admins must use the authenticator app); adding a second sign-in in My account. |
+| **3** | 2a-ii provider-account link; the authenticator app; the Rules tab and its first rule (admins must use the authenticator app); adding a second sign-in in My account; **Security events** (below). |
 | **4** | The Microsoft button, its phrasebook, and the privacy pages. |
+
+**Security events (phase 3; the owner asked, 11 Dec 2026).** The Log records *changes*. Failed and refused attempts are a separate record, shown as a **Security events** view beside the Log:
+- what it records: a stranger refused by the sign-up hook; a signed-in person refused at an app's door ("no access"); a refused Ostiarch change (42501); a failed two-step code;
+- passwords are never ours: Google and Microsoft keep their own failed-password records;
+- **the wrinkle:** a refused change is rolled back, log line included. So refusals are recorded outside the refused transaction (for example, the hook and the doors record before refusing, and Ostiarch's server records a refusal after the database says no). Builder's choice, rehearsed on scratch;
+- the same chained fingerprint as the Log; emails shown only as the Log's rules allow; strangers' attempted addresses kept only as long as the retention line in the data inventory says (to be set when built);
+- design.md §10 listed this as "a security-event log (failed sign-ins, refused requests)", designed-later; this is where it lands.
 
 Each phase gets its own plan, built on this design. Each ends with live steps in the usual phrasebook style.
 
