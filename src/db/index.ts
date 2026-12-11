@@ -10,7 +10,9 @@ export { deployAddressProblem, fingerprintProblems, planMigrations, sha256Of, ty
 export { connectFromEnv, connectTo, describeDbError, envValue, FOUNDATION_DIR, SUPABASE_CA_FILE } from './connect';
 export { addMadeUpSignIn, liveTargetProblem, looksLive, openScratch, projectRefOf, scratchProjectProblem, type ScratchFacts } from './scratch';
 export {
-  appOwnerOfPackage, APP_HOMES, deployAddress, fingerprintFolderProblem, fingerprintRows, gitDriftProblem, HANDOVER_PRECONDITION, handoverSql, LIVE_LOCK_TIMEOUT, loginPasswordSql, ROLES_ISOLATION, onSupabaseProblem, OWNERS, pairSql, passwordSql, runAsOneTransaction, setupSql, splitSql, undoSql, type Owner, type OwnershipMap,
+  appOwnerOfPackage, APP_HOMES, deployAddress, fingerprintFolderProblem, fingerprintRows, gitDriftProblem, HANDOVER_PRECONDITION, handoverSql, LIVE_LOCK_TIMEOUT, loginPasswordSql, ROLES_ISOLATION, onSupabaseProblem, OWNERS, ownersOf, pairSql, passwordSql, runAsOneTransaction, setupSql, splitSql, STANDARD_FUNCTIONS, undoSql, type Owner, type OwnershipMap,
 } from './roles';
 export { OWNERSHIP } from '../../db/roles/ownership';
+export { appsTableState, loadOwnership, ownershipFromRows, seedDrift, type AppRow } from './ownership-source';
+export { appOwners, APP_OWNERS, bridgeStages, standardBridges, type Bridge } from './bridges';
 export { FOUNDATION_SUITE, requiredSuiteOwners, suitesProblem, verifyHandover, type HandoverSuite, type SnapshotFn, type SuiteTiming, type VerifyOptions } from './verified-handover';

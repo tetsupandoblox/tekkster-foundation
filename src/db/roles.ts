@@ -15,15 +15,19 @@ import type pg from 'pg';
 import { OWNERSHIP } from '../../db/roles/ownership';
 import { snapshotOf } from './run';
 
+// The three apps the foundation was built with: the CODE SEED list. Since foundation 0007 the app list is data
+// (foundation.apps); src/db/ownership-source.ts reads it, and every online reader takes the loaded map and walks
+// ownersOf(map), so a fourth app needs no change here. These three are what the offline readers keep (the file gate,
+// GATE_CONTEXT) and what the table's seed rows must equal (seedDrift).
 export const OWNERS = ['foundation', 'palimpath', 'vehiclecomparo'] as const;
-export type Owner = typeof OWNERS[number];
+export type Owner = string;
 export interface OwnershipMap { schemas: Record<Owner, string[]>; publicObjects: Record<Owner, string[]>; ledgers: Record<Owner, string> }
+// The apps a map names, in its order (the foundation first, as both sources give it).
+export const ownersOf = (map: OwnershipMap): Owner[] => Object.keys(map.ledgers);
 
 // The chokepoints' SQL (design §5.7): part of setup, never a migration.
 export const CHOKEPOINTS_FILE = fileURLToPath(new URL('../../db/signin/chokepoints.sql', import.meta.url));
 
-// Where each owner's runner records its migrations: the ownership map's ledgers.
-const LEDGERS = OWNERSHIP.ledgers;
 // Only these owners live in public (VehicleComparo's tables, the foundation's wrappers): design §5.2's bridges
 // onto what no owner role owns, granted by master.
 const CREATES_IN_PUBLIC: Owner[] = ['foundation', 'vehiclecomparo'];
@@ -70,21 +74,20 @@ end $roles$`;
 }
 
 // An owner's ledger, found through the catalog (see ledgerSql).
-function ledgerOid(owner: Owner): string {
-  const [schema, table] = LEDGERS[owner].split('.');
+function ledgerOid(ledger: string): string {
+  const [schema, table] = ledger.split('.');
   return `(select c.oid from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = '${schema}' and c.relname = '${table}')`;
 }
 
 // The ledger and its new columns, made only if missing, so a second run (or one after the handover, when
 // master no longer owns them) changes nothing.
-function ledgerSql(owner: Owner): string[] {
-  const ledger = LEDGERS[owner];
+function ledgerSql(owner: Owner, ledger: string): string[] {
   const [schema, table] = ledger.split('.');
   // SUNSET(leaving-supabase): Supabase's pg_read_all_data membership of master is deliberately not relied on: each bridge is explicit (register entry 5).
   // Found through the catalog, never by naming schema.table: after the handover master has no rights on the app
   // schemas (only Supabase's pg_read_all_data, which db:roles must not lean on), and naming needs usage. The
   // alter and grant below name it only when something is missing, i.e. before the handover, while master owns it.
-  const oid = ledgerOid(owner);
+  const oid = ledgerOid(ledger);
   const col = (c: string) => `do $ledger$
 begin
   if not exists (select 1 from pg_attribute where attrelid = ${oid} and attname = '${c}' and not attisdropped) then
@@ -105,16 +108,15 @@ begin
 end $ledger$`,
     col('fingerprint'),
     col('applied_by'),
-    ledgerGrantSql(owner),
+    ledgerGrantSql(owner, ledger),
   ];
 }
 
 // The runner reads its ledger and records each file stepped into the owner (src/db/run.ts fileStepSql). Granted
 // only where missing: after the handover the owner holds them as owner, and a second run changes nothing.
-function ledgerGrantSql(owner: Owner): string {
-  const ledger = LEDGERS[owner];
+function ledgerGrantSql(owner: Owner, ledger: string): string {
   const [schema] = ledger.split('.');
-  const oid = ledgerOid(owner);
+  const oid = ledgerOid(ledger);
   return `do $ledger$
 begin
   if not has_schema_privilege('${owner}_owner', (select oid from pg_namespace where nspname = '${schema}'), 'usage') then
@@ -140,9 +142,44 @@ export function pairSql(name: string): { roles: string[]; grants: string[]; defa
   };
 }
 
-export function setupSql(): string[] {
+// design §6.1: what every app owner holds on the foundation, by the migration that adds each part. `plain` is the
+// signature Postgres looks up; `named` is the spelling the migration-safety check reads back (argument names included).
+// bridges.ts builds standardBridges() from this list, and setupSql grants it to a new app, so the two cannot differ.
+export const STANDARD_FUNCTIONS: { file: '0006' | '0007' | '0008'; plain: string; named: string }[] = [
+  ...['is_member', 'my_member', 'current_email', 'directory'].map((f) => ({ file: '0006' as const, plain: `foundation.${f}()`, named: `foundation.${f}()` })),
+  { file: '0007', plain: 'foundation.can(text,text)', named: 'foundation.can(app text, capability text)' },
+  { file: '0007', plain: 'foundation.can_use(text)', named: 'foundation.can_use(app text)' },
+  { file: '0008', plain: 'foundation.declare(text,jsonb)', named: 'foundation.declare(app text, declaration jsonb)' },
+];
+
+// A new app's standard bridges (usage on foundation, execute on the foundation's functions), granted only where the
+// function exists and the owner doesn't hold it yet: so a second run, a database not yet at 0008, or one after the
+// handover (where master no longer owns them) changes nothing.
+function standardBridgesSql(owner: Owner): string {
+  const fns = STANDARD_FUNCTIONS.map((f) => `'${f.plain}'`).join(', ');
+  return `do $std$
+declare
+  f text;
+  p regprocedure;
+begin
+  if to_regnamespace('foundation') is not null and not has_schema_privilege('${owner}_owner', to_regnamespace('foundation'), 'usage') then
+    grant usage on schema foundation to ${owner}_owner;
+  end if;
+  foreach f in array array[${fns}] loop
+    p := to_regprocedure(f);
+    if p is not null and not has_function_privilege('${owner}_owner', p, 'execute') then
+      execute format('grant execute on function %s to ${owner}_owner', p);
+    end if;
+  end loop;
+end $std$`;
+}
+
+// opts.standardBridges: the foundation's apps table exists (0007 is applied), so the apps in the map beyond the
+// foundation get their standard bridges here. The seed apps' were granted by the migrations; for them this changes nothing.
+export function setupSql(map: OwnershipMap = OWNERSHIP, opts: { standardBridges?: boolean } = {}): string[] {
   const sql: string[] = [];
-  const pairs = OWNERS.map((o) => pairSql(o));
+  const owners = ownersOf(map);
+  const pairs = owners.map((o) => pairSql(o));
   // 1. The roles, with no passwords (new-password sets each deploy login's, shown once).
   for (const p of pairs) sql.push(...p.roles);
   // 2. Each deploy login may only step into its own owner. Master may step into every owner (handover,
@@ -151,12 +188,14 @@ export function setupSql(): string[] {
   // 3. The sign-in chokepoints (design §5.7), master-owned.
   sql.push(...splitSql(readFileSync(CHOKEPOINTS_FILE, 'utf8')));
   // 4. The ledgers.
-  for (const o of OWNERS) sql.push(...ledgerSql(o));
+  for (const o of owners) sql.push(...ledgerSql(o, map.ledgers[o]));
   // 5. "New functions start locked", for what each owner will create (defaults apply only to objects made by the
   // role that set them).
   for (const p of pairs) sql.push(...p.defaults);
   // 6. The bridges onto what no owner role owns (design §5.2): create on public.
   sql.push(`grant create on schema public to ${CREATES_IN_PUBLIC.map((o) => `${o}_owner`).join(', ')}`);
+  // 7. The standard bridges of every app but the foundation (design §6.1).
+  if (opts.standardBridges) for (const o of owners) if (o !== 'foundation') sql.push(standardBridgesSql(o));
   return sql;
 }
 
@@ -169,8 +208,9 @@ const NOT_HANDED_OVER = new Set(['public', 'foundation_signin', 'auth', 'storage
 
 function mapProblems(map: OwnershipMap): void {
   const seen = new Map<string, Owner>();
-  for (const o of OWNERS) {
-    for (const [kind, names] of [['schema', map.schemas[o]], ['public', map.publicObjects[o]]] as const) {
+  for (const o of ownersOf(map)) {
+    if (!PLAIN.test(o)) throw new Error(`ownership map: the app id ${JSON.stringify(o)} must be a plain lower-case name`);
+    for (const [kind, names] of [['schema', map.schemas[o] ?? []], ['public', map.publicObjects[o] ?? []]] as const) {
       for (const n of names) {
         if (!PLAIN.test(n)) throw new Error(`ownership map: ${JSON.stringify(n)} (${o}) must be a plain lower-case name`);
         if (kind === 'schema' && (NOT_HANDED_OVER.has(n) || n.startsWith('pg_')))
@@ -271,9 +311,9 @@ end $handover$`;
 // One statement per entry, in the map's order: each owner's schemas, then its public objects.
 function entriesSql(map: OwnershipMap, targetOf: (o: Owner) => string): string[] {
   mapProblems(map);
-  return OWNERS.flatMap((o) => [
-    ...map.schemas[o].map((s) => schemaEntrySql(s, targetOf(o))),
-    ...map.publicObjects[o].map((n) => publicEntrySql(n, targetOf(o))),
+  return ownersOf(map).flatMap((o) => [
+    ...(map.schemas[o] ?? []).map((s) => schemaEntrySql(s, targetOf(o))),
+    ...(map.publicObjects[o] ?? []).map((n) => publicEntrySql(n, targetOf(o))),
   ]);
 }
 
@@ -308,6 +348,7 @@ end $unbridge$`;
 // database they don't exist. So their new owner grants it here, right after adopting them, as itself.
 // Each is skipped where it doesn't exist (scratch, a future app's own database) or isn't foundation_owner's (yet),
 // and where both app owners already hold it: a second run changes nothing.
+// (These two are the seed apps' own history, VehicleComparo's functions: a later app gets only the standard bridges.)
 export const ADOPTED_CALLED = ['public.is_member()', 'public.can_administer()'];
 const ADOPTED_LOOP = (body: string) => `declare
   f text;
@@ -371,15 +412,15 @@ export function handoverSql(map: OwnershipMap): string[] {
 export function undoSql(map: OwnershipMap): string[] {
   const entries = entriesSql(map, () => 'postgres');
   return [
-    ...OWNERS.map((o) => `grant ${o}_owner to postgres with inherit true`),
+    ...ownersOf(map).map((o) => `grant ${o}_owner to postgres with inherit true`),
     CHOKEPOINT_UNBRIDGE,
     ADOPTED_UNBRIDGE,
     ...entries,
     // At the handover each owner's own rights on its ledger (setup's grant) fold into its rights as owner, and
     // those go back to master with ownership: give them back, exactly as setup does, or no runner could read or
     // record its ledger after an undo. (Found on scratch, Task 4 Step 5.) Guarded, so undo twice changes nothing.
-    ...OWNERS.map(ledgerGrantSql),
-    ...OWNERS.map((o) => `grant ${o}_owner to postgres with inherit false`),
+    ...ownersOf(map).map((o) => ledgerGrantSql(o, map.ledgers[o])),
+    ...ownersOf(map).map((o) => `grant ${o}_owner to postgres with inherit false`),
   ];
 }
 
@@ -396,8 +437,8 @@ function scramVerifier(password: string): string {
   return `SCRAM-SHA-256$${iterations}:${salt.toString('base64')}$${storedKey.toString('base64')}:${serverKey.toString('base64')}`;
 }
 
-export function passwordSql(role: string, password: string): string {
-  if (!OWNERS.some((o) => role === `${o}_deploy`)) throw new Error(`new-password: ${JSON.stringify(role)} is not a deploy login (${OWNERS.map((o) => `${o}_deploy`).join(', ')})`);
+export function passwordSql(role: string, password: string, apps: readonly string[] = OWNERS): string {
+  if (!apps.some((o) => role === `${o}_deploy`)) throw new Error(`new-password: ${JSON.stringify(role)} is not a deploy login (${apps.map((o) => `${o}_deploy`).join(', ')})`);
   return loginPasswordSql(role, password);
 }
 
@@ -535,7 +576,10 @@ export type RolesArgs =
 
 export const ROLES_USAGE = 'db:roles <setup | handover APP-FOLDER... | undo | fingerprint OWNER | new-password ROLE> [--scratch]';
 
-export function parseRolesArgs(argv: string[]): RolesArgs | { problem: string } {
+// anyApp (the command line): offline, any plain app name passes, because the apps beyond the three seeds are known only
+// from the database. runRolesCommand then checks the name against the loaded app list (foundation.apps, or the code seed).
+export function parseRolesArgs(argv: string[], opts: { anyApp?: boolean } = {}): RolesArgs | { problem: string } {
+  const known = (name: string) => (opts.anyApp ? PLAIN.test(name) : (OWNERS as readonly string[]).includes(name));
   const scratch = argv.includes('--scratch');
   const rest = argv.filter((a) => a !== '--scratch');
   const flags = rest.filter((a) => a.startsWith('--'));
@@ -547,16 +591,16 @@ export function parseRolesArgs(argv: string[]): RolesArgs | { problem: string } 
   if (command === 'setup' || command === 'undo')
     return arg === undefined ? { command, scratch } : { problem: `${command} takes no name: ${ROLES_USAGE}` };
   if (command === 'fingerprint')
-    return (OWNERS as readonly string[]).includes(arg ?? '') ? { command, owner: arg as Owner, scratch } : { problem: `fingerprint needs an owner (${OWNERS.join(', ')}): ${ROLES_USAGE}` };
+    return known(arg ?? '') ? { command, owner: arg!, scratch } : { problem: `fingerprint needs an owner (${OWNERS.join(', ')}): ${ROLES_USAGE}` };
   if (command === 'new-password')
-    return OWNERS.some((o) => arg === `${o}_deploy`) ? { command, role: arg!, scratch } : { problem: `new-password needs a deploy login (${OWNERS.map((o) => `${o}_deploy`).join(', ')}): ${ROLES_USAGE}` };
+    return /_deploy$/.test(arg ?? '') && known(arg!.replace(/_deploy$/, '')) ? { command, role: arg!, scratch } : { problem: `new-password needs a deploy login (${OWNERS.map((o) => `${o}_deploy`).join(', ')}): ${ROLES_USAGE}` };
   return { problem: ROLES_USAGE };
 }
 
 // ---- which folder (final review I5) ----
 
 // Each app owner's package name, and the folder its checkout lives in under ~/tetsuapps.
-export const APP_HOMES: Record<Exclude<Owner, 'foundation'>, { pkg: string; folder: string }> = {
+export const APP_HOMES: Record<Owner, { pkg: string; folder: string }> = {
   palimpath: { pkg: 'palimpath', folder: 'MapsInteractiveFun' },
   vehiclecomparo: { pkg: 'vehiclecomparo', folder: 'VehicleComparo' },
 };
@@ -571,7 +615,7 @@ export function appOwnerOfPackage(pkgName: string | undefined): Owner | null {
 export function fingerprintFolderProblem(owner: Owner, pkgName: string | undefined): string | null {
   if (owner === 'foundation') return null;
   if (appOwnerOfPackage(pkgName) === owner) return null;
-  return `nothing fingerprinted: fingerprint ${owner} reads ${owner}'s migration files, so it runs from its own folder: cd ~/tetsuapps/${APP_HOMES[owner as keyof typeof APP_HOMES].folder} (this folder is ${pkgName ? `the package ${JSON.stringify(pkgName)}` : 'not an app'})`;
+  return `nothing fingerprinted: fingerprint ${owner} reads ${owner}'s migration files, so it runs from its own folder: cd ~/tetsuapps/${APP_HOMES[owner]?.folder ?? owner} (this folder is ${pkgName ? `the package ${JSON.stringify(pkgName)}` : 'not an app'})`;
 }
 
 // ---- the files match git (final review M6) ----

@@ -1,19 +1,23 @@
 // Task 6 — the before-and-after behaviour snapshot, on scratch (design §7, Review Focus 1). Called by
 // scripts/test-scratch.ts after the foundation is installed and setup has run, inside its one rolled-back
-// transaction; every part runs in a savepoint that is rolled back.
+// transaction; every part runs in a savepoint that is rolled back. Since Ostiarch Task 4 it runs on 0001-0009 (the app
+// list is read from foundation.apps, which exists from 0007), with the Supabase-style default privileges in force.
 import type pg from 'pg';
-import { addMadeUpSignIn, DOORWAYS_0007, DOORWAYS_0008, DOORWAYS_0009, handoverSql, HANDOVER_PRECONDITION, OWNERSHIP, PUBLIC_WRAPPERS, verifyHandover, type OwnershipMap } from '../src/db/index';
+import { addMadeUpSignIn, handoverSql, HANDOVER_PRECONDITION, OWNERSHIP, PUBLIC_WRAPPERS, verifyHandover, type OwnershipMap } from '../src/db/index';
 import { addSnapshotWorld, answerCounts, checkFoundationIdentity, answerKind, checkSnapshotCoverage, FOUNDATION_PROBES, snapshot, snapshotCoverage, snapshotDiff, substanceFailures, type Probe } from '../src/checks/index';
 
 type Expect = (label: string, pass: boolean) => void;
 
-export async function snapshotRehearsal(db: pg.Client, expect: Expect): Promise<void> {
+// definersAt0006: the security-definer functions (schema.name) that existed at 0006, when these probes were written.
+// The probes name those; the functions 0007-0009 added (can, request_change, the Ostiarch reads...) are probed by their
+// own blocks (access0007, change0008, reads0009), so the coverage claim here is about the 0006 set.
+export async function snapshotRehearsal(db: pg.Client, expect: Expect, definersAt0006: string[]): Promise<void> {
   // Task 6 — the before-and-after behaviour snapshot (design §7, Review Focus 1): the same questions, as every
   // kind of visitor, before and after ownership moves to foundation_owner. Identical answers and effects.
   const PEOPLE = { owner: 'snap-owner@scratch-test.example.com', admin: 'snap-admin@scratch-test.example.com', member: 'snap-member@scratch-test.example.com', stranger: 'snap-stranger@scratch-test.example.com' };
   const none = { foundation: [], palimpath: [], vehiclecomparo: [] };
-  // The L3 handover, rehearsed on the database as it was then (0001–0006): 0007's, 0008's and 0009's doorways don't exist yet here.
-  const FOUNDATION_ONLY: OwnershipMap = { schemas: { ...none, foundation: ['foundation'] }, publicObjects: { ...none, foundation: PUBLIC_WRAPPERS.filter((n) => !DOORWAYS_0007.includes(n) && !DOORWAYS_0008.includes(n) && !DOORWAYS_0009.includes(n)) }, ledgers: OWNERSHIP.ledgers };
+  // The foundation's part of the handover, on the database as it is now (0001-0009): every wrapper, 0007's, 0008's and 0009's doorways included.
+  const FOUNDATION_ONLY: OwnershipMap = { schemas: { ...none, foundation: ['foundation'] }, publicObjects: { ...none, foundation: [...PUBLIC_WRAPPERS] }, ledgers: OWNERSHIP.ledgers };
   // withPrecondition false: the old sabotage C below must reach the snapshot, so it skips the precondition (which,
   // since the final fix wave, refuses that very state first: case C0).
   const handOver = async (withPrecondition = true) => {
@@ -42,8 +46,10 @@ export async function snapshotRehearsal(db: pg.Client, expect: Expect): Promise<
     expect('...a guest added through the guest list is stamped with who added them', /"stamped_by_owner":true/.test(q('a guest added by the server (the stamp)')));
     const cov = await snapshotCoverage(db, FOUNDATION_PROBES);
     const line = await checkSnapshotCoverage(db);
-    expect(`every security-definer function is named by a probe (${cov.found.length - cov.uncovered.length}/${cov.found.length}${cov.uncovered.length ? `; not covered: ${cov.uncovered.join(', ')}` : ''}; adopted names not on scratch: ${cov.notFound.join(', ')})`,
-      line.ok && cov.found.length >= 10 && cov.uncovered.length === 0);
+    const later = cov.found.filter((f) => !definersAt0006.includes(f));
+    const uncovered0006 = cov.uncovered.filter((f) => definersAt0006.includes(f));
+    expect(`every security-definer function that 0006 had is named by a probe (${cov.found.length - later.length - uncovered0006.length}/${cov.found.length - later.length}${uncovered0006.length ? `; not covered: ${uncovered0006.join(', ')}` : ''}; adopted names not on scratch: ${cov.notFound.join(', ')}); the ${later.length} that 0007-0009 added are probed by their own blocks, and the coverage line names exactly those (${line.ok ? 'green' : 'red'})`,
+      cov.found.length - later.length >= 10 && uncovered0006.length === 0 && cov.uncovered.every((f) => later.includes(f)) && line.ok === (cov.uncovered.length === 0) && later.length > 0);
     // Sabotage of the coverage line itself: drop the probes that name one function → red; look at nothing → red.
     const fewer = FOUNDATION_PROBES.filter((p) => !/add_former_guest/.test(JSON.stringify(p.sql)));
     const gap = await snapshotCoverage(db, fewer);

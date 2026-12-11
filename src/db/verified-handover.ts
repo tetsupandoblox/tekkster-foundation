@@ -24,7 +24,7 @@
 import type pg from 'pg';
 import { addSnapshotWorld, answerCounts, FOUNDATION_PROBES, snapshot, snapshotDiff, substanceFailures, type Probe, type SnapshotPeople } from '../checks/snapshot';
 import { describeDbError } from './connect';
-import { HANDOVER_PRECONDITION, handoverSql, OWNERS, type Owner, type OwnershipMap } from './roles';
+import { HANDOVER_PRECONDITION, handoverSql, ownersOf, type Owner, type OwnershipMap } from './roles';
 
 // One owner's part of the check. An app's file exports one as HANDOVER_SUITE.
 export interface HandoverSuite {
@@ -47,14 +47,14 @@ export const FOUNDATION_SUITE: HandoverSuite = {
 // The app owners whose probes must be present for this map: every app owner with at least one entry. (A partial
 // map, as the rehearsals use, needs only the apps it moves.)
 export function requiredSuiteOwners(map: OwnershipMap): Owner[] {
-  return OWNERS.filter((o) => o === 'foundation' || map.schemas[o].length > 0 || map.publicObjects[o].length > 0);
+  return ownersOf(map).filter((o) => o === 'foundation' || (map.schemas[o]?.length ?? 0) > 0 || (map.publicObjects[o]?.length ?? 0) > 0);
 }
 
 // Before connecting: is every required suite here, once, and well-formed? null when yes.
 export function suitesProblem(map: OwnershipMap, suites: HandoverSuite[]): string | null {
   const seen = new Map<Owner, number>();
   for (const s of suites) {
-    if (!(OWNERS as readonly string[]).includes(s.owner)) return `a probe set names an unknown owner (${JSON.stringify(s.owner)})`;
+    if (!ownersOf(map).includes(s.owner)) return `a probe set names an unknown owner (${JSON.stringify(s.owner)})`;
     if (!Array.isArray(s.probes) || s.probes.length === 0) return `${s.owner}'s probe set has no probes`;
     if (typeof s.world !== 'function') return `${s.owner}'s probe set has no world to build`;
     seen.set(s.owner, (seen.get(s.owner) ?? 0) + 1);
@@ -132,6 +132,7 @@ export async function verifyHandover(db: pg.Client, o: VerifyOptions): Promise<s
   // after snapshot runs with the same rules as the before one.
   const waiting = (await db.query(`select format('%I.%I', n.nspname, c.conname) as name from pg_constraint c
     join pg_namespace n on n.oid = c.connamespace where c.condeferrable and c.condeferred order by 1`)).rows.map((r: { name: string }) => r.name);
+  const squares = (await db.query(`select to_regclass('foundation.role_assignments') is not null as t`)).rows[0]?.t === true;
   const lines: string[] = [];
   for (const s of suites) {
     let before: Record<string, unknown> = {}, after: Record<string, unknown> = {};
@@ -142,7 +143,14 @@ export async function verifyHandover(db: pg.Client, o: VerifyOptions): Promise<s
       // The probes run with the database's usual search path, as the apps' own queries do; the handover with none.
       await db.query('set local search_path to default');
       const keep = Object.values(s.people);
-      await db.query(`update foundation.members set role = 'admin' where role = 'owner' and left_at is null and email <> all($1::text[])`, [keep]);
+      // Room for the world's owner. Before 0007 the guest list's own role column says who is the owner; from 0007 it is a
+      // read-only copy of the foundation square, so any other App owner's square is taken away instead (the copy follows).
+      if (squares) {
+        await db.query(`delete from foundation.role_assignments where app = 'foundation' and role = 'app_owner'
+          and member_id in (select id from foundation.members where email is null or email <> all($1::text[]))`, [keep]);
+      } else {
+        await db.query(`update foundation.members set role = 'admin' where role = 'owner' and left_at is null and email <> all($1::text[])`, [keep]);
+      }
       await s.world(db, s.people);
       before = await snap(db, s.probes, s.people);
       await db.query('set constraints all immediate');

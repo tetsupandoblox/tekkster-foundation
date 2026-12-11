@@ -2,7 +2,7 @@
 // Supabase project takes (spec §6.3 rule 6). Everything happens in ONE transaction that is always rolled
 // back, so the scratch database is left exactly as it was. Run: npm run test:scratch
 import { readFileSync } from 'node:fs';
-import { addMadeUpSignIn, applyFoundationMigrations, DOORWAYS_0007, DOORWAYS_0008, DOORWAYS_0009, handoverSql, onSupabaseProblem, openScratch, OWNERS, OWNERSHIP, PUBLIC_WRAPPERS, setupSql, undoSql } from '../src/db/index';
+import { addMadeUpSignIn, applyFoundationMigrations, DOORWAYS_0007, DOORWAYS_0008, DOORWAYS_0009, handoverSql, loadOwnership, onSupabaseProblem, openScratch, OWNERS, OWNERSHIP, PUBLIC_WRAPPERS, setupSql, undoSql } from '../src/db/index';
 import { checkMigrationSafety } from '../src/checks/migration-safety';
 import { rolesRehearsal } from './scratch-roles';
 import { snapshotRehearsal } from './scratch-snapshot';
@@ -10,12 +10,14 @@ import { isolationOnScratch } from './scratch-isolation';
 import { change0008 } from './scratch-change0008';
 import { reads0009 } from './scratch-reads0009';
 import { defaultsInForce, supabaseDefaultsSql } from './scratch-defaults';
+import { ownershipAt0006, ownershipFromTable, tableEqualsCodeAt0007 } from './scratch-ownership';
 import { addSnapshotWorld, checkFoundationDatabase, checkFoundationIdentity, checkSnapshotCoverage, FOUNDATION_PROBES, snapshot, snapshotCoverage, snapshotDiff, type CheckResult, type Probe } from '../src/checks/index';
 
 const VERSION = JSON.parse(readFileSync('package.json', 'utf8')).version as string;
 const OWNER = 'owner@scratch-test.example.com';
-// The L3 handover rehearsals below run on the database as it was at L3 (0001–0006): 0007's doorways don't exist yet.
-// 0007 is applied after them (block access0007), and its own handover rehearsal there uses the full list.
+// The block access0007 below runs on the database as it was at L3 plus 0007 (0001–0007): 0008's and 0009's doorways don't
+// exist yet there. (Since Ostiarch Task 4 the full db:roles and behaviour-snapshot rehearsals run later, on 0001–0009,
+// where the app list is read from foundation.apps.)
 const LATER_0007 = [...DOORWAYS_0008, ...DOORWAYS_0009]; // the doorways of the migrations after 0007
 const WRAPPERS_0006 = PUBLIC_WRAPPERS.filter((n) => !DOORWAYS_0007.includes(n) && !LATER_0007.includes(n));
 // Block access0007 runs on 0001–0007: 0008's doorway (request_change) and 0009's reads don't exist there yet.
@@ -396,13 +398,13 @@ async function main() {
     } catch (e) {
       expect(`the adopted guest-list functions' bridge (${(e as Error).message})`, false);
     } finally { await db.query('rollback to savepoint adopted'); }
-    // db:roles over the WHOLE ownership map (Task 4 Step 5), with stand-ins for the apps' objects: setup twice,
-    // undo before any handover, handover → undo → handover, then what it must leave true, and the runner's
-    // database path stepped into palimpath_owner. All in a savepoint rolled back inside.
-    await rolesRehearsal(db, expect);
-
-    // Task 6 — the before-and-after behaviour snapshot (scripts/scratch-snapshot.ts).
-    await snapshotRehearsal(db, expect);
+    // db:roles over the WHOLE ownership map (Task 4 Step 5) and the before-and-after behaviour snapshot (Task 6) used to run
+    // here, on 0001–0006. Ostiarch Task 4 moved them to after 0009 (below): the app list they hand over is read from
+    // foundation.apps, which exists only from 0007. What stays here is the 0006-only proof: live sits at 0006 until the
+    // owner applies 0007, so the migration-safety check must be green on a database that old, reading the app list from code.
+    // The security-definer functions 0006 had (the snapshot rehearsal's coverage claim is about these):
+    const definersAt0006 = (await snapshotCoverage(db, [])).found;
+    await ownershipAt0006(db, expect);
 
     // The private guest list (0.4.0): an email is seen only by its owner and by the people who manage the list.
     await db.query('savepoint private');
@@ -621,6 +623,8 @@ async function main() {
       const wantApps = [...OWNERS].sort().map((o) => ({ id: o, schemas: OWNERSHIP.schemas[o], public_objects: OWNERSHIP.publicObjects[o].filter((n) => !LATER_0007.includes(n)), ledger: OWNERSHIP.ledgers[o], status: 'active' }));
       expect(`access0007: the apps rows equal the ownership map: schemas, public objects (with can and can_use), ledgers (${apps.length}/3 rows)`,
         apps.length === 3 && JSON.stringify(apps) === JSON.stringify(wantApps) && DOORWAYS_0007.every((d) => (apps.find((a) => a.id === 'foundation')?.public_objects as string[]).includes(d)));
+      // Ostiarch Task 4: the commands read the app list from this table; what they build from it is byte-identical to the code's.
+      await tableEqualsCodeAt0007(db, expect);
       const roles = (await db.query(`select app, string_agg(role || ':' || label || ':' || rank, ',' order by rank desc) as r from foundation.roles group by app order by app`)).rows;
       expect(`access0007: every app has the three built-in roles, App owner 100, Admin 50, Member 10 (${roles.length}/3 apps)`,
         roles.length === 3 && roles.every((r) => r.r === 'app_owner:App owner:100,admin:Admin:50,member:Member:10'));
@@ -902,6 +906,24 @@ async function main() {
       expect(`0007, 0008 and 0009 applied for the checks below (${rest.applied.join(', ') || 'none'})`, rest.applied.join(',') === `${FILE_0007},0008_change_path_and_log.sql,0009_ostiarch_reads.sql`);
     } catch (e) {
       expect(`0007, 0008 and 0009 applied for the checks below (${(e as Error).message})`, false);
+    }
+
+    // ── The app list is read from foundation.apps (Ostiarch phase 1, Task 4) ────────────────────────────────────────
+    // db:roles over the whole map and the behaviour snapshot, moved here from the 0006 position: they hand over what the
+    // table lists, and the table exists from 0007. The Supabase-style default privileges (set before 0007, above) are still
+    // in force, so every rehearsal that depends on privileges runs as it would on live. Control first.
+    {
+      const dflt2 = await defaultsInForce(db, ['postgres']);
+      expect(`Supabase-style default privileges are still in force for the db:roles and snapshot rehearsals on 0007+ (${dflt2.found})`, dflt2.ok);
+      const { map: tableMap, source } = await loadOwnership(db);
+      expect(`the app list the rehearsals use is read from foundation.apps (${source}, ${Object.keys(tableMap.ledgers).length} apps)`, source === 'table');
+      // db:roles over the WHOLE ownership map (Task 4 Step 5), with stand-ins for the apps' objects: setup twice,
+      // undo before any handover, handover → undo → handover, then what it must leave true, and the runner's
+      // database path stepped into palimpath_owner. All in a savepoint rolled back inside.
+      await rolesRehearsal(db, expect, tableMap);
+      // Task 6 — the before-and-after behaviour snapshot (scripts/scratch-snapshot.ts).
+      await snapshotRehearsal(db, expect, definersAt0006);
+      await ownershipFromTable(db, expect);
     }
 
     // ── change0008: the one change path, the chained log, and declare() (Ostiarch phase 1, Task 2) ──────────────

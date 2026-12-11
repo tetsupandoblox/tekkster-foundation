@@ -3,8 +3,10 @@
 // Positive counts: a line that looked at nothing is red. Never prints anything but names of roles and objects.
 import type pg from 'pg';
 import { type CheckResult, lineCollector } from './types';
-import { BRIDGES, BRIDGES_0006, BRIDGES_0006_FILE, BRIDGES_0007, BRIDGES_0007_FILE, BRIDGES_0008, BRIDGES_0008_FILE, SETUP_BRIDGES, type Bridge } from '../db/bridges';
-import { OWNERS, type OwnershipMap } from '../db/roles';
+import { appOwners, BRIDGES_0006_FILE, BRIDGES_0007_FILE, BRIDGES_0008_FILE, bridgeStages, type Bridge } from '../db/bridges';
+import { DOORWAYS_0007, DOORWAYS_0008, DOORWAYS_0009, type MigrationPolicy } from '../db/fence';
+import { appsTableState, loadOwnership, seedDrift } from '../db/ownership-source';
+import { OWNERS, ownersOf, type OwnershipMap } from '../db/roles';
 import { extensionsLine, readExtensions, recordedExtensionsFor, type RecordedExtensions } from './extensions';
 
 // SUNSET(leaving-supabase): anon, authenticated and service_role are Supabase's API roles (register entry 6).
@@ -29,9 +31,19 @@ export function handoverStage(f: { roles: number; owned: number; notOwned: numbe
 
 const CHECK_NAME = 'migration safety (owners, roles, bridges, defaults, hook grant)';
 
+// The migrations after 0006 add public doorways (the code map lists them all). Which of them a database has is read
+// off the ledger, and the code map is cut to match when it stands in for the table.
+const DOORWAY_FILES: [string, string[]][] = [[BRIDGES_0007_FILE, DOORWAYS_0007], [BRIDGES_0008_FILE, DOORWAYS_0008], ['0009_ostiarch_reads.sql', DOORWAYS_0009]];
+const withoutDoorways = (map: OwnershipMap, gone: string[]): OwnershipMap =>
+  ({ ...map, publicObjects: { ...map.publicObjects, foundation: map.publicObjects.foundation.filter((n) => !gone.includes(n)) } });
+
+// map: the CODE map (db/roles/ownership.ts). The check reads the app list from foundation.apps when that table
+// exists, and holds its three seed rows to this map; on a database without the table (live, until 0007 is applied)
+// this map stands in for it, cut to the migrations that are applied. Either way the line says which one it used.
 // opts.extensions: the list the extensions line judges against (default: recordedExtensionsFor(db), see
 // ./extensions.ts: the committed db/extensions.json, or a scratch database's own list when the run opened it).
-export async function checkMigrationSafety(db: pg.Client, map: OwnershipMap, opts: { extensions?: RecordedExtensions } = {}): Promise<CheckResult> {
+// opts.policies: each app's own migration policy (its POLICY), compared with the schemas the app list gives that app.
+export async function checkMigrationSafety(db: pg.Client, map: OwnershipMap, opts: { extensions?: RecordedExtensions; policies?: Record<string, MigrationPolicy> } = {}): Promise<CheckResult> {
   const c = lineCollector();
   const rows = async (sql: string, params: unknown[] = []) => (await db.query(sql, params)).rows as Record<string, any>[];
 
@@ -47,18 +59,68 @@ export async function checkMigrationSafety(db: pg.Client, map: OwnershipMap, opt
     return c.result(CHECK_NAME);
   }
 
+  // 0b. Where the app list comes from. The table when it is there and readable; else the code map, cut to what is applied.
+  // The foundation's ledger says which migrations ran; it is read here and again for the bridges below.
+  const led = map.ledgers.foundation;
+  if (!/^[a-z_]+\.[a-z_]+$/.test(led)) throw new Error('migration-safety: the foundation ledger name is not a plain schema.table');
+  // The ledger is read at every stage, and after the handover it belongs to foundation_owner: a login with no right
+  // to read it must get a red line, never a thrown error that stops the check (a failed query would also poison the
+  // surrounding transaction). So the right is asked about first, from the catalog.
+  // (looked up by name in the catalog, not by to_regclass, which answers "none" for a schema the login can't enter)
+  const ledgerReadable = (await rows(`select coalesce(bool_or(has_schema_privilege(n.oid, 'usage') and has_table_privilege(c.oid, 'select')), true) as ok
+    from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = split_part($1, '.', 1) and c.relname = split_part($1, '.', 2)`, [led]))[0].ok === true;
+  const ledgerHas = async (file: string) => ledgerReadable && (await rows(`select to_regclass($1) is not null as there`, [led]))[0].there === true
+    && (await rows(`select 1 from ${led} where filename = $1`, [file])).length > 0;
+  const tableState = await appsTableState(db);
+  const codeMap = map;
+  let tableMap: OwnershipMap | undefined;
+  if (tableState === 'readable') tableMap = (await loadOwnership(db)).map;
+  // Which doorway migrations are applied, for the code stand-in and for the seed comparison (unknown when the ledger can't be read).
+  const appliedFiles = new Set<string>();
+  if (ledgerReadable) for (const [file] of DOORWAY_FILES) if (await ledgerHas(file)) appliedFiles.add(file);
+  const gone = DOORWAY_FILES.filter(([file]) => !appliedFiles.has(file)).flatMap(([, names]) => names);
+  // Not yet at 0007 (no table): the code map without doorways that no applied migration has made.
+  if (tableState === 'absent') map = withoutDoorways(codeMap, gone);
+  if (tableMap) map = tableMap;
+  const owners = ownersOf(map);
+  if (tableState === 'absent') {
+    c.expect(`the app list comes from the code map (${owners.length} apps), because foundation.apps does not exist yet: 0007 is not applied`, owners.length > 0);
+  } else if (tableState === 'unreadable') {
+    c.expect(`the app list can't be read by this login (foundation.apps exists but is not readable), so the code map stands in for it (${owners.length} apps: run this check as master before the handover, or as the foundation's owner after)`, false);
+  } else {
+    // The three seed rows against the code, with the code cut to the doorway migrations the ledger says ran.
+    const drift = ledgerReadable ? seedDrift(map, withoutDoorways(codeMap, gone)) : [];
+    c.expect(`the app list comes from foundation.apps (${owners.length} apps), and its seed rows match the code map${ledgerReadable ? '' : ' (not compared with the code: the ledger below is unreadable)'}${drift.length ? `; wrong: ${drift.join('; ')}` : ''}`,
+      owners.length > 0 && drift.length === 0);
+  }
+  // No two apps own the same schema (an overlap would let one app's migrations change another's).
+  const schemaOwners = new Map<string, string[]>();
+  for (const o of owners) for (const sc of map.schemas[o] ?? []) schemaOwners.set(sc, [...(schemaOwners.get(sc) ?? []), o]);
+  const overlaps = [...schemaOwners].filter(([, who]) => who.length > 1).map(([sc, who]) => `${sc}: ${who.join(' and ')}`);
+  c.expect(`no app's schemas overlap another's (${schemaOwners.size} schemas of ${owners.length} apps${overlaps.length ? `; wrong: ${overlaps.join('; ')}` : ''})`, schemaOwners.size > 0 && overlaps.length === 0);
+  if (opts.policies) {
+    // Each app's policy (what its migration gate lets it change) must own exactly the schemas the app list gives it.
+    const off: string[] = [];
+    for (const [app, policy] of Object.entries(opts.policies)) {
+      const own = [...policy.own].map((x) => x.toLowerCase()).sort().join(','), listed = [...(map.schemas[app] ?? [])].sort().join(',');
+      if (!(app in map.schemas)) off.push(`${app}: not in the app list`);
+      else if (own !== listed) off.push(`${app}: its policy owns [${own}], the app list gives it [${listed}]`);
+    }
+    c.expect(`each app's migration policy owns exactly the schemas the app list gives it (${Object.keys(opts.policies).length} policies${off.length ? `; wrong: ${off.join('; ')}` : ''})`, Object.keys(opts.policies).length > 0 && off.length === 0);
+  }
+
   // 1. Owners as mapped: every object of every entry is owned by that entry's <owner>_owner.
   let entries = 0, objects = 0, owned = 0, notOwned = 0;
   const wrong: string[] = [], setUpWrong: string[] = [];
-  for (const o of OWNERS) {
+  for (const o of owners) {
     const want = `${o}_owner`;
     const lookups: [string, string, unknown[]][] = [
-      ...map.schemas[o].map((s) => [`schema ${s}`, `
+      ...(map.schemas[o] ?? []).map((s) => [`schema ${s}`, `
         select pg_get_userbyid(nspowner) as owner from pg_namespace where nspname = $1
         union all select pg_get_userbyid(c.relowner) from pg_class c where c.relnamespace = to_regnamespace($1)
           and c.relkind in ('r','p','v','m','f','S') and ${NOT_EXT('pg_class', 'c.oid')}
         union all select pg_get_userbyid(p.proowner) from pg_proc p where p.pronamespace = to_regnamespace($1) and ${NOT_EXT('pg_proc', 'p.oid')}`, [s]] as [string, string, unknown[]]),
-      ...map.publicObjects[o].map((n) => [`public.${n}`, `
+      ...(map.publicObjects[o] ?? []).map((n) => [`public.${n}`, `
         select pg_get_userbyid(c.relowner) as owner from pg_class c where c.relnamespace = 'public'::regnamespace and c.relname = $1 and c.relkind in ('r','p','v','m','f','S')
         union all select pg_get_userbyid(p.proowner) from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = $1`, [n]] as [string, string, unknown[]]),
     ];
@@ -96,15 +158,15 @@ export async function checkMigrationSafety(db: pg.Client, map: OwnershipMap, opt
     inPublic.length > 0 && strays.length === 0);
 
   // 2. The owner roles: no login, no row-rule skipping, no superuser, no role creation (and none of the other powers).
-  const ownerRoles = await rows(`select rolname, rolcanlogin, rolbypassrls, rolsuper, rolcreaterole, rolcreatedb, rolreplication, rolinherit from pg_roles where rolname = any($1)`, [OWNERS.map((o) => `${o}_owner`)]);
+  const ownerRoles = await rows(`select rolname, rolcanlogin, rolbypassrls, rolsuper, rolcreaterole, rolcreatedb, rolreplication, rolinherit from pg_roles where rolname = any($1)`, [owners.map((o) => `${o}_owner`)]);
   const badOwners = ownerRoles.filter((r) => r.rolcanlogin || r.rolbypassrls || r.rolsuper || r.rolcreaterole || r.rolcreatedb || r.rolreplication || r.rolinherit)
     .map((r) => `${r.rolname}: ${['rolcanlogin', 'rolbypassrls', 'rolsuper', 'rolcreaterole', 'rolcreatedb', 'rolreplication', 'rolinherit'].filter((k) => r[k]).join(', ')}`);
-  c.expect(`each owner role: no login, no row-rule skipping, no superuser, no role creation (${ownerRoles.length}/${OWNERS.length} found${badOwners.length ? `; wrong: ${badOwners.join('; ')}` : ''})`,
-    ownerRoles.length === OWNERS.length && badOwners.length === 0);
+  c.expect(`each owner role: no login, no row-rule skipping, no superuser, no role creation (${ownerRoles.length}/${owners.length} found${badOwners.length ? `; wrong: ${badOwners.join('; ')}` : ''})`,
+    ownerRoles.length === owners.length && badOwners.length === 0);
 
   // 3. The deploy logins: login, no rights of their own, a member of exactly their owner.
   const deployProblems: string[] = [];
-  const deployRoles = await rows(`select rolname, rolcanlogin, rolbypassrls, rolsuper, rolcreaterole, rolcreatedb, rolreplication from pg_roles where rolname = any($1)`, [OWNERS.map((o) => `${o}_deploy`)]);
+  const deployRoles = await rows(`select rolname, rolcanlogin, rolbypassrls, rolsuper, rolcreaterole, rolcreatedb, rolreplication from pg_roles where rolname = any($1)`, [owners.map((o) => `${o}_deploy`)]);
   for (const r of deployRoles) {
     const own = r.rolname.replace(/_deploy$/, '_owner');
     if (!r.rolcanlogin) deployProblems.push(`${r.rolname}: no login`);
@@ -119,10 +181,10 @@ export async function checkMigrationSafety(db: pg.Client, map: OwnershipMap, opt
       + (select count(*) from pg_namespace where nspowner = u.oid) as n from pg_roles u where u.rolname = $1`, [r.rolname]))[0].n);
     if (owned) deployProblems.push(`${r.rolname}: owns ${owned} object(s)`);
   }
-  const deployGrants = await rows(`${ACL_ROWS} where r.rolname = any($1)`, [OWNERS.map((o) => `${o}_deploy`)]);
+  const deployGrants = await rows(`${ACL_ROWS} where r.rolname = any($1)`, [owners.map((o) => `${o}_deploy`)]);
   if (deployGrants.length) deployProblems.push(`${deployGrants.length} grant(s) to a deploy login (${deployGrants.slice(0, 2).map((g) => `${g.grantee} ${g.priv} on ${g.obj}`).join('; ')})`);
-  c.expect(`each deploy login: login, no rights of its own, a member of exactly its owner (${deployRoles.length}/${OWNERS.length} found${deployProblems.length ? `; wrong: ${deployProblems.join('; ')}` : ''})`,
-    deployRoles.length === OWNERS.length && deployProblems.length === 0);
+  c.expect(`each deploy login: login, no rights of its own, a member of exactly its owner (${deployRoles.length}/${owners.length} found${deployProblems.length ? `; wrong: ${deployProblems.join('; ')}` : ''})`,
+    deployRoles.length === owners.length && deployProblems.length === 0);
 
   // 4. The bridges are exactly the listed ones. Missing: the listed right isn't held. Extra: an app owner (or, in
   // the foundation's schema, master) holds a right on something it doesn't own that isn't listed.
@@ -130,27 +192,17 @@ export async function checkMigrationSafety(db: pg.Client, map: OwnershipMap, opt
   // foundation's ledger says 0006 ran (after L2). A bridge held early or half-held is an extra or a missing one.
   // 0007's bridges are listed once the ledger says 0007 ran, at any stage: live, it runs after the handover (L3). 0008's
   // likewise, once the ledger says 0008 ran.
-  const led = map.ledgers.foundation;
-  if (!/^[a-z_]+\.[a-z_]+$/.test(led)) throw new Error('migration-safety: the foundation ledger name is not a plain schema.table');
-  // The ledger is read at every stage, and after the handover it belongs to foundation_owner: a login with no right
-  // to read it must get a red line, never a thrown error that stops the check (a failed query would also poison the
-  // surrounding transaction). So the right is asked about first, from the catalog.
-  // (looked up by name in the catalog, not by to_regclass, which answers "none" for a schema the login can't enter)
-  const ledgerReadable = (await rows(`select coalesce(bool_or(has_schema_privilege(n.oid, 'usage') and has_table_privilege(c.oid, 'select')), true) as ok
-    from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = split_part($1, '.', 1) and c.relname = split_part($1, '.', 2)`, [led]))[0].ok === true;
-  const ledgerHas = async (file: string) => ledgerReadable && (await rows(`select to_regclass($1) is not null as there`, [led]))[0].there === true
-    && (await rows(`select 1 from ${led} where filename = $1`, [file])).length > 0;
   if (!ledgerReadable) c.expect(`the foundation's ledger can't be read by this login, so the applied migrations are unknown (${led}: run this check as master before the handover, or as the foundation's owner after)`, false);
   const applied0006 = stage === 'set-up' ? await ledgerHas(BRIDGES_0006_FILE) : true;
   const applied0007 = await ledgerHas(BRIDGES_0007_FILE);
   const applied0008 = await ledgerHas(BRIDGES_0008_FILE);
-  const later = new Set([...BRIDGES_0007, ...BRIDGES_0008].map(key));
-  const listed = [...(stage === 'set-up' ? [...SETUP_BRIDGES, ...(applied0006 ? BRIDGES_0006 : [])] : BRIDGES.filter((b) => !later.has(key(b)))),
-    ...(applied0007 ? BRIDGES_0007 : []), ...(applied0008 ? BRIDGES_0008 : [])];
+  const st = bridgeStages(map);
+  const listed = [...(stage === 'set-up' ? [...st.setup, ...(applied0006 ? st.b0006 : [])] : [...st.setup, ...st.b0006, ...st.handover]),
+    ...(applied0007 ? st.b0007 : []), ...(applied0008 ? st.b0008 : [])];
   const want = new Set(listed.map(key));
   // Missing means no EXPLICIT entry for the named grantee (or it owns the thing): has_*_privilege would be
   // satisfied through PUBLIC or another membership and hide a missing grant.
-  const explicit = new Set((await rows(`${ACL_ROWS} where r.rolname = any($1)`, [[...new Set(BRIDGES.map((b) => b.grantee))]]))
+  const explicit = new Set((await rows(`${ACL_ROWS} where r.rolname = any($1)`, [[...new Set(Object.values(st).flat().map((b) => b.grantee))]]))
     .map((g) => `${g.grantee} ${String(g.priv).toLowerCase()} on ${g.kind} ${g.obj}`));
   const missing: string[] = [];
   for (const b of listed) {
@@ -166,7 +218,7 @@ export async function checkMigrationSafety(db: pg.Client, map: OwnershipMap, opt
   }
   // SUNSET(leaving-supabase): the check names the master role postgres, which Supabase calls its master (register entry 4).
   const held = await rows(`${ACL_ROWS} where r.rolname = any($1) and a.owner <> x.grantee and a.schema not in ('pg_catalog', 'information_schema')
-    and (r.rolname <> 'postgres' or a.schema = 'foundation')`, [['palimpath_owner', 'vehiclecomparo_owner', 'postgres']]);
+    and (r.rolname <> 'postgres' or a.schema = 'foundation')`, [[...appOwners(map), 'postgres']]);
   const extra = held.map((g) => `${g.grantee} ${String(g.priv).toLowerCase()} on ${g.kind} ${g.obj}`).filter((k) => !want.has(k));
   c.expect(`the bridges are exactly the ${listed.length} listed${stage === 'set-up' ? ` for now (setup's${applied0006 ? ' and 0006\'s' : ', 0006\'s not applied yet'}; the handover adds the rest)` : ''}${applied0007 ? ', 0007\'s included' : ', 0007\'s not applied yet'}${applied0008 ? ', 0008\'s included' : ', 0008\'s not applied yet'} (${held.length} grants to app owners seen; ${missing.length} missing${missing.length ? `: ${missing.slice(0, 3).join('; ')}` : ''}; ${extra.length} extra${extra.length ? `: ${extra.slice(0, 3).join('; ')}` : ''})`,
     listed.length > 0 && held.length > 0 && missing.length === 0 && extra.length === 0);
@@ -174,7 +226,7 @@ export async function checkMigrationSafety(db: pg.Client, map: OwnershipMap, opt
   // 5. "New functions start locked" holds for each owner: its default function rights give nothing to everyone
   // (PUBLIC) or to the API roles. Read from the catalog: the default is what makes a function it creates locked.
   const defaultsBad: string[] = [];
-  for (const o of OWNERS) {
+  for (const o of owners) {
     const d = await rows(`select d.defaclnamespace = 0 as global, coalesce(n.nspname, '') as schema,
         (select string_agg(coalesce(g.rolname, 'PUBLIC'), ', ') from aclexplode(d.defaclacl) x left join pg_roles g on g.oid = x.grantee
           where x.grantee <> d.defaclrole and (x.grantee = 0 or g.rolname = any($2))) as open_to
@@ -184,7 +236,7 @@ export async function checkMigrationSafety(db: pg.Client, map: OwnershipMap, opt
     if (!d.some((r) => r.global)) defaultsBad.push(`${o}_owner: no default set`);
     for (const r of d) if (r.open_to) defaultsBad.push(`${o}_owner: new functions${r.global ? '' : ` in ${r.schema}`} open to ${r.open_to}`);
   }
-  c.expect(`new functions start locked for each owner role (${OWNERS.length - defaultsBad.length}/${OWNERS.length}${defaultsBad.length ? `; wrong: ${defaultsBad.join('; ')}` : ''})`, defaultsBad.length === 0);
+  c.expect(`new functions start locked for each owner role (${owners.length - defaultsBad.length}/${owners.length}${defaultsBad.length ? `; wrong: ${defaultsBad.join('; ')}` : ''})`, defaultsBad.length === 0);
 
   // SUNSET(leaving-supabase): probes supabase_auth_admin, Supabase's sign-in service account (register entry 7).
   // 6. The sign-up hook's grant to Supabase's sign-in service survived the handover (Postgres keeps grants through
@@ -219,13 +271,13 @@ export async function checkMigrationSafety(db: pg.Client, map: OwnershipMap, opt
   // 8. Each ledger has its fingerprint and who-applied-it columns.
   const noCols: string[] = [];
   let ledgers = 0;
-  for (const o of OWNERS) {
+  for (const o of owners) {
     const [schema, table] = map.ledgers[o].split('.');
     const cols = (await rows(`select attname from pg_attribute where attrelid = to_regclass($1) and attname = any('{fingerprint,applied_by}') and not attisdropped`, [`${schema}.${table}`])).map((r) => r.attname);
     ledgers++;
     for (const col of ['fingerprint', 'applied_by']) if (!cols.includes(col)) noCols.push(`${map.ledgers[o]} lacks ${col}`);
   }
-  c.expect(`each of the ${ledgers} ledgers has fingerprint and applied_by${noCols.length ? ` (wrong: ${noCols.join('; ')})` : ''}`, ledgers === OWNERS.length && noCols.length === 0);
+  c.expect(`each of the ${ledgers} ledgers has fingerprint and applied_by${noCols.length ? ` (wrong: ${noCols.join('; ')})` : ''}`, ledgers === owners.length && noCols.length === 0);
 
   return c.result(CHECK_NAME);
 }
@@ -244,7 +296,7 @@ export const PUBLIC_OBJECTS_SQL = `
       and (t.typtype in ('e', 'd', 'r') or (t.typtype = 'c' and (select relkind from pg_class where oid = t.typrelid) = 'c')) and ${NOT_EXT('pg_type', 't.oid')}`;
 // SUNSET(leaving-supabase): master is the role named postgres (register entry 4).
 export function unmappedMasterObjects(objects: PublicObject[], map: OwnershipMap): string[] {
-  const mapped = new Set(OWNERS.flatMap((o) => map.publicObjects[o]));
+  const mapped = new Set(ownersOf(map).flatMap((o) => map.publicObjects[o]));
   return objects.filter((x) => x.owner === 'postgres' && !mapped.has(x.name)).map((x) => `${x.kind} public.${x.name}`).sort();
 }
 

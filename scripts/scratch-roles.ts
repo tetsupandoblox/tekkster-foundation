@@ -1,7 +1,9 @@
 // db:roles on scratch (migration-safety Task 4, Step 5): setup, handover and undo over the WHOLE ownership map,
-// then what the handover must leave true. Called by scripts/test-scratch.ts after the foundation is installed and
-// setup has run once (0006 needs it), inside its one rolled-back transaction. Everything here is in a savepoint
-// that is rolled back at the end, so the tests after it still see the database as master owns it.
+// then what the handover must leave true. Called by scripts/test-scratch.ts after the foundation is installed (all of
+// 0001-0009, since Ostiarch Task 4: the app list is read from foundation.apps, which exists from 0007) and setup has
+// run once (0006 needs it), inside its one rolled-back transaction, with the Supabase-style default privileges in force.
+// Everything here is in a savepoint that is rolled back at the end, so the tests after it still see the database as
+// master owns it.
 //
 // Stand-ins: neither app exists on an empty database, so every map entry they own is made here first, as master
 // (who owns them today, live). Each is a stand-in, not the app's real object:
@@ -18,7 +20,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type pg from 'pg';
-import { describeDbError, DOORWAYS_0007, DOORWAYS_0008, DOORWAYS_0009, handoverSql, OWNERS, OWNERSHIP, setupSql, undoSql, type Owner, type OwnershipMap } from '../src/db/index';
+import { describeDbError, handoverSql, OWNERS, OWNERSHIP, ownersOf, setupSql, undoSql, type Owner, type OwnershipMap } from '../src/db/index';
 import { checkMigrationSafety } from '../src/checks/migration-safety';
 import { recordInstalledVersion } from '../src/db/migrate';
 import { FOUNDATION_LEDGER } from '../src/db/foundation-run';
@@ -29,10 +31,10 @@ type Expect = (label: string, pass: boolean) => void;
 const ROLES = OWNERS.flatMap((o) => [`${o}_owner`, `${o}_deploy`]);
 // The schemas Step 5 says nothing in may be master's (foundation_signin is master's by design: checked apart).
 const HANDED_SCHEMAS = ['foundation', 'palimpath', 'palimpath_ops', 'ops'];
-const ALL_PUBLIC = (map: OwnershipMap) => OWNERS.flatMap((o) => map.publicObjects[o]);
+const ALL_PUBLIC = (map: OwnershipMap) => ownersOf(map).flatMap((o) => map.publicObjects[o]);
 const TRIGGER_FUNCS = new Set(['log_value_change', 'stamp_author', 'guard_human_edits', 'check_one_owner', 'guard_members']);
 
-async function standIns(db: pg.Client) {
+export async function standIns(db: pg.Client) {
   await db.query(`create schema if not exists palimpath`);
   await db.query(`create type palimpath.kind as enum ('ruin', 'city')`);
   await db.query(`create domain palimpath.year as int check (value between -10000 and 3000)`);
@@ -110,7 +112,7 @@ async function stateOf(db: pg.Client, map: OwnershipMap): Promise<string> {
 async function ownerProblems(db: pg.Client, map: OwnershipMap, ownerOf: (o: Owner) => string) {
   const wrong: string[] = [];
   let entries = 0, objects = 0;
-  for (const o of OWNERS) {
+  for (const o of ownersOf(map)) {
     const want = ownerOf(o);
     for (const s of map.schemas[o]) {
       entries++;
@@ -176,14 +178,14 @@ async function ledgerRights(db: pg.Client): Promise<string[]> {
   return missing;
 }
 
-const MAP_ENTRIES = (map: OwnershipMap) => OWNERS.reduce((n, o) => n + map.schemas[o].length + map.publicObjects[o].length, 0);
+const MAP_ENTRIES = (map: OwnershipMap) => ownersOf(map).reduce((n, o) => n + map.schemas[o].length + map.publicObjects[o].length, 0);
 const run = async (db: pg.Client, sqls: string[]) => { for (const s of sqls) await db.query(s); };
 
 // Task 5: after setup and handover the migration-safety check is green; then each sabotage, one at a time in a
 // savepoint, turns exactly its own line red (the other lines stay green).
 async function safetyCheckRehearsal(db: pg.Client, map: OwnershipMap, expect: Expect): Promise<void> {
   const green = await checkMigrationSafety(db, map);
-  expect(`the migration-safety check is green after setup and the handover (${green.lines.length} lines${green.ok ? '' : `: ${green.lines.filter((l) => l.startsWith('❌')).join(' | ')}`})`, green.ok && green.lines.length === 10);
+  expect(`the migration-safety check is green after setup and the handover (${green.lines.length} lines${green.ok ? '' : `: ${green.lines.filter((l) => l.startsWith('❌')).join(' | ')}`})`, green.ok && green.lines.length === 12);
   const sabotages: [string, string[], RegExp][] = [
     ['palimpath_owner given bypassrls', ['alter role palimpath_owner bypassrls'], /each owner role/],
     ['select on foundation.members granted to vehiclecomparo_owner', ['set role foundation_owner', 'grant select on foundation.members to vehiclecomparo_owner', 'reset role'], /the bridges are exactly/],
@@ -220,10 +222,9 @@ async function safetyCheckRehearsal(db: pg.Client, map: OwnershipMap, expect: Ex
   }
 }
 
-export async function rolesRehearsal(db: pg.Client, expect: Expect): Promise<void> {
-  // The whole map as it stood at L3 (0001–0006): this rehearsal runs before 0007, so 0007's, 0008's and 0009's doorways aren't there yet.
-  // (scripts/test-scratch.ts's block access0007 rehearses the handover of the foundation's part with them.)
-  const map: OwnershipMap = { ...OWNERSHIP, publicObjects: { ...OWNERSHIP.publicObjects, foundation: OWNERSHIP.publicObjects.foundation.filter((n) => !DOORWAYS_0007.includes(n) && !DOORWAYS_0008.includes(n) && !DOORWAYS_0009.includes(n)) } };
+// map: the whole ownership map as loadOwnership reads it from foundation.apps (this rehearsal runs on 0001-0009, the
+// table's own content: 0007's, 0008's and 0009's doorways are in it).
+export async function rolesRehearsal(db: pg.Client, expect: Expect, map: OwnershipMap): Promise<void> {
   const total = MAP_ENTRIES(map);
   await db.query('savepoint fullmap');
   try {
@@ -235,7 +236,7 @@ export async function rolesRehearsal(db: pg.Client, expect: Expect): Promise<voi
 
     // Setup ran once already (0006 needed it). The second run changes nothing.
     const once = await stateOf(db, map);
-    await run(db, setupSql());
+    await run(db, setupSql(map, { standardBridges: true }));
     expect('db:roles setup run a second time changes nothing (roles, memberships, schema owners and rights, objects, defaults, ledgers)', once === await stateOf(db, map));
 
     const before = await ownerProblems(db, map, () => 'postgres');
@@ -252,8 +253,9 @@ export async function rolesRehearsal(db: pg.Client, expect: Expect): Promise<voi
     // The stage between the live steps (spec §8): roles set up, 0006 applied, nothing handed over yet. The check is green
     // (ownership says "not handed over yet"), and each of these turns exactly its own line red.
     const pre = await checkMigrationSafety(db, map);
-    expect(`between L2 and L3 (set up, 0006 applied, not handed over) the migration-safety check is green with 10 lines (${pre.lines.length} lines${pre.ok ? '' : `: ${pre.lines.filter((l) => l.startsWith('❌')).join(' | ')}`})`,
-      pre.ok && pre.lines.length === 10 && /extensions are the recorded ones/.test(pre.lines[0]) && /not handed over yet/.test(pre.lines[1]) && /for now \(setup's and 0006's/.test(pre.lines.find((l) => /the bridges/.test(l)) ?? ''));
+    // (Since Ostiarch Task 4 this runs on 0001-0009, so the app-list and overlap lines make it 12 lines, and the bridges line says 0007's and 0008's are included.)
+    expect(`between L2 and L3 (set up, 0006 applied, not handed over) the migration-safety check is green with 12 lines (${pre.lines.length} lines${pre.ok ? '' : `: ${pre.lines.filter((l) => l.startsWith('❌')).join(' | ')}`})`,
+      pre.ok && pre.lines.length === 12 && /extensions are the recorded ones/.test(pre.lines[0]) && /app list comes from foundation\.apps \(3 apps\)/.test(pre.lines[1]) && pre.lines.some((l) => /not handed over yet/.test(l)) && /for now \(setup's and 0006's/.test(pre.lines.find((l) => /the bridges/.test(l)) ?? ''));
     const preSabotages: [string, string[], RegExp, boolean?][] = [
       // A half handover is red on the ownership line, naming that it is half done (the bridges line is red too: the rest of the handover's bridges are missing).
       ['a half handover (one function handed to its owner role, the rest still master\'s)', ['alter function public.keepalive() owner to vehiclecomparo_owner'], /every map entry is owned.*half done/, false],
@@ -300,7 +302,7 @@ export async function rolesRehearsal(db: pg.Client, expect: Expect): Promise<voi
       halfway.wrong.length > 0 && second.entries === total && second.objects > total && second.wrong.length === 0 && again === handed);
     await run(db, handoverSql(map));
     expect('a second handover changes nothing', again === await stateOf(db, map));
-    await run(db, setupSql());
+    await run(db, setupSql(map, { standardBridges: true }));
     expect('setup after the handover changes nothing (roles, memberships, schema owners and rights, objects, defaults, ledgers)', again === await stateOf(db, map));
     // Task 5: the migration-safety check, on the state just rehearsed (setup + handover, stand-ins in place).
     await safetyCheckRehearsal(db, map, expect);

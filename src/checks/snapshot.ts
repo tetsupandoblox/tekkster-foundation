@@ -156,8 +156,18 @@ export async function addSnapshotWorld(db: pg.Client, people: SnapshotPeople): P
   await db.query('grant select on foundation.members to service_role');
   const subs: Record<string, string> = {};
   for (const p of PERSON) subs[p] = await addMadeUpSignIn(db, people[p]);
+  // From 0007 on, members.role is a read-only copy of the person's foundation square (an insert may only say "member"), so
+  // the owner and the admin are given their squares instead, and the copy follows. Before 0007 the role is written directly.
+  const hasSquares = (await db.query(`select to_regclass('foundation.role_assignments') is not null as t`)).rows[0].t as boolean;
   for (const [p, role] of [['owner', 'owner'], ['admin', 'admin'], ['member', 'member']] as const)
-    await db.query(`insert into foundation.members (email, name, role) values ($1, $2, $3)`, [people[p], `Made-up ${p}`, role]);
+    await db.query(`insert into foundation.members (email, name, role) values ($1, $2, $3)`, [people[p], `Made-up ${p}`, hasSquares ? 'member' : role]);
+  if (hasSquares) {
+    // One App owner per app (the unique index): this world has one owner, its own, so any other is set aside in this world.
+    await db.query(`delete from foundation.role_assignments where app = 'foundation' and role = 'app_owner'`);
+    // The member holds a square too: an Admin reads the guest-list rows of people who have a role in an app the Admin manages.
+    for (const [p, role] of [['owner', 'app_owner'], ['admin', 'admin'], ['member', 'member']] as const)
+      await db.query(`insert into foundation.role_assignments (member_id, app, role) select id, 'foundation', $2 from foundation.members where email = $1`, [people[p], role]);
+  }
   const memberId = (await db.query('select id from foundation.members where email = $1', [people.member])).rows[0].id as string;
   await db.query(`insert into auth.identities (provider_id, user_id, identity_data, provider, last_sign_in_at, created_at, updated_at)
     values ($1, $2, $3, 'azure', now(), now() + interval '1 hour', now())`,

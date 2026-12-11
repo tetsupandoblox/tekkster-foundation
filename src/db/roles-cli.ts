@@ -20,8 +20,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createInterface } from 'node:readline/promises';
 import type pg from 'pg';
 import { OWNERSHIP } from '../../db/roles/ownership';
+import { loadOwnership } from './ownership-source';
 import { connectTo, describeDbError, envValue, FOUNDATION_DIR } from './connect';
-import { appOwnerOfPackage, confirmLiveProblem, deployAddress, fingerprintFolderProblem, fingerprintRows, gitDriftProblem, handoverSql, LEDGER_OWNER_SQL, LIVE_LOCK_TIMEOUT, newPasswordProblem, onSupabaseProblem, parseRolesArgs, passwordSql, ROLES_ISOLATION, runAsOneTransaction, setupSql, undoSql, type Owner, type RolesArgs } from './roles';
+import { appOwnerOfPackage, confirmLiveProblem, deployAddress, fingerprintFolderProblem, fingerprintRows, gitDriftProblem, handoverSql, LEDGER_OWNER_SQL, LIVE_LOCK_TIMEOUT, newPasswordProblem, onSupabaseProblem, ownersOf, parseRolesArgs, passwordSql, ROLES_ISOLATION, runAsOneTransaction, setupSql, undoSql, type Owner, type RolesArgs } from './roles';
 import { liveTargetProblem, openScratch } from './scratch';
 import { suitesProblem, verifyHandover, type HandoverSuite, type SnapshotFn } from './verified-handover';
 
@@ -69,24 +70,35 @@ export interface CommandOptions {
 
 async function statementsFor(args: RolesArgs, db: pg.Client, o: CommandOptions): Promise<{ sql: string[]; params?: unknown[][]; secret?: string }> {
   switch (args.command) {
-    case 'setup': return { sql: setupSql() };
-    case 'handover': {
-      // Inside the transaction, before the real statements: the trial handovers and their before-and-after probes.
-      const lines = await verifyHandover(db, { map: OWNERSHIP, suites: o.suites ?? [], showValues: args.scratch, snapshotFn: o.snapshotFn });
-      o.notes?.push(...lines);
-      return { sql: handoverSql(OWNERSHIP) };
+    // The app list: foundation.apps once 0007 is applied (so a fourth app is handled like the first three), else the code
+    // map (live, until 0007 is applied). Read inside the command's own transaction, so the plan and the data agree.
+    case 'setup': {
+      const { map, source } = await loadOwnership(db);
+      return { sql: setupSql(map, { standardBridges: source === 'table' }) };
     }
-    case 'undo': return { sql: undoSql(OWNERSHIP) };
+    case 'handover': {
+      const { map } = await loadOwnership(db);
+      // The offline check (before connecting) saw only the code's apps: the table may name more.
+      const missing = suitesProblem(map, o.suites ?? []);
+      if (missing) throw new Error(`handover refused, nothing written: ${missing}`);
+      // Inside the transaction, before the real statements: the trial handovers and their before-and-after probes.
+      const lines = await verifyHandover(db, { map, suites: o.suites ?? [], showValues: args.scratch, snapshotFn: o.snapshotFn });
+      o.notes?.push(...lines);
+      return { sql: handoverSql(map) };
+    }
+    case 'undo': return { sql: undoSql((await loadOwnership(db)).map) };
     case 'new-password': {
       const secret = randomBytes(32).toString('hex');
-      return { sql: [passwordSql(args.role, secret)], secret };
+      return { sql: [passwordSql(args.role, secret, ownersOf((await loadOwnership(db)).map))], secret };
     }
     case 'fingerprint': {
       const wrongFolder = fingerprintFolderProblem(args.owner, o.cwdPackage);
       if (wrongFolder) throw new Error(wrongFolder);
       const drift = gitDriftProblem(dirOf(args.owner), o.git ?? runGit);
       if (drift) throw new Error(drift);
-      const ledger = OWNERSHIP.ledgers[args.owner];
+      const { map } = await loadOwnership(db);
+      const ledger = map.ledgers[args.owner];
+      if (!ledger) throw new Error(`${args.owner} is not one of the apps (${ownersOf(map).join(', ')})`);
       // After the handover the ledger is the owner's (master no longer has rights on it): act as the owner.
       const owner = (await db.query(LEDGER_OWNER_SQL, ledger.split('.'))).rows[0]?.o as string | undefined;
       if (!owner) throw new Error(`${ledger} doesn't exist: run db:roles setup first`);
@@ -128,7 +140,7 @@ async function confirmLive(command: string): Promise<boolean> {
 }
 
 async function main() {
-  const args = parseRolesArgs(process.argv.slice(2));
+  const args = parseRolesArgs(process.argv.slice(2), { anyApp: true });
   if ('problem' in args) { console.error(`❌ ${args.problem}`); process.exitCode = 1; return; }
 
   // Everything that can be refused without the database is refused before connecting (and before asking go).
