@@ -119,7 +119,7 @@ test('I2: the suites needed: the foundation always; each app with entries in the
 });
 
 test("I2: the live map without both apps' probes is refused, naming the missing app and the command", () => {
-  assert.match(suitesProblem(OWNERSHIP, [suite('foundation')])!, /palimpath and vehiclecomparo were not given.*handover \. \.\.\/MapsInteractiveFun/);
+  assert.match(suitesProblem(OWNERSHIP, [suite('foundation')])!, /palimpath and vehiclecomparo were not given.*handover \. \.\.\/<another app's folder>/);
   assert.match(suitesProblem(OWNERSHIP, [suite('foundation'), suite('vehiclecomparo')])!, /palimpath were not given/);
   assert.match(suitesProblem(OWNERSHIP, [...ALL3, suite('palimpath')])!, /given twice/);
   assert.match(suitesProblem(OWNERSHIP, [suite('foundation'), suite('palimpath', { probes: [] }), suite('vehiclecomparo')])!, /no probes/);

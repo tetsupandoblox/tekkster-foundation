@@ -5,12 +5,12 @@ import { readFileSync } from 'node:fs';
 import { addMadeUpSignIn, applyFoundationMigrations, DOORWAYS_0007, DOORWAYS_0008, DOORWAYS_0009, handoverSql, loadOwnership, onSupabaseProblem, openScratch, OWNERS, OWNERSHIP, PUBLIC_WRAPPERS, setupSql, undoSql } from '../src/db/index';
 import { checkMigrationSafety } from '../src/checks/migration-safety';
 import { rolesRehearsal } from './scratch-roles';
-import { snapshotRehearsal } from './scratch-snapshot';
+import { coverageAt0006, snapshotRehearsal } from './scratch-snapshot';
 import { isolationOnScratch } from './scratch-isolation';
 import { change0008 } from './scratch-change0008';
 import { reads0009 } from './scratch-reads0009';
 import { defaultsInForce, supabaseDefaultsSql } from './scratch-defaults';
-import { ownershipAt0006, ownershipFromTable, tableEqualsCodeAt0007 } from './scratch-ownership';
+import { fourthAppAfterHandover, ownershipAt0006, ownershipFromTable, tableEqualsCodeAt0007 } from './scratch-ownership';
 import { addSnapshotWorld, checkFoundationDatabase, checkFoundationIdentity, checkSnapshotCoverage, FOUNDATION_PROBES, snapshot, snapshotCoverage, snapshotDiff, type CheckResult, type Probe } from '../src/checks/index';
 
 const VERSION = JSON.parse(readFileSync('package.json', 'utf8')).version as string;
@@ -403,7 +403,7 @@ async function main() {
     // foundation.apps, which exists only from 0007. What stays here is the 0006-only proof: live sits at 0006 until the
     // owner applies 0007, so the migration-safety check must be green on a database that old, reading the app list from code.
     // The security-definer functions 0006 had (the snapshot rehearsal's coverage claim is about these):
-    const definersAt0006 = (await snapshotCoverage(db, [])).found;
+    const definersAt0006 = await coverageAt0006(db, expect);
     await ownershipAt0006(db, expect);
 
     // The private guest list (0.4.0): an email is seen only by its owner and by the people who manage the list.
@@ -924,6 +924,7 @@ async function main() {
       // Task 6 — the before-and-after behaviour snapshot (scripts/scratch-snapshot.ts).
       await snapshotRehearsal(db, expect, definersAt0006);
       await ownershipFromTable(db, expect);
+      await fourthAppAfterHandover(db, expect);
     }
 
     // ── change0008: the one change path, the chained log, and declare() (Ostiarch phase 1, Task 2) ──────────────

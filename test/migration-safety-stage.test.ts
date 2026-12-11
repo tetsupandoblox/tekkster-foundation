@@ -52,7 +52,7 @@ test("0008's bridges: execute on foundation.declare for both app owners, nothing
   for (const b of BRIDGES_0008) assert.ok(!earlier.has(key(b)), `${key(b)} is in two groups`);
 });
 
-test('no owner or deploy role at all: the extensions line, then one green line saying so, and nothing else is read', async () => {
+test('no owner or deploy role at all: the extensions line, then one green line saying so, and nothing else is read (only the app list state and the role count)', async () => {
   const asked: string[] = [];
   const fake = { query: async (sql: string) => { asked.push(sql); return { rows: /pg_extension/.test(sql) ? RECORDED_EXTENSIONS : [{ n: '0' }] }; } };
   const r = await checkMigrationSafety(fake as never, OWNERSHIP);
@@ -60,5 +60,23 @@ test('no owner or deploy role at all: the extensions line, then one green line s
   assert.equal(r.lines.length, 2);
   assert.match(r.lines[0], /extensions are the recorded ones/);
   assert.match(r.lines[1], /not set up yet/);
-  assert.equal(asked.length, 2);
+  assert.equal(asked.length, 3);
+});
+
+test("\"not set up yet\" is judged against the loaded app list: a fourth app's roles count, so the check goes on to judge the database", async () => {
+  // Only filemakerclone's roles exist (a made-up fourth app); the three seed apps' do not. The stub stops the run as soon as
+  // the check asks for anything after the role count: reaching that stop proves it did not call the database "not set up".
+  const asked: string[] = [];
+  const fake = { query: async (sql: string, params?: unknown[]) => {
+    asked.push(sql);
+    if (/pg_extension/.test(sql)) return { rows: RECORDED_EXTENSIONS };
+    if (/c\.relname = 'apps'/.test(sql)) return { rows: [{ there: 1, readable: true }] };
+    if (/from foundation\.apps/.test(sql)) return { rows: [
+      { id: 'foundation', schemas: ['foundation'], public_objects: [], ledger: 'foundation.applied_migrations' },
+      { id: 'filemakerclone', schemas: ['filemakerclone'], public_objects: [], ledger: 'filemakerclone.applied_migrations' }] };
+    if (/from pg_roles/.test(sql)) return { rows: [{ n: String(((params?.[0] as string[]) ?? []).filter((r) => r === 'filemakerclone_owner').length) }] };
+    throw new Error('STOP: asked past the role count');
+  } };
+  await assert.rejects(checkMigrationSafety(fake as never, OWNERSHIP), /STOP: asked past the role count/);
+  assert.ok(asked.some((q) => /from pg_roles/.test(q)));
 });

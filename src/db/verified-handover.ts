@@ -63,7 +63,7 @@ export function suitesProblem(map: OwnershipMap, suites: HandoverSuite[]): strin
   if (twice.length) return `the probes of ${twice.join(', ')} were given twice: name each app's folder once`;
   // The foundation's own suite is built in (verifyHandover adds it): only the apps' must be given.
   const missing = requiredSuiteOwners(map).filter((o) => o !== 'foundation' && !seen.has(o));
-  if (missing.length) return `the handover checks every app it moves, and the probes of ${missing.join(' and ')} were not given: run it from VehicleComparo's folder as  npm run db:roles -- handover . ../MapsInteractiveFun`;
+  if (missing.length) return `the handover checks every app it moves, and the probes of ${missing.join(' and ')} were not given: run it from one app's folder and name the folder of every other app it moves after it, as  npm run db:roles -- handover . ../<another app's folder>  (each app named above needs its own folder here)`;
   return null;
 }
 

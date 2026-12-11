@@ -6,8 +6,9 @@ import assert from 'node:assert/strict';
 import { OWNERSHIP } from '../db/roles/ownership.ts';
 import { appOwners, APP_OWNERS, BRIDGES, standardBridges, type Bridge } from '../src/db/bridges.ts';
 import { appsTableState, loadOwnership, ownershipFromRows, seedDrift, type AppRow } from '../src/db/ownership-source.ts';
+import { suitesProblem } from '../src/db/verified-handover.ts';
 import { DOORWAYS_0007, DOORWAYS_0008, DOORWAYS_0009 } from '../src/db/fence.ts';
-import { handoverSql, ownersOf, setupSql, STANDARD_FUNCTIONS, undoSql } from '../src/db/roles.ts';
+import { fingerprintFolderProblem, handoverSql, ownersOf, parseRolesArgs, setupSql, STANDARD_FUNCTIONS, undoSql } from '../src/db/roles.ts';
 
 const seedRows = (): AppRow[] => Object.keys(OWNERSHIP.ledgers).map((id) =>
   ({ id, schemas: [...OWNERSHIP.schemas[id]], public_objects: [...OWNERSHIP.publicObjects[id]], ledger: OWNERSHIP.ledgers[id] }));
@@ -190,4 +191,19 @@ test('verifyHandover: from 0007 on, another App owner steps down by losing their
   assert.ok(!after0007.some((c) => /^update foundation\.members set role = 'admin'/.test(c)), 'no direct write to members.role');
   assert.ok(before0007.some((c) => /^update foundation\.members set role = 'admin' where role = 'owner'/.test(c)), 'before 0007 it is as it was');
   assert.ok(!before0007.some((c) => /^delete from foundation\.role_assignments/.test(c)));
+});
+
+test("a fourth app's refusals name the app, not a seed app's folder (wording only: they refuse as before)", () => {
+  const map = ownershipFromRows([...seedRows(), fourth]);
+  const suite = (owner: string) => ({ owner, people: {} as never, world: async () => {}, probes: [{ name: 'p', sql: 'select 1', as: 'server' }] as never, anchors: () => [] });
+  const missing = suitesProblem(map, [suite('foundation'), suite('palimpath'), suite('vehiclecomparo')])!;
+  assert.match(missing, /probes of filemakerclone were not given/);
+  assert.doesNotMatch(missing, /VehicleComparo|MapsInteractiveFun/);
+  const folder = fingerprintFolderProblem('filemakerclone', 'something-else')!;
+  assert.match(folder, /"filemakerclone"/);
+  assert.doesNotMatch(folder, /~\/tetsuapps/);
+  const parsed = parseRolesArgs(['fingerprint', 'nonsense name'], { anyApp: true });
+  assert.ok('problem' in parsed && !/palimpath|vehiclecomparo/.test(parsed.problem));
+  const pw = parseRolesArgs(['new-password', 'x'], { anyApp: true });
+  assert.ok('problem' in pw && !/palimpath|vehiclecomparo/.test(pw.problem));
 });

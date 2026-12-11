@@ -153,22 +153,34 @@ export const STANDARD_FUNCTIONS: { file: '0006' | '0007' | '0008'; plain: string
 ];
 
 // A new app's standard bridges (usage on foundation, execute on the foundation's functions), granted only where the
-// function exists and the owner doesn't hold it yet: so a second run, a database not yet at 0008, or one after the
-// handover (where master no longer owns them) changes nothing.
+// function exists and the owner doesn't hold it yet, so a second run or a database not yet at 0008 changes nothing.
+// Who grants matters: before the handover master owns the schema and the functions and grants them itself. AFTER the
+// handover foundation_owner owns them and master holds no grant option, so a grant made as master would fail and abort
+// the whole setup of a brand-new app. So each grant is made as the object's owner when that is foundation_owner:
+// master steps into it (setup's step 2 lets master do that) and steps back to the role it was before.
 function standardBridgesSql(owner: Owner): string {
   const fns = STANDARD_FUNCTIONS.map((f) => `'${f.plain}'`).join(', ');
   return `do $std$
 declare
   f text;
   p regprocedure;
+  me text := current_user;
+  fo oid := to_regrole('foundation_owner');
+  stepped boolean;
 begin
   if to_regnamespace('foundation') is not null and not has_schema_privilege('${owner}_owner', to_regnamespace('foundation'), 'usage') then
+    stepped := fo is not null and (select nspowner from pg_namespace where nspname = 'foundation') = fo;
+    if stepped then execute 'set local role foundation_owner'; end if;
     grant usage on schema foundation to ${owner}_owner;
+    if stepped then execute format('set local role %I', me); end if;
   end if;
   foreach f in array array[${fns}] loop
     p := to_regprocedure(f);
     if p is not null and not has_function_privilege('${owner}_owner', p, 'execute') then
+      stepped := fo is not null and (select proowner from pg_proc where oid = p) = fo;
+      if stepped then execute 'set local role foundation_owner'; end if;
       execute format('grant execute on function %s to ${owner}_owner', p);
+      if stepped then execute format('set local role %I', me); end if;
     end if;
   end loop;
 end $std$`;
@@ -591,9 +603,9 @@ export function parseRolesArgs(argv: string[], opts: { anyApp?: boolean } = {}):
   if (command === 'setup' || command === 'undo')
     return arg === undefined ? { command, scratch } : { problem: `${command} takes no name: ${ROLES_USAGE}` };
   if (command === 'fingerprint')
-    return known(arg ?? '') ? { command, owner: arg!, scratch } : { problem: `fingerprint needs an owner (${OWNERS.join(', ')}): ${ROLES_USAGE}` };
+    return known(arg ?? '') ? { command, owner: arg!, scratch } : { problem: `fingerprint needs an app id (${opts.anyApp ? 'one of the apps in the app list' : OWNERS.join(', ')}): ${ROLES_USAGE}` };
   if (command === 'new-password')
-    return /_deploy$/.test(arg ?? '') && known(arg!.replace(/_deploy$/, '')) ? { command, role: arg!, scratch } : { problem: `new-password needs a deploy login (${OWNERS.map((o) => `${o}_deploy`).join(', ')}): ${ROLES_USAGE}` };
+    return /_deploy$/.test(arg ?? '') && known(arg!.replace(/_deploy$/, '')) ? { command, role: arg!, scratch } : { problem: `new-password needs a deploy login (${opts.anyApp ? '<app id>_deploy, for an app in the app list' : OWNERS.map((o) => `${o}_deploy`).join(', ')}): ${ROLES_USAGE}` };
   return { problem: ROLES_USAGE };
 }
 
@@ -615,7 +627,7 @@ export function appOwnerOfPackage(pkgName: string | undefined): Owner | null {
 export function fingerprintFolderProblem(owner: Owner, pkgName: string | undefined): string | null {
   if (owner === 'foundation') return null;
   if (appOwnerOfPackage(pkgName) === owner) return null;
-  return `nothing fingerprinted: fingerprint ${owner} reads ${owner}'s migration files, so it runs from its own folder: cd ~/tetsuapps/${APP_HOMES[owner]?.folder ?? owner} (this folder is ${pkgName ? `the package ${JSON.stringify(pkgName)}` : 'not an app'})`;
+  return `nothing fingerprinted: fingerprint ${owner} reads ${owner}'s migration files, so it runs from its own folder: ${APP_HOMES[owner] ? `cd ~/tetsuapps/${APP_HOMES[owner].folder}` : `run it from the folder whose package.json names the app ${JSON.stringify(owner)}`} (this folder is ${pkgName ? `the package ${JSON.stringify(pkgName)}` : 'not an app'})`;
 }
 
 // ---- the files match git (final review M6) ----

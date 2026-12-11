@@ -6,7 +6,7 @@ import { type CheckResult, lineCollector } from './types';
 import { appOwners, BRIDGES_0006_FILE, BRIDGES_0007_FILE, BRIDGES_0008_FILE, bridgeStages, type Bridge } from '../db/bridges';
 import { DOORWAYS_0007, DOORWAYS_0008, DOORWAYS_0009, type MigrationPolicy } from '../db/fence';
 import { appsTableState, loadOwnership, seedDrift } from '../db/ownership-source';
-import { OWNERS, ownersOf, type OwnershipMap } from '../db/roles';
+import { ownersOf, type OwnershipMap } from '../db/roles';
 import { extensionsLine, readExtensions, recordedExtensionsFor, type RecordedExtensions } from './extensions';
 
 // SUNSET(leaving-supabase): anon, authenticated and service_role are Supabase's API roles (register entry 6).
@@ -53,7 +53,13 @@ export async function checkMigrationSafety(db: pg.Client, map: OwnershipMap, opt
   const ext = extensionsLine(recorded.list, await readExtensions(db), recorded.source);
   c.expect(ext.label, ext.ok);
 
-  const roles = Number((await rows(`select count(*) as n from pg_roles where rolname = any($1)`, [OWNERS.flatMap((o) => [`${o}_owner`, `${o}_deploy`])]))[0].n);
+  // Where the app list comes from is read first (one catalog query, and the table itself when readable), so that "not set up
+  // yet" is judged against the loaded app list: a fourth app's roles count too. Nothing else is read before that line.
+  const tableState = await appsTableState(db);
+  const codeMap = map;
+  let tableMap: OwnershipMap | undefined;
+  if (tableState === 'readable') tableMap = (await loadOwnership(db)).map;
+  const roles = Number((await rows(`select count(*) as n from pg_roles where rolname = any($1)`, [ownersOf(tableMap ?? codeMap).flatMap((o) => [`${o}_owner`, `${o}_deploy`])]))[0].n);
   if (roles === 0) {
     c.expect('not set up yet: db:roles setup has not run on this database (live step L1), so there is nothing to judge', true);
     return c.result(CHECK_NAME);
@@ -71,10 +77,6 @@ export async function checkMigrationSafety(db: pg.Client, map: OwnershipMap, opt
     from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = split_part($1, '.', 1) and c.relname = split_part($1, '.', 2)`, [led]))[0].ok === true;
   const ledgerHas = async (file: string) => ledgerReadable && (await rows(`select to_regclass($1) is not null as there`, [led]))[0].there === true
     && (await rows(`select 1 from ${led} where filename = $1`, [file])).length > 0;
-  const tableState = await appsTableState(db);
-  const codeMap = map;
-  let tableMap: OwnershipMap | undefined;
-  if (tableState === 'readable') tableMap = (await loadOwnership(db)).map;
   // Which doorway migrations are applied, for the code stand-in and for the seed comparison (unknown when the ledger can't be read).
   const appliedFiles = new Set<string>();
   if (ledgerReadable) for (const [file] of DOORWAY_FILES) if (await ledgerHas(file)) appliedFiles.add(file);

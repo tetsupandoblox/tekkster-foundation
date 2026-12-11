@@ -17,6 +17,8 @@ type Expect = (label: string, pass: boolean) => void;
 const reds = (r: { lines: string[] }) => r.lines.filter((l) => l.startsWith('❌'));
 const brief = (l: string) => l.replace(/^[✅❌] /, '').slice(0, 70);
 const run = async (db: pg.Client, sqls: string[]) => { for (const s of sqls) await db.query(s); };
+// The check's lines on a database at 0006 (the extensions line, the app list, the ledgers... counted once on scratch).
+const PINNED_LINES_0006 = 12;
 const same = (a: string[], b: string[]) => a.length === b.length && JSON.stringify([...a].sort()) === JSON.stringify([...b].sort());
 
 // What the code map says at 0007: the doorways of 0008 and 0009 are not there yet.
@@ -50,7 +52,7 @@ export async function ownershipAt0006(db: pg.Client, expect: Expect): Promise<vo
     const bridgeLine = r.lines.find((l) => /the bridges are exactly/.test(l)) ?? '';
     expect(`ownership0006: on a database at 0006 the migration-safety check is green, not red for 0007-0009 objects that cannot exist yet (${r.lines.length} lines, ${reds(r).length} red; "${brief(listLine)}")`,
       r.ok && reds(r).length === 0 && /^✅ the app list comes from the code map \(3 apps\), because foundation\.apps does not exist yet: 0007 is not applied$/.test(listLine)
-      && /0007's not applied yet, 0008's not applied yet/.test(bridgeLine) && r.lines.length >= 10);
+      && /0007's not applied yet, 0008's not applied yet/.test(bridgeLine) && r.lines.length === PINNED_LINES_0006);
     // Sabotage (once): the green is not blanket forgiveness. What 0006 itself made must still be there.
     await db.query('savepoint own0006_sab');
     try {
@@ -70,6 +72,32 @@ export async function ownershipAt0006(db: pg.Client, expect: Expect): Promise<vo
         !bad.ok && reds(bad).length === 1 && /the bridges are exactly/.test(reds(bad)[0]));
     } catch (e) { expect(`ownership0006: sabotage 2 (${(e as Error).message})`, false); }
     finally { await db.query('rollback to savepoint own0006_sab2'); }
+    // Live may be at 0006 AND already handed over (L3 done, 0007 not applied): no table, the app list from code, the ledger
+    // cutting the doorways, and every owner already moved. The same check, run as master (as the live check is), must be
+    // green and say so; then red when something 0006 made is missing, stepping into foundation_owner (which now owns it) to remove it.
+    await db.query('savepoint own0006_handed');
+    try {
+      const cut = await loadOwnership(db);
+      await run(db, handoverSql(cut.map));
+      const owner = (await db.query(`select pg_get_userbyid(proowner) as o from pg_proc where oid = 'public.member_directory()'::regprocedure`)).rows[0].o as string;
+      const handed = await checkMigrationSafety(db, OWNERSHIP);
+      const list = handed.lines.find((l) => /app list/.test(l)) ?? 'no app list line';
+      const own = handed.lines.find((l) => /^[✅❌] every map entry is owned by its owner role/.test(l)) ?? 'no handed-over ownership line';
+      expect(`ownership0006: at 0006 AND handed over (public.member_directory is foundation_owner's: ${owner === 'foundation_owner'}) the check is green and the app list still comes from the code map (${handed.lines.length} lines, ${reds(handed).length} red; "${brief(list)}"; "${brief(own)}")`,
+        owner === 'foundation_owner' && cut.source === 'code' && handed.ok && reds(handed).length === 0 && handed.lines.length === PINNED_LINES_0006
+        && /^✅ the app list comes from the code map \(3 apps\), because foundation\.apps does not exist yet: 0007 is not applied$/.test(list) && /^✅ every map entry is owned by its owner role/.test(own));
+      await db.query('savepoint own0006_handed_sab');
+      try {
+        await db.query('set local role foundation_owner');
+        await db.query('drop function public.member_directory()');
+        await db.query('reset role');
+        const bad = await checkMigrationSafety(db, OWNERSHIP);
+        expect(`ownership0006: ...sabotage: at 0006 and handed over, a 0006 doorway (public.member_directory) is missing, and the check goes red naming it (${reds(bad).length} red: ${reds(bad).map(brief).join(' | ')})`,
+          !bad.ok && reds(bad).length === 1 && /public\.member_directory: nothing found/.test(reds(bad)[0]));
+      } catch (e) { expect(`ownership0006: handed-over sabotage (${(e as Error).message})`, false); }
+      finally { await db.query('rollback to savepoint own0006_handed_sab'); await db.query('reset role'); }
+    } catch (e) { expect(`ownership0006: at 0006 and handed over (${(e as Error).message})`, false); }
+    finally { await db.query('rollback to savepoint own0006_handed'); await db.query('reset role'); }
   } catch (e) {
     expect(`ownership0006 (${(e as Error).message})`, false);
   } finally { await db.query('rollback to savepoint own0006'); }
@@ -97,12 +125,11 @@ export async function ownershipFromTable(db: pg.Client, expect: Expect): Promise
     expect(`ownershipFromTable: the check is green and says the app list comes from foundation.apps (${r.lines.length} lines, ${reds(r).length} red; "${brief(list)}"; "${brief(overlap)}")`,
       r.ok && /^✅ the app list comes from foundation\.apps \(3 apps\), and its seed rows match the code map$/.test(list) && /^✅ no app's schemas overlap another's \(4 schemas of 3 apps\)$/.test(overlap));
 
-    const sabotage = async (what: string, sqls: string[], pass: (red: string[]) => boolean, withPolicies = false) => {
+    const sabotage = async (what: string, sqls: string[], pass: (red: string[]) => boolean) => {
       await db.query('savepoint own_sab');
       try {
         await run(db, sqls);
         const bad = await checkMigrationSafety(db, OWNERSHIP);
-        void withPolicies;
         expect(`ownershipFromTable: sabotage: ${what} (${reds(bad).length} red: ${reds(bad).map(brief).join(' | ')})`, !bad.ok && pass(reds(bad)));
       } catch (e) { expect(`ownershipFromTable: sabotage: ${what} (${(e as Error).message})`, false); }
       finally { await db.query('rollback to savepoint own_sab'); }
@@ -171,4 +198,56 @@ export async function ownershipFromTable(db: pg.Client, expect: Expect): Promise
   } catch (e) {
     expect(`ownershipFromTable: a fourth app (${(e as Error).message})`, false);
   } finally { await db.query('rollback to savepoint fourth'); }
+}
+
+// A fourth app added to a database that is ALREADY handed over (the real case: live after L3). After the handover
+// foundation_owner owns the schema and the functions, and master holds no grant option on them, so setup must grant the
+// standard bridges as foundation_owner. Run on the database as it is at 0009 (before any handover): hands over the three
+// seed apps first, then sets up a fourth.
+export async function fourthAppAfterHandover(db: pg.Client, expect: Expect): Promise<void> {
+  await db.query('savepoint fourth_after');
+  try {
+    await db.query("set local search_path = ''");
+    await standIns(db);
+    const three = await loadOwnership(db);
+    await run(db, handoverSql(three.map));
+    const owned = (await db.query(`select pg_get_userbyid(nspowner) as o from pg_namespace where nspname = 'foundation'`)).rows[0].o as string;
+    const before = await checkMigrationSafety(db, OWNERSHIP);
+    expect(`fourth app after the handover: the three seed apps are handed over (foundation is ${owned}'s) and the check is green (${before.lines.length} lines, ${reds(before).length} red)`, owned === 'foundation_owner' && before.ok);
+    // The new app's row, added as foundation_owner (the table is its now: master can no longer write to it).
+    await db.query('set local role foundation_owner');
+    await db.query(`insert into foundation.apps (id, name, schemas, public_objects, ledger) values ('filemakerclone', 'Filemaker Clone', '{filemakerclone}', '{}', 'filemakerclone.applied_migrations')`);
+    await db.query('reset role');
+    const four = await loadOwnership(db);
+    let failed = '';
+    await db.query('savepoint setup_four');
+    try { await run(db, setupSql(four.map, { standardBridges: true })); await db.query('release savepoint setup_four'); }
+    catch (e) { failed = (e as Error).message; await db.query('rollback to savepoint setup_four'); }
+    if (failed) { expect(`fourth app after the handover: db:roles setup for a new app runs without error (FAILED: ${failed.slice(0, 120)})`, false); return; }
+    const std = standardBridges('filemakerclone').filter((b) => b.kind === 'function');
+    const sigs = std.map((b) => b.object.replace(/\(.*\)/, (m) => `(${m.slice(1, -1).split(',').map((a) => a.trim().split(' ').pop()).filter(Boolean).join(',')})`));
+    const held: boolean[] = [];
+    for (const f of sigs) held.push((await db.query(`select has_function_privilege('filemakerclone_owner', to_regprocedure($1), 'execute') as h`, [f])).rows[0].h as boolean);
+    const usage = (await db.query(`select has_schema_privilege('filemakerclone_owner', 'foundation', 'usage') as u`)).rows[0].u as boolean;
+    expect(`fourth app after the handover: db:roles setup for a new app runs without error (${failed ? `FAILED: ${failed.slice(0, 80)}` : 'ok'}) and gives filemakerclone_owner usage on foundation (${usage}) and execute on ${held.filter(Boolean).length}/${std.length} functions`,
+      failed === '' && usage && std.length === 7 && held.every(Boolean));
+    await run(db, handoverSql(four.map));
+    const after = await checkMigrationSafety(db, OWNERSHIP);
+    const bridge = after.lines.find((l) => /the bridges are exactly/.test(l)) ?? '';
+    expect(`fourth app after the handover: the migration-safety check is green with four apps, the bridges line included (${after.lines.length} lines, ${reds(after).length} red${after.ok ? '' : `: ${reds(after).map(brief).join(' | ')}`}; "${brief(bridge)}")`,
+      after.ok && /app list comes from foundation\.apps \(4 apps\)/.test(after.lines.join('\n')) && /^✅/.test(bridge));
+    // Sabotage: with the new app's bridges not granted, the check names exactly what is missing.
+    await db.query('savepoint fourth_after_sab');
+    try {
+      await db.query('set local role foundation_owner');
+      await db.query('revoke execute on function foundation.can_use(text) from filemakerclone_owner');
+      await db.query('reset role');
+      const bad = await checkMigrationSafety(db, OWNERSHIP);
+      expect(`fourth app after the handover: ...sabotage: one standard bridge missing (can_use) and the bridges line names it (${reds(bad).length} red: ${reds(bad).map(brief).join(' | ')})`,
+        !bad.ok && reds(bad).length === 1 && /1 missing: filemakerclone_owner execute on function foundation\.can_use/.test(reds(bad)[0]));
+    } catch (e) { expect(`fourth app after the handover: sabotage (${(e as Error).message})`, false); }
+    finally { await db.query('rollback to savepoint fourth_after_sab'); await db.query('reset role'); }
+  } catch (e) {
+    expect(`fourth app after the handover (${(e as Error).message})`, false);
+  } finally { await db.query('rollback to savepoint fourth_after'); await db.query('reset role'); }
 }
