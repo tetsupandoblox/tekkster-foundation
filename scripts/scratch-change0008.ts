@@ -13,6 +13,8 @@ type Who = { label: string; sub: string; email: string };
 type Reply = { id?: string; code?: string; message?: string };
 const ZEROS = '0'.repeat(64);
 const LOCK_KEY = "hashtext('foundation.change_log')";
+// Messages are shown whole when short, else cut at a word boundary with an ellipsis (never mid-word).
+const cut = (s: string, n = 110) => (s.length <= n ? s : `${s.slice(0, Math.max(s.lastIndexOf(' ', n), 1))}…`);
 
 export async function change0008(db: pg.Client, expect: Expect, ctx: { ownerSub: string; ownerEmail: string; version: string }): Promise<void> {
   const E = (label: string, pass: boolean) => expect(`change0008: ${label}`, pass);
@@ -32,6 +34,7 @@ export async function change0008(db: pg.Client, expect: Expect, ctx: { ownerSub:
     const john: Who = { label: 'John', sub: await signUp(JOHN, 'John Smith'), email: JOHN };
     const joan: Who = { label: 'Joan', sub: await signUp(JOAN, 'Joan Anderson'), email: JOAN };
     const newcomerSub = await addMadeUpSignIn(db, NEWCOMER); // signed in, not yet on the guest list
+    const stranger: Who = { label: 'a stranger', sub: await addMadeUpSignIn(db, at('stranger')), email: at('stranger') }; // signed in, never on the list
     const ownerId = await idOf(ctx.ownerEmail), janeId = await idOf(JANE), johnId = await idOf(JOHN), joanId = await idOf(JOAN);
     // The starting squares, set as master: Joan Admin of Palimpath only; Jane and John Members of VehicleComparo.
     await db.query(`insert into foundation.role_assignments (member_id, app, role) values ($1, 'palimpath', 'admin'), ($2, 'vehiclecomparo', 'member'), ($3, 'vehiclecomparo', 'member')`,
@@ -67,13 +70,15 @@ export async function change0008(db: pg.Client, expect: Expect, ctx: { ownerSub:
       }
     };
     // An accepted change: a log id back, exactly one more log line, and that line names the kind and the actor.
-    const accepted = async (who: Who, whoId: string, kind: string, app: string | null, detail: unknown) => {
+    let kept = 0; // accepted changes this block keeps (the ones tried inside a rolled-back savepoint don't count)
+    const accepted = async (who: Who, whoId: string, kind: string, app: string | null, detail: unknown, keep = true) => {
       const before = await logCount();
       const r = await act(who, kind, app, detail);
       const after = await logCount();
       const line = r.id ? await lastLine() : undefined;
       const ok = !!r.id && after === before + 1 && String(line?.id) === r.id && line?.kind === kind && line?.actor === whoId;
-      return { ok, r, line, words: r.id ? `log ${before} → ${after}` : `refused ${r.code}: ${(r.message ?? '').slice(0, 100)}` };
+      if (ok && keep) kept++;
+      return { ok, r, line, words: r.id ? `log ${before} → ${after}` : `refused ${r.code}: ${cut(r.message ?? '', 100)}` };
     };
     // A refusal: SQLSTATE 42501 (or the code given), no address in the words, nothing written, nothing logged.
     const refusal = async (label: string, who: Who, kind: string, app: string | null, detail: unknown, words: RegExp, code = '42501') => {
@@ -81,12 +86,19 @@ export async function change0008(db: pg.Client, expect: Expect, ctx: { ownerSub:
       const r = await act(who, kind, app, detail);
       const after = { log: await logCount(), state: await state() };
       const ok = r.code === code && words.test(r.message ?? '') && !/@/.test(r.message ?? '') && after.log === before.log && after.state === before.state;
-      return ok ? '' : `${label}: ${r.id ? `ACCEPTED (log ${r.id})` : `${r.code} "${(r.message ?? '').slice(0, 90)}"`}${after.log !== before.log ? '; logged' : ''}${after.state !== before.state ? '; written' : ''}`;
+      return ok ? '' : `${label}: ${r.id ? `ACCEPTED (log ${r.id})` : `${r.code} "${cut(r.message ?? '', 90)}"`}${after.log !== before.log ? '; logged' : ''}${after.state !== before.state ? '; written' : ''}`;
     };
     const refusals = async (label: string, cases: [string, Who, string, string | null, unknown, RegExp, string?][]) => {
       const wrong: string[] = [];
       for (const [l, who, kind, app, detail, words, code] of cases) { const w = await refusal(l, who, kind, app, detail, words, code); if (w) wrong.push(w); }
       E(`${label} (${cases.length - wrong.length}/${cases.length} refused, nothing written, nothing logged${wrong.length ? `; wrong: ${wrong.join('; ')}` : ''})`, wrong.length === 0);
+    };
+
+    const base = await logCount(); // lines already there before this block changes anything
+    // A try that is always rolled back: what it changes (and logs) is gone again afterwards.
+    const trial = async (fn: () => Promise<void>) => {
+      await db.query('savepoint trial');
+      try { await fn(); } finally { await db.query('rollback to savepoint trial'); await db.query('release savepoint trial'); }
     };
 
     // ── Concurrency first, while this transaction holds no lock on the log (Review Focus 3) ───────────────────
@@ -125,8 +137,21 @@ export async function change0008(db: pg.Client, expect: Expect, ctx: { ownerSub:
         waited = { id: 'went through' };
       } catch (e) { waited = { code: (e as { code?: string }).code, message: (e as Error).message }; }
       await db.query('rollback to savepoint must_wait');
+      // A signed-in stranger is refused at once, while the lock is held: they never queue on it (finding 9).
+      await db.query('savepoint stranger_wait');
+      let strangerAsked: Reply = {};
+      try {
+        await db.query("set local lock_timeout = '1s'");
+        await db.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify({ sub: stranger.sub, email: stranger.email })]);
+        await db.query('set local role authenticated');
+        await db.query(`select public.request_change('whitelist', 'vehiclecomparo', $1::jsonb)`, [JSON.stringify({ email: at('stranger.asks'), name: 'Made-up Asker', role: 'member' })]);
+        strangerAsked = { id: 'went through' };
+      } catch (e) { strangerAsked = { code: (e as { code?: string }).code, message: (e as Error).message }; }
+      await db.query('rollback to savepoint stranger_wait');
+      E(`a signed-in stranger (not on the guest list) is refused at once while the log's lock is held, rather than queuing on it (${strangerAsked.code ?? strangerAsked.id}: ${cut(strangerAsked.message ?? '', 90)})`,
+        strangerAsked.code === '42501' && /current guest/.test(strangerAsked.message ?? ''));
       await b.query('rollback');
-      E(`while the second connection holds the log's lock, a request_change here waits for it rather than racing (${waited.code ?? waited.id}${waited.code ? `: ${describeDbError(waited).slice(0, 60)}` : ''}); both rolled back (log ${logBefore} → ${await logCount()})`,
+      E(`while the second connection holds the log's lock, a request_change here waits for it rather than racing (${waited.code ?? waited.id}${waited.code ? `: ${cut(describeDbError(waited), 80)}` : ''}); both rolled back (log ${logBefore} → ${await logCount()})`,
         waited.code === '55P03' && (await logCount()) === logBefore);
     } catch (e) {
       E(`the log's lock across two connections (${describeDbError(e)})`, false);
@@ -145,6 +170,18 @@ export async function change0008(db: pg.Client, expect: Expect, ctx: { ownerSub:
     E(`Joan whitelists Jane's address (capitals, spaces) already in VehicleComparo: accepted with the same reply shape, the same person now in both apps, no new row, her name untouched (${w2.words}; ${await squaresOf(janeId)}; ${people} → ${await membersNow()} rows)`,
       w2.ok && JSON.stringify(Object.keys(w1.r)) === JSON.stringify(Object.keys(w2.r)) && /^\d+$/.test(w2.r.id ?? '') && w2.line?.subject === janeId
       && (await squaresOf(janeId)) === 'palimpath:member,vehiclecomparo:member' && (await membersNow()) === people && janeName === 'Jane Doe');
+
+    // 0001's check (email = lower(trim(email))) exists only where 0001 made the table: a legacy row may be capitalised, and is found, not duplicated.
+    await trial(async () => {
+      await db.query(`do $d$ declare c text; begin for c in select conname from pg_constraint where conrelid = 'foundation.members'::regclass and contype = 'c'
+        and pg_get_constraintdef(oid) ~ 'lower' loop execute format('alter table foundation.members drop constraint %I', c); end loop; end $d$`);
+      const legacyId = (await one('insert into foundation.members (email, name) values ($1, $2) returning id', [at('Larry.Legacy'), 'Larry Legacy'])).id as string;
+      const rowsBefore = await membersNow();
+      const w3 = await accepted(joan, joanId, 'whitelist', 'palimpath', { email: ` ${at('larry.legacy')} `, name: 'Another Name', role: 'member' }, false);
+      E(`Joan whitelists the lower-case address of a legacy capitalised row: the existing person gets the square, no duplicate row, their name untouched (${w3.words}; ${rowsBefore} → ${await membersNow()} rows; ${await squaresOf(legacyId)})`,
+        w3.ok && w3.line?.subject === legacyId && (await membersNow()) === rowsBefore && (await squaresOf(legacyId)) === 'palimpath:member'
+        && (await one('select name from foundation.members where id = $1', [legacyId])).name === 'Larry Legacy');
+    });
 
     // ── An Admin can't raise anyone's power, their own included (Review Focus 1) ──────────────────────────────
     await refusals("Joan's attempts beyond an Admin of Palimpath", [
@@ -171,6 +208,14 @@ export async function change0008(db: pg.Client, expect: Expect, ctx: { ownerSub:
     const steward = await accepted(owner, ownerId, 'new_role', 'palimpath', { role: 'steward', label: 'Steward', rank: 70 });
     E(`the platform owner makes a role in Palimpath (Steward, rank 70): accepted, one log line (${steward.words})`,
       steward.ok && Number((await one(`select count(*) as n from foundation.roles where app = 'palimpath' and role = 'steward' and rank = 70`)).n) === 1);
+    // The other half of the rank rule: a role she may not give is also a role she may not take from someone.
+    await trial(async () => {
+      await db.query(`update foundation.role_assignments set role = 'steward' where member_id = $1 and app = 'palimpath'`, [janeId]);
+      await refusals("Joan (Admin, rank 50) can't change or remove someone who holds a role ranked above hers (Jane, Steward, rank 70)", [
+        ['move Jane from Steward down to Member', joan, 'set_role', 'palimpath', { member: janeId, role: 'member' }, /ranked above your own/],
+        ["take Jane's square away", joan, 'set_role', 'palimpath', { member: janeId, role: null }, /ranked above your own/],
+      ]);
+    });
     await refusals('roles ranked at or above the caller', [
       ['a new role ranked 100', owner, 'new_role', 'palimpath', { role: 'second_owner', label: 'Second owner', rank: 100 }, /below/],
       ['Joan gives Jane the Steward role, ranked above her own', joan, 'set_role', 'palimpath', { member: janeId, role: 'steward' }, /ranked above your own/],
@@ -188,6 +233,21 @@ export async function change0008(db: pg.Client, expect: Expect, ctx: { ownerSub:
     const equal = await accepted(joan, joanId, 'set_role', 'palimpath', { member: newcomerId, role: 'admin' });
     E(`with manage_roles, Joan ticks read_log for Members (ranked below her); and she may make someone Admin, her own rank (${below.words}; ${equal.words}; newcomer: ${await squaresOf(newcomerId)})`,
       below.ok && equal.ok && (await squaresOf(newcomerId)) === 'palimpath:admin');
+    // An Admin with manage_roles never hands out a capability she doesn't hold herself (finding 3).
+    await trial(async () => {
+      await db.query(`insert into foundation.capabilities (app, capability, label) values ('palimpath', 'set_ai_cap', 'Set the AI cap')`);
+      await db.query(`insert into foundation.role_capabilities (app, role, capability) values ('palimpath', 'app_owner', 'set_ai_cap')`);
+      await refusals("Joan (manage_roles, but not set_ai_cap) can't tick set_ai_cap onto Members", [
+        ['tick a capability she does not hold', joan, 'role_capability', 'palimpath', { role: 'member', capability: 'set_ai_cap', on: true }, /give a role set_ai_cap in palimpath, because you don't hold it/],
+      ]);
+      const ticks = async (cap: string) => Number((await one(`select count(*) as n from foundation.role_capabilities where app = 'palimpath' and role = 'member' and capability = $1`, [cap])).n);
+      const mine = await accepted(joan, joanId, 'role_capability', 'palimpath', { role: 'member', capability: 'manage_people', on: true }, false);
+      await db.query(`insert into foundation.role_capabilities (app, role, capability) values ('palimpath', 'member', 'set_ai_cap')`);
+      const away = await accepted(joan, joanId, 'role_capability', 'palimpath', { role: 'member', capability: 'set_ai_cap', on: false }, false);
+      const byOwner = await accepted(owner, ownerId, 'role_capability', 'palimpath', { role: 'admin', capability: 'set_ai_cap', on: true }, false);
+      E(`...but she may tick one she holds (manage_people), take one away that she doesn't hold (set_ai_cap, off a lower role), and the platform owner ticks any registered one (${mine.words}; ${away.words}; ${byOwner.words})`,
+        mine.ok && (await ticks('manage_people')) === 1 && away.ok && (await ticks('set_ai_cap')) === 0 && byOwner.ok);
+    });
     const removed = await accepted(owner, ownerId, 'set_role', 'vehiclecomparo', { member: johnId, role: null });
     E(`a null role takes the square away (John in VehicleComparo: ${removed.words}; squares left: ${(await squaresOf(johnId)) || 'none'})`, removed.ok && (await squaresOf(johnId)) === '');
 
@@ -207,6 +267,39 @@ export async function change0008(db: pg.Client, expect: Expect, ctx: { ownerSub:
       ['Jane hands Palimpath to herself', jane, 'transfer_app_owner', 'palimpath', { member: janeId }, /App owner of palimpath/],
       ['Joan (an App owner) hands over foundation', joan, 'transfer_app_owner', 'foundation', { member: joanId }, /platform owner/],
       ['the platform owner removes Joan, an App owner, from the guest list', owner, 'remove_from_guest_list', null, { member: joanId }, /hand the app over/],
+    ]);
+    // An app with no App owner (its row removed as master): nobody can claim it, but the platform owner can fill it. The
+    // null from "me = old_owner" must read as "not the owner", never as "allowed" (finding 1).
+    await trial(async () => {
+      await db.query(`delete from foundation.role_assignments where app = 'vehiclecomparo' and role = 'app_owner'`);
+      const ownerless = Number((await one(`select count(*) as n from foundation.role_assignments where app = 'vehiclecomparo' and role = 'app_owner'`)).n);
+      await refusals(`in an ownerless app (${ownerless} App owners), a plain member or an outsider can't make themselves its App owner`, [
+        ['Jane, a Member of VehicleComparo', jane, 'transfer_app_owner', 'vehiclecomparo', { member: janeId }, /only the App owner of vehiclecomparo, or the platform owner/],
+        ['Joan, an Admin of Palimpath with no square there', joan, 'transfer_app_owner', 'vehiclecomparo', { member: joanId }, /only the App owner of vehiclecomparo, or the platform owner/],
+      ]);
+      const filled = await accepted(owner, ownerId, 'transfer_app_owner', 'vehiclecomparo', { member: janeId }, false);
+      E(`...while the platform owner may still give it one (${filled.words}; Jane ${await squaresOf(janeId)}; from: ${JSON.stringify(filled.line?.detail)})`,
+        filled.ok && (await squaresOf(janeId)) === 'palimpath:member,vehiclecomparo:app_owner' && JSON.stringify(filled.line?.detail) === '{"from":null}');
+    });
+    // Handing over, positively.
+    await trial(async () => {
+      const own = await accepted(joan, joanId, 'transfer_app_owner', 'palimpath', { member: janeId }, false);
+      E(`an App owner who is not the platform owner (Joan) hands her own app to Jane: Jane is its App owner, Joan its Admin, the line names who it was from (${own.words}; Jane ${await squaresOf(janeId)}; Joan ${await squaresOf(joanId)})`,
+        own.ok && (await squaresOf(janeId)) === 'palimpath:app_owner,vehiclecomparo:member' && (await squaresOf(joanId)) === 'palimpath:admin'
+        && own.line?.subject === janeId && (own.line?.detail as { from?: string })?.from === joanId);
+    });
+    await trial(async () => {
+      const roleCopy = async (id: string) => (await one('select role from foundation.members where id = $1', [id])).role as string;
+      const copiesBefore = `${await roleCopy(ownerId)}/${await roleCopy(janeId)}`;
+      const plat = await accepted(owner, ownerId, 'transfer_app_owner', 'foundation', { member: janeId }, false);
+      const copiesAfter = `${await roleCopy(ownerId)}/${await roleCopy(janeId)}`;
+      E(`the platform owner hands over the foundation to Jane: she is its App owner, the old owner its Admin, and members.role follows (owner/Jane ${copiesBefore} → ${copiesAfter}; ${plat.words}; Jane ${await squaresOf(janeId)})`,
+        plat.ok && copiesBefore === 'owner/member' && copiesAfter === 'admin/owner' && (await squaresOf(janeId)).split(',').includes('foundation:app_owner')
+        && (await squaresOf(ownerId)).split(',').includes('foundation:admin'));
+    });
+    await refusals('handing over an app that does not exist, or none', [
+      ['an app id nobody has', owner, 'transfer_app_owner', 'no_such_app', { member: janeId }, /id of an app that exists/, '22023'],
+      ['no app at all', owner, 'transfer_app_owner', null, { member: janeId }, /id of an app that exists/, '22023'],
     ]);
     const gone = await accepted(owner, ownerId, 'remove_from_guest_list', null, { member: johnId });
     const johnRow = await one('select email, left_at from foundation.members where id = $1', [johnId]);
@@ -236,7 +329,8 @@ export async function change0008(db: pg.Client, expect: Expect, ctx: { ownerSub:
     // ── The log (§5.6) ────────────────────────────────────────────────────────────────────────────────────────
     const verify = async () => one('select ok, checked, first_bad from foundation.verify_change_log()');
     const v = await verify(), lines = await logCount();
-    E(`verify_change_log() is ok and checked every line: the 11 accepted changes above (${JSON.stringify(v)}; ${lines} lines)`, v.ok === true && Number(v.checked) === lines && lines === 11 && v.first_bad === null);
+    E(`verify_change_log() is ok and checked every line: the ${kept} accepted changes above, after the ${base} lines already there (${JSON.stringify(v)}; ${lines} lines)`,
+      v.ok === true && Number(v.checked) === lines && lines === base + kept && kept > 0 && v.first_bad === null);
     // The fingerprint, recomputed here from the formula (Global Constraints), not by the database's own function.
     const rows = (await db.query(`select id, prev_hash, hash, to_char(at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US') as at_s,
         coalesce(actor::text, '') as actor, kind, coalesce(app, '') as app, coalesce(subject::text, '') as subject, detail::text as detail
@@ -252,15 +346,16 @@ export async function change0008(db: pg.Client, expect: Expect, ctx: { ownerSub:
     const leaks = Number((await one(`select count(*) as n from foundation.change_log where detail::text like '%@%'`)).n);
     E(`no line of the log holds an address (${leaks} of ${lines})`, leaks === 0);
     const first = (await one('select min(id) as id from foundation.change_log')).id as string;
+    const codeOf = (r: string) => r.split(':')[0];
     const asMaster = async (sql: string) => {
       await db.query('savepoint master_try');
       try { await db.query(sql, sql.includes('$1') ? [first] : []); return 'NOT refused'; }
       catch (e) { return `${(e as { code?: string }).code}: ${(e as Error).message}`; } finally { await db.query('rollback to savepoint master_try'); }
     };
     const edited = await asMaster(`update foundation.change_log set detail = '{}' where id = $1`);
-    E(`as master, editing a line is refused by the log's own trigger (${edited.slice(0, 90)})`, /^42501: .*append-only/.test(edited));
+    E(`as master, editing a line is refused by the log's own trigger (${cut(edited, 120)})`, /^42501: .*append-only/.test(edited));
     const deleted = await asMaster('delete from foundation.change_log where id = $1'), truncated = await asMaster('truncate foundation.change_log');
-    E(`...and so are deleting and truncating (${deleted.slice(0, 7)}; ${truncated.slice(0, 7)})`, /^42501: .*append-only/.test(deleted) && /^42501: .*append-only/.test(truncated));
+    E(`...and so are deleting and truncating (${codeOf(deleted)} and ${codeOf(truncated)}, by the same trigger)`, /^42501: .*append-only/.test(deleted) && /^42501: .*append-only/.test(truncated));
     await db.query('savepoint tamper');
     try {
       await db.query('alter table foundation.change_log disable trigger change_log_append_only');
@@ -269,6 +364,25 @@ export async function change0008(db: pg.Client, expect: Expect, ctx: { ownerSub:
       E(`with the trigger switched off (for this test only), an edit to line ${first} is found: verify_change_log() says ${JSON.stringify(t)}`, t.ok === false && String(t.first_bad) === String(first) && Number(t.checked) === lines);
     } catch (e) { E(`tampering is found (${describeDbError(e)})`, false); }
     finally { await db.query('rollback to savepoint tamper'); }
+    // A line removed from the middle, and a broken link whose own fingerprint is still consistent.
+    const mid = (await one('select id from foundation.change_log order by id offset $1 limit 1', [Math.floor(lines / 2)])).id as string;
+    const after = (await one('select id from foundation.change_log where id > $1 order by id limit 1', [mid])).id as string;
+    await trial(async () => {
+      await db.query('alter table foundation.change_log disable trigger change_log_append_only');
+      await db.query('delete from foundation.change_log where id = $1', [mid]);
+      const t = await verify();
+      E(`with the trigger switched off, a line deleted from the middle (${mid}) is found at the line after it: ${JSON.stringify(t)}`,
+        t.ok === false && String(t.first_bad) === String(after) && Number(t.checked) === lines - 1);
+    });
+    await trial(async () => {
+      await db.query('alter table foundation.change_log disable trigger change_log_append_only');
+      await db.query('update foundation.change_log set prev_hash = repeat($2, 64) where id = $1', [mid, 'a']);
+      await db.query('update foundation.change_log c set hash = foundation.change_log_hash(c) where c.id = $1', [mid]);
+      const selfConsistent = (await one('select c.hash = foundation.change_log_hash(c) as ok from foundation.change_log c where c.id = $1', [mid])).ok;
+      const t = await verify();
+      E(`with the trigger switched off, a line whose link to the line before was altered, its own fingerprint recomputed to match (self-consistent: ${selfConsistent}), is still found: ${JSON.stringify(t)}`,
+        selfConsistent === true && t.ok === false && String(t.first_bad) === String(mid) && Number(t.checked) === lines);
+    });
 
     // ── Who may call what, and the locks on the log ───────────────────────────────────────────────────────────
     const FUNCS = ['foundation.log_change(text,text,uuid,jsonb)', 'foundation.verify_change_log()', 'foundation.request_change(text,text,jsonb)',
@@ -299,9 +413,9 @@ export async function change0008(db: pg.Client, expect: Expect, ctx: { ownerSub:
         (select count(*) from pg_proc q where q.pronamespace = 'foundation'::regnamespace and q.prosecdef and not coalesce(q.proconfig @> array['search_path=""'], false)) as loose_anywhere
       from pg_proc p where p.oid = any($1::regprocedure[])`, [NEW_DEFINERS]);
     const unprivileged = Number((await one(`select count(*) as n from pg_proc p where p.pronamespace = 'foundation'::regnamespace and not p.prosecdef
-      and (p.proname like 'apply\\_%' or p.proname in ('log_change', 'put_square', 'caller_rank', 'require_capability', 'require_details', 'require_current_guest', 'refuse_change'))`)).n);
-    E(`0008's four privileged functions, and every other in foundation, set search_path = ''; log_change and the fifteen functions behind request_change and declare run with their caller's rights (${Number(definers.n) - Number(definers.loose)}/${definers.n}; ${definers.loose_anywhere} loose anywhere in foundation; ${unprivileged}/16 unprivileged)`,
-      Number(definers.n) === NEW_DEFINERS.length && Number(definers.loose) === 0 && Number(definers.loose_anywhere) === 0 && unprivileged === 16);
+      and (p.proname like 'apply\\_%' or p.proname in ('log_change', 'put_square', 'caller_rank', 'require_capability', 'require_details', 'require_current_guest', 'refuse_change', 'isolation_level', 'require_read_committed'))`)).n);
+    E(`0008's four privileged functions, and every other in foundation, set search_path = ''; log_change and the seventeen functions behind request_change and declare run with their caller's rights (${Number(definers.n) - Number(definers.loose)}/${definers.n}; ${definers.loose_anywhere} loose anywhere in foundation; ${unprivileged}/18 unprivileged)`,
+      Number(definers.n) === NEW_DEFINERS.length && Number(definers.loose) === 0 && Number(definers.loose_anywhere) === 0 && unprivileged === 18);
     const appRow = await one(`select public_objects from foundation.apps where id = 'foundation'`);
     E(`the foundation's apps row lists the new doorway, and equals the ownership map again (${(appRow.public_objects as string[]).includes('request_change')})`,
       JSON.stringify([...(appRow.public_objects as string[])].sort()) === JSON.stringify([...OWNERSHIP.publicObjects.foundation].sort()));
@@ -349,6 +463,51 @@ export async function change0008(db: pg.Client, expect: Expect, ctx: { ownerSub:
     }
     E(`declare refuses another app, built-in names, settings and parts, with nothing written or logged (${declRefused.length - wrongDecl.length}/${declRefused.length}${wrongDecl.length ? `; wrong: ${wrongDecl.join('; ')}` : ''})`, wrongDecl.length === 0);
 
+    // ── Only READ COMMITTED (finding 2) ───────────────────────────────────────────────────────────────────────
+    // A transaction's level can't be changed once it has run a query, and this suite is one transaction at READ COMMITTED,
+    // so the other levels are stood in for: foundation.isolation_level() (the one function the guard asks) is replaced,
+    // inside a rolled-back try, to say what REPEATABLE READ and SERIALIZABLE would. A second connection shows those
+    // levels really report exactly those words.
+    const realLevels: string[] = [];
+    const c2 = await openScratch();
+    try {
+      for (const level of ['repeatable read', 'serializable']) {
+        await c2.query(`begin isolation level ${level}`);
+        realLevels.push(String((await c2.query(`select current_setting('transaction_isolation') as l`)).rows[0].l));
+        await c2.query('rollback');
+      }
+    } finally { await c2.end(); }
+    const here = (await one('select foundation.isolation_level() as l')).l;
+    E(`this suite runs at "${here}", and a real REPEATABLE READ and SERIALIZABLE transaction report "${realLevels.join('" and "')}", the words the guard compares`,
+      here === 'read committed' && realLevels.join('|') === 'repeatable read|serializable');
+    const isoWrong: Record<'request_change' | 'declare' | 'log_change', string[]> = { request_change: [], declare: [], log_change: [] };
+    for (const level of realLevels) {
+      await trial(async () => {
+        await db.query(`create or replace function foundation.isolation_level() returns text language sql stable set search_path = '' as $$ select '${level}'::text $$`);
+        const before = { log: await logCount(), state: await state() };
+        const unchanged = async () => (await logCount()) === before.log && (await state()) === before.state;
+        const r = await act(owner, 'whitelist', 'vehiclecomparo', { email: at('iso.probe'), name: 'Made-up Probe', role: 'member' });
+        if (!(r.code === '25001' && /READ COMMITTED/.test(r.message ?? '') && await unchanged())) isoWrong.request_change.push(`${level}: ${r.id ? 'ACCEPTED' : `${r.code} ${cut(r.message ?? '', 60)}`}`);
+        // A request that would be refused anyway (Joan may not add apps) is still refused for the level first: stale rights are never consulted.
+        const rj = await act(joan, 'add_app', null, { id: 'iso_app', name: 'Made-up App', address: null });
+        if (!(rj.code === '25001' && await unchanged())) isoWrong.request_change.push(`${level}, a request refused anyway: ${rj.id ? 'ACCEPTED' : `${rj.code} ${cut(rj.message ?? '', 60)}`}`);
+        const d = await declare('vehiclecomparo_owner', 'vehiclecomparo', { capabilities: [{ name: 'iso_probe', label: 'Iso probe', defaultRoles: [] }] });
+        if (!(d.code === '25001' && /READ COMMITTED/.test(d.message ?? '') && await unchanged())) isoWrong.declare.push(`${level}: ${d.n !== undefined ? 'ACCEPTED' : `${d.code} ${cut(d.message ?? '', 60)}`}`);
+        // ...and a declaration that would add nothing (so would never reach the log) is refused too.
+        const dn = await declare('vehiclecomparo_owner', 'vehiclecomparo', { capabilities: [{ name: 'edit_values', label: 'Edit values', defaultRoles: [] }] });
+        if (!(dn.code === '25001' && await unchanged())) isoWrong.declare.push(`${level}, one adding nothing: ${dn.n !== undefined ? 'ACCEPTED' : `${dn.code} ${cut(dn.message ?? '', 60)}`}`);
+        await db.query('savepoint direct');
+        let direct = 'NOT refused';
+        try { await db.query(`select foundation.log_change('probe', null, null, '{}')`); } catch (e) { direct = `${(e as { code?: string }).code}`; }
+        await db.query('rollback to savepoint direct');
+        if (!(direct === '25001' && await unchanged())) isoWrong.log_change.push(`${level}: ${direct}`);
+      });
+    }
+    const wrongText = (k: keyof typeof isoWrong) => (isoWrong[k].length ? `; wrong: ${isoWrong[k].join('; ')}` : '');
+    E(`request_change refuses REPEATABLE READ and SERIALIZABLE (25001, "run this at READ COMMITTED"), even a request that would be refused anyway, nothing written, nothing logged (${realLevels.length - isoWrong.request_change.length}/${realLevels.length}${wrongText('request_change')})`, isoWrong.request_change.length === 0);
+    E(`declare refuses them too, even one that would add nothing, nothing written or logged (${realLevels.length - isoWrong.declare.length}/${realLevels.length}${wrongText('declare')})`, isoWrong.declare.length === 0);
+    E(`and so does log_change, called directly (${realLevels.length - isoWrong.log_change.length}/${realLevels.length}${wrongText('log_change')})`, isoWrong.log_change.length === 0);
+
     // ── 200 lines from one connection, then the chain again (Review Focus 3) ─────────────────────────────────
     const seed = await logCount();
     await db.query('savepoint many');
@@ -366,13 +525,13 @@ export async function change0008(db: pg.Client, expect: Expect, ctx: { ownerSub:
     // ── The migration-safety check knows 0008's bridge ───────────────────────────────────────────────────────
     const ms = await checkMigrationSafety(db, OWNERSHIP);
     const bridgeLine = ms.lines.find((l) => /bridges are exactly/.test(l)) ?? 'no bridges line';
-    E(`the migration-safety check lists 0008's bridge (declare) and finds exactly the bridges listed (${bridgeLine.slice(2, 170)})`, /^✅/.test(bridgeLine) && /0008's included/.test(bridgeLine));
+    E(`the migration-safety check lists 0008's bridge (declare) and finds exactly the bridges listed (${cut(bridgeLine.slice(2), 200)})`, /^✅/.test(bridgeLine) && /0008's included/.test(bridgeLine));
     await db.query('savepoint no_declare_bridge');
     try {
       await db.query('revoke execute on function foundation.declare(text, jsonb) from vehiclecomparo_owner');
       const msMissing = await checkMigrationSafety(db, OWNERSHIP);
       const missLine = msMissing.lines.find((l) => /bridges are exactly/.test(l)) ?? 'no bridges line';
-      E(`...and reports declare's bridge missing once it's revoked (${missLine.replace(/^.*?\(/, '(').slice(0, 150)})`, /^❌/.test(missLine) && /1 missing: vehiclecomparo_owner execute on function foundation\.declare/.test(missLine));
+      E(`...and reports declare's bridge missing once it's revoked (${cut(missLine.replace(/^.*?\(/, '('), 170)})`, /^❌/.test(missLine) && /1 missing: vehiclecomparo_owner execute on function foundation\.declare/.test(missLine));
     } catch (e) { E(`a revoked declare bridge (${describeDbError(e)})`, false); }
     finally { await db.query('rollback to savepoint no_declare_bridge'); }
 
@@ -396,7 +555,7 @@ export async function change0008(db: pg.Client, expect: Expect, ctx: { ownerSub:
       await db.query('drop policy change_log_owner_only on foundation.change_log');
       await db.query('reset role');
       const blind = await act(owner, 'whitelist', 'vehiclecomparo', { email: at('no.rule'), name: 'Made-up No Rule', role: 'member' });
-      E(`...and without the log's one rule, a change is refused outright, never applied unlogged (${blind.id ? 'ACCEPTED' : `${blind.code}: ${(blind.message ?? '').slice(0, 70)}`})`, !blind.id && blind.code === '42501');
+      E(`...and without the log's one rule, a change is refused outright, never applied unlogged (${blind.id ? 'ACCEPTED' : `${blind.code}: ${cut(blind.message ?? '', 90)}`})`, !blind.id && blind.code === '42501');
     } catch (e) { E(`the change path owned by foundation_owner (${describeDbError(e)})`, false); }
     finally { await db.query('rollback to savepoint handed8'); await db.query('reset role'); }
   } catch (e) {

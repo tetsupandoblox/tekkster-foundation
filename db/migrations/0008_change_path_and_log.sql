@@ -10,6 +10,8 @@
 -- Who may raise whose power (Review Focus 1, 5): nobody changes their own role; App owner is never set or taken away,
 -- only handed over; nobody gives a role ranked above their own; manage_roles works only on roles ranked below the
 -- caller's own (so a role can't add to itself); the platform owner counts as rank 100 in every app.
+-- Every check here is written so that "unknown" (null) refuses: a condition that is null is never read as "allowed".
+-- Everything that writes the log, or reads who may do what, runs at READ COMMITTED only (see require_read_committed).
 -- SUNSET(leaving-supabase): the grants and revokes name Supabase's API roles anon, authenticated and service_role (register entry 6).
 
 -- ── 1. The change log ───────────────────────────────────────────────────────────────────────────────────
@@ -65,10 +67,33 @@ end $$;
 create trigger change_log_append_only before update or delete or truncate on foundation.change_log
   for each statement execute function foundation.change_log_append_only();
 
+-- The isolation level this transaction runs at. Its own tiny function so a test can stand in for the other levels:
+-- a transaction's level can't be changed once it has run a query, and the suite runs inside one.
+create or replace function foundation.isolation_level()
+returns text language sql stable set search_path = '' as $$
+  select current_setting('transaction_isolation')
+$$;
+
+-- The change log's chain, and every question "may this person do that?", are only sound at READ COMMITTED. Under
+-- REPEATABLE READ or SERIALIZABLE the transaction's picture predates the previous writer's commit: after taking the
+-- log's lock it would read a stale last line (and fork the chain), and read stale roles. So those levels are refused,
+-- plainly, before anything is read or written (SQLSTATE 25001, not 42501: nobody is being told "no", the caller is
+-- asked to run it differently). Callers in this repo: the app runner and db:foundation (plain begin: READ COMMITTED);
+-- db:roles runs at REPEATABLE READ but never calls request_change, declare or log_change.
+create or replace function foundation.require_read_committed()
+returns void language plpgsql stable set search_path = '' as $$
+begin
+  if foundation.isolation_level() is distinct from 'read committed' then
+    raise exception using errcode = '25001',
+      message = 'Run this at READ COMMITTED: the change log and the permission checks are not sound at ' || coalesce(foundation.isolation_level(), 'an unknown isolation level') || '.';
+  end if;
+end $$;
+
 -- The one writer. Writes are serialised by one lock, held to the end of the writer's transaction (taken before the
 -- line's id is drawn, so ids follow the chain). The actor is the signed-in caller; a declaration has none.
 create or replace function foundation.log_change(kind text, app text, subject uuid, detail jsonb)
 returns bigint language sql set search_path = '' as $$
+  select foundation.require_read_committed();
   select pg_advisory_xact_lock(hashtext('foundation.change_log'));
   insert into foundation.change_log (actor, kind, app, subject, detail)
   values (case when $1 = 'declare' then null else foundation.caller_member_id() end, $1, $2, $3, coalesce($4, '{}'::jsonb))
@@ -77,6 +102,8 @@ $$;
 
 -- Walks the chain from the first line: ok, how many lines were checked, and the first line whose fingerprint or
 -- link to the line before doesn't hold (null when all do). For the preflight and the owner; nobody else calls it.
+-- Its honest limit: deleting the LAST line can't be detected, because nothing outside this table anchors the head of
+-- the chain (every line but the last is still followed by the line that vouches for it).
 create or replace function foundation.verify_change_log()
 returns table (ok boolean, checked bigint, first_bad bigint)
 language plpgsql stable security definer set search_path = '' as $$
@@ -101,7 +128,7 @@ end $$;
 create or replace function foundation.require_capability(p_app text, p_capability text)
 returns void language plpgsql stable set search_path = '' as $$
 begin
-  if not foundation.can(p_app, p_capability) then
+  if not coalesce(foundation.can(p_app, p_capability), false) then
     raise exception using errcode = '42501',
       message = 'Not allowed: this needs ' || p_capability || ' in ' || coalesce(p_app, '(no app named)') || '.';
   end if;
@@ -162,11 +189,11 @@ begin
       raise exception using errcode = '22023', message = 'There is no role named ' || p_role || ' in ' || p_app || '.';
     end if;
   end if;
-  if p_role = 'app_owner' or now_role = 'app_owner' then
+  if coalesce(p_role = 'app_owner', false) or coalesce(now_role = 'app_owner', false) then
     raise exception using errcode = '42501',
       message = 'Not allowed: the App owner is handed over, never set or taken away (transfer_app_owner, by the App owner of ' || p_app || ' or the platform owner).';
   end if;
-  if new_rank > mine or now_rank > mine then
+  if coalesce(new_rank, 0) > mine or coalesce(now_rank, 0) > mine then
     raise exception using errcode = '42501',
       message = 'Not allowed: that role is ranked above your own in ' || p_app || ' (manage_people gives and takes roles up to your own rank).';
   end if;
@@ -183,6 +210,9 @@ end $$;
 -- whitelist {email, name, role}: manage_people in the app. The address is trimmed and lower-cased. The person is
 -- made if new, or reused if already a guest (their name is then left alone); the reply is the same either way, and
 -- every detail is checked before anyone is looked up, so nothing about other apps leaks (§5.1).
+-- The address is matched as lower(trim(email)): 0001's check (email = lower(trim(email))) only exists where 0001 made the
+-- table itself; an adopted table (VehicleComparo's, live) carries no such guarantee, and a legacy capitalised row
+-- must be found, not duplicated.
 create or replace function foundation.apply_whitelist(p_app text, p_detail jsonb)
 returns bigint language plpgsql set search_path = '' as $$
 declare
@@ -206,7 +236,7 @@ begin
   if given is null then
     raise exception using errcode = '22023', message = 'whitelist always gives a role in the app: name one.';
   end if;
-  select m.id into who from foundation.members m where m.email = addr and m.left_at is null;
+  select m.id into who from foundation.members m where lower(trim(m.email)) = addr and m.left_at is null;
   if who is null then
     insert into foundation.members (email, name) values (addr, person_name) returning id into who;
   end if;
@@ -299,7 +329,9 @@ begin
 end $$;
 
 -- role_capability {role, capability, on}: manage_roles in the app. Never the App owner's row; only roles ranked
--- below the caller's own; only a registered capability.
+-- below the caller's own; only a registered capability. Ticking one ON needs the caller to hold it themselves (an
+-- Admin never hands out power they don't have; the App owner and platform owner hold every registered capability).
+-- Taking one away (on: false) needs no such rule: it only lowers a role ranked below the caller's, which never raises power.
 create or replace function foundation.apply_role_capability(p_app text, p_detail jsonb)
 returns bigint language plpgsql set search_path = '' as $$
 declare
@@ -329,6 +361,10 @@ begin
     raise exception using errcode = '22023', message = coalesce(cap, '(none)') || ' is not a registered capability of ' || p_app || '.';
   end if;
   if (p_detail -> 'on') = 'true'::jsonb then
+    if not coalesce(foundation.can(p_app, cap), false) then
+      raise exception using errcode = '42501',
+        message = 'Not allowed: you can''t give a role ' || cap || ' in ' || p_app || ', because you don''t hold it yourself.';
+    end if;
     insert into foundation.role_capabilities (app, role, capability) values (p_app, given, cap) on conflict do nothing;
   else
     delete from foundation.role_capabilities rc where rc.app = p_app and rc.role = given and rc.capability = cap;
@@ -380,12 +416,15 @@ declare
   me uuid := foundation.caller_member_id();
   old_owner uuid;
   who uuid;
+  allowed boolean;
 begin
   if p_app is null or not exists (select 1 from foundation.apps a where a.id = p_app) then
-    raise exception using errcode = '22023', message = 'transfer_app_owner needs an app.';
+    raise exception using errcode = '22023', message = 'transfer_app_owner needs the id of an app that exists.';
   end if;
   select r.member_id into old_owner from foundation.role_assignments r where r.app = p_app and r.role = 'app_owner';
-  if me is null or not (me = old_owner or (p_app <> 'foundation' and foundation.is_platform_owner())) then
+  -- An app with no App owner makes old_owner null, and "me = null" is null, not false: it must read as "not the owner".
+  allowed := me is not null and (coalesce(me = old_owner, false) or (p_app <> 'foundation' and coalesce(foundation.is_platform_owner(), false)));
+  if not coalesce(allowed, false) then
     raise exception using errcode = '42501', message = case when p_app = 'foundation'
       then 'Not allowed: only the platform owner hands the platform over.'
       else 'Not allowed: only the App owner of ' || p_app || ', or the platform owner, hands it over.' end;
@@ -413,10 +452,13 @@ begin
 end $$;
 
 -- ── 4. The one change path (§6.5) ───────────────────────────────────────────────────────────────────────
--- Takes the log's lock first, so two changes never interleave; then hands the request to its kind. Setting values
+-- Refuses other isolation levels, then strangers (before the lock, so nobody who isn't a guest can queue on it). Takes
+-- the log's lock, so two changes never interleave; then hands the request to its kind. Setting values
 -- are designed, not built (§5.10): refused. Any other kind: refused.
 create or replace function foundation.request_change(kind text, app text, detail jsonb)
 returns bigint language sql security definer set search_path = '' as $$
+  select foundation.require_read_committed();
+  select foundation.refuse_change('Not allowed: only a current guest can ask for a change.') where foundation.caller_member_id() is null;
   select pg_advisory_xact_lock(hashtext('foundation.change_log'));
   select case $1
     when 'whitelist' then foundation.apply_whitelist($2, $3)
@@ -459,10 +501,15 @@ declare
   added integer := 0;
   added_roles jsonb := '[]';
   added_caps jsonb := '[]';
+  allowed boolean := false;
 begin
-  if owner_role is null or not exists (select 1 from pg_catalog.pg_roles r where r.rolname = owner_role)
-     or not pg_has_role(session_user, owner_role::name, 'MEMBER')
-     or (stepped <> 'none' and not pg_has_role(stepped::name, owner_role::name, 'MEMBER')) then
+  perform foundation.require_read_committed();
+  -- Nested, so pg_has_role never runs for a role that doesn't exist; a null anywhere reads as "not allowed".
+  if owner_role is not null and exists (select 1 from pg_catalog.pg_roles r where r.rolname = owner_role) then
+    allowed := coalesce(pg_has_role(session_user, owner_role::name, 'MEMBER'), false)
+      and (stepped = 'none' or coalesce(pg_has_role(stepped::name, owner_role::name, 'MEMBER'), false));
+  end if;
+  if not coalesce(allowed, false) then
     raise exception using errcode = '42501',
       message = 'Not allowed: only ' || coalesce(owner_role, 'an app''s own database owner') || ' declares names for ' || coalesce(p_app, 'an app') || '.';
   end if;
@@ -540,7 +587,7 @@ revoke execute on function foundation.change_log_hash(foundation.change_log), fo
   foundation.put_square(text, uuid, text, uuid), foundation.apply_whitelist(text, jsonb), foundation.apply_set_role(text, jsonb),
   foundation.apply_remove_from_guest_list(text, jsonb), foundation.apply_leave(text, jsonb), foundation.apply_new_role(text, jsonb),
   foundation.apply_role_capability(text, jsonb), foundation.apply_add_app(text, jsonb), foundation.apply_transfer_app_owner(text, jsonb),
-  foundation.refuse_change(text), foundation.request_change(text, text, jsonb), foundation.apply_declare(text, jsonb),
+  foundation.refuse_change(text), foundation.isolation_level(), foundation.require_read_committed(), foundation.request_change(text, text, jsonb), foundation.apply_declare(text, jsonb),
   foundation.declare(text, jsonb) from public, anon, authenticated, service_role;
 -- The bridge (src/db/bridges.ts, BRIDGES_0008): each app's own migrations declare through it; it refuses other apps.
 grant execute on function foundation.declare(text, jsonb) to palimpath_owner, vehiclecomparo_owner;

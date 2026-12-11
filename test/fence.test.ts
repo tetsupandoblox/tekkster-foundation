@@ -185,6 +185,9 @@ test('0008 (request_change, the change log, declare()) is judged by the gate, no
   const { FOUNDATION_DIR } = await import('../src/db/connect.ts');
   const r = foundationFence(FOUNDATION_DIR);
   assert.ok(!r.skipped.includes('0008_change_path_and_log.sql'), '0008 is after the gate: never skipped');
-  assert.equal(r.checked, 3, `0006, 0007 and 0008 are read (${r.checked} checked)`);
+  // Exact, but derived: every migration file from 0006 on is read (the gate skips only the ones before it), so a new file adds one.
+  const { readdirSync } = await import('node:fs');
+  const fromTheGate = readdirSync(FOUNDATION_DIR).filter((f) => /^\d{4}_.*\.sql$/.test(f) && f >= '0006').length;
+  assert.equal(r.checked, fromTheGate, `every migration from 0006 on is read (${r.checked} checked, ${fromTheGate} files)`);
   assert.deepEqual(r.failures, []);
 });
