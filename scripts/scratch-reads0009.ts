@@ -214,8 +214,80 @@ export async function reads0009(db: pg.Client, expect: Expect, ctx: { ownerSub: 
     E(`ostiarch_log(max_rows) returns at most that many, the newest; a negative asks for none (${two.length}: ${ids(two).join(',')}; ${none.length})`,
       two.length === 2 && ids(two).join() === ids(ownerLog).slice(0, 2).join() && none.length === 0);
 
-    // ── My account (§5.7) and the log check ───────────────────────────────────────────────────────────────────
     const account = async (who: Who) => (await rows(who, 'select public.my_account() as a'))[0].a as { name: string; email: string; apps: Row[] } | null;
+    // max_rows is bounded: null → 500, zero or below → none, above 5000 → 5000. It needs more than 5000 lines to show, so a
+    // few thousand are written as master (in a savepoint, rolled back).
+    await db.query('savepoint many_lines');
+    try {
+      await db.query(`select foundation.log_change('whitelist', 'palimpath', null, '{}'::jsonb) from generate_series(1, 5100)`);
+      const total = Number((await one('select count(*) as n from foundation.change_log')).n);
+      const sizes: Record<string, number> = {};
+      for (const [k, arg] of [['default', ''], ['null', 'null'], ['zero', '0'], ['negative', '-5'], ['500', '500'], ['5000', '5000'], ['5001', '5001'], ['huge', '2147483647']] as [string, string][])
+        sizes[k] = (await rows(owner, `select id from public.ostiarch_log(${arg})`)).length;
+      const top = await rows(owner, 'select id from public.ostiarch_log(null)');
+      const want = { default: 500, null: 500, zero: 0, negative: 0, '500': 500, '5000': 5000, '5001': 5000, huge: 5000 };
+      E(`ostiarch_log is bounded: no argument and null give 500, zero and negative none, 5000 gives 5000, and 5001 or a huge number only 5000 (of ${total} lines; ${JSON.stringify(sizes)})`,
+        total > 5000 && JSON.stringify(sizes) === JSON.stringify(want) && Number(top[0].id) === Number((await one('select max(id) as m from foundation.change_log')).m));
+    } catch (e) { E(`ostiarch_log's bounds (${describeDbError(e)})`, false); }
+    finally { await db.query('rollback to savepoint many_lines'); }
+
+    // ── A retired app: the platform owner still sees it, an Admin of it sees nothing of it ──────────────────────
+    await db.query('savepoint retired9');
+    try {
+      await db.query(`update foundation.apps set status = 'retired' where id = 'palimpath'`);
+      const palSquares = Number((await one(`select count(*) as n from foundation.role_assignments r join foundation.members m on m.id = r.member_id where r.app = 'palimpath' and m.left_at is null`)).n);
+      const palAllLines = Number((await one(`select count(*) as n from foundation.change_log where app = 'palimpath'`)).n);
+      const o = { grid: await rows(owner, 'select * from public.ostiarch_grid()'), apps: await rows(owner, 'select * from public.ostiarch_apps()'),
+        roles: await roleRows(owner, 'palimpath'), log: await rows(owner, 'select * from public.ostiarch_log()') };
+      const a = { grid: await rows(joan, 'select * from public.ostiarch_grid()'), apps: await rows(joan, 'select * from public.ostiarch_apps()'),
+        roles: await roleRows(joan, 'palimpath'), log: await rows(joan, 'select * from public.ostiarch_log()') };
+      E(`a retired app (Palimpath): the owner still sees it everywhere: its ${palSquares} squares in the grid, the app, its 12 role rows and all ${palAllLines} of its log lines (${o.grid.filter((r) => r.app === 'palimpath').length}; ${o.apps.filter((r) => r.id === 'palimpath').length}; ${o.roles.length}; ${o.log.filter((r) => r.app === 'palimpath').length})`,
+        o.grid.filter((r) => r.app === 'palimpath').length === palSquares && o.apps.some((r) => r.id === 'palimpath') && o.roles.length === 12
+        && o.log.filter((r) => r.app === 'palimpath').length === palAllLines && o.log.length === allLines);
+      E(`...and its Admin (Joan) sees nothing of it: no squares, no app, no role rows, no log lines (${a.grid.length}; ${a.apps.length}; ${a.roles.length}; ${a.log.length})`,
+        a.grid.length === 0 && a.apps.length === 0 && a.roles.length === 0 && a.log.length === 0);
+    } catch (e) { E(`a retired app (${describeDbError(e)})`, false); }
+    finally { await db.query('rollback to savepoint retired9'); }
+
+    // ── An App owner who is not the platform owner (Palimpath handed to Joan) ───────────────────────────────────
+    await db.query('savepoint app_owner9');
+    try {
+      await change(owner, 'transfer_app_owner', 'palimpath', { member: joanId });
+      const pal = (await db.query(`select m.id, m.email from foundation.members m join foundation.role_assignments r on r.member_id = m.id where r.app = 'palimpath' and m.left_at is null order by m.id`)).rows;
+      const palLinesNow = Number((await one(`select count(*) as n from foundation.change_log where app = 'palimpath'`)).n);
+      const g = await rows(joan, 'select * from public.ostiarch_grid()');
+      const ap = await rows(joan, 'select * from public.ostiarch_apps()');
+      const ar = await roleRows(joan, 'palimpath'), arVc = await roleRows(joan, 'vehiclecomparo');
+      const lg = await rows(joan, 'select * from public.ostiarch_log()');
+      const text = words(g) + words(lg);
+      E(`an App owner who isn't the platform owner (Joan, after Palimpath is handed to her) sees that app in apps with may_manage_roles true and herself named its owner (${ap.map((x) => `${x.id} roles ${x.may_manage_roles} owner ${x.app_owner_name}`).join(',')}), its 12 role rows, and nothing of VehicleComparo's (${ar.length}; ${arVc.length})`,
+        ap.length === 1 && ap[0].id === 'palimpath' && ap[0].may_manage_roles === true && ap[0].app_owner_name === 'Joan Anderson' && ar.length === 12 && arVc.length === 0);
+      E(`...her grid is exactly Palimpath's squares with their emails (${g.length}/${pal.length}; emails ${g.filter((r) => r.email !== null).length}), her log exactly Palimpath's ${palLinesNow} lines, the handover among them (${lg.length}; ${lg.filter((r) => r.kind === 'transfer_app_owner').length}), and no John's email (his name shows in the Palimpath line about him), no yellow row and no VehicleComparo line (text leaks: ${[JOHN, YELLOW, 'Yellow Row'].filter((s) => text.includes(s)).length})`,
+        g.length === pal.length && g.every((r) => r.app === 'palimpath' && r.email === pal.find((p) => p.id === r.member_id)?.email)
+        && lg.length === palLinesNow && lg.every((r) => r.app === 'palimpath') && lg.some((r) => r.kind === 'transfer_app_owner')
+        && ![JOHN, YELLOW, 'Yellow Row'].some((s) => text.includes(s)));
+    } catch (e) { E(`an App owner who is not the platform owner (${describeDbError(e)})`, false); }
+    finally { await db.query('rollback to savepoint app_owner9'); }
+
+    // ── Admin of one app, Member of another (John: Admin of Palimpath, Member of VehicleComparo) ──────────────
+    await db.query('savepoint mixed9');
+    try {
+      await db.query(`insert into foundation.role_assignments (member_id, app, role) values ($1, 'palimpath', 'admin')`, [johnId]);
+      const pal = (await db.query(`select m.id from foundation.members m join foundation.role_assignments r on r.member_id = m.id where r.app = 'palimpath' and m.left_at is null`)).rows;
+      const palLinesNow = Number((await one(`select count(*) as n from foundation.change_log where app = 'palimpath'`)).n);
+      const g = await rows(john, 'select * from public.ostiarch_grid()');
+      const lg = await rows(john, 'select * from public.ostiarch_log()');
+      const ap = await rows(john, 'select * from public.ostiarch_apps()');
+      const acc = await account(john);
+      E(`a person who is Admin of Palimpath and Member of VehicleComparo (John) sees only Palimpath in the grid (${g.length}/${pal.length} squares, apps ${[...new Set(g.map((r) => r.app))].join(',')}), the apps (${ap.map((x) => x.id).join(',')}) and the log (${lg.length}/${palLinesNow} lines, apps ${[...new Set(lg.map((r) => r.app))].join(',')}), never his own VehicleComparo square or its lines`,
+        g.length === pal.length && g.every((r) => r.app === 'palimpath') && ap.length === 1 && ap[0].id === 'palimpath'
+        && lg.length === palLinesNow && lg.every((r) => r.app === 'palimpath'));
+      E(`...while his my_account lists both apps, with his role in each (${acc?.apps.map((a) => `${a.id} ${a.role_label}`).join(', ')})`,
+        !!acc && acc.apps.length === 2 && acc.apps.some((a) => a.id === 'palimpath' && a.role_label === 'Admin') && acc.apps.some((a) => a.id === 'vehiclecomparo' && a.role_label === 'Member'));
+    } catch (e) { E(`a mixed-role person (${describeDbError(e)})`, false); }
+    finally { await db.query('rollback to savepoint mixed9'); }
+
+    // ── My account (§5.7) and the log check ───────────────────────────────────────────────────────────────────
     const janeAcc = await account(jane), ownerAcc = await account(owner), joanAcc = await account(joan);
     E(`Jane's my_account is hers, and lists exactly Palimpath, as Member (${janeAcc ? `${janeAcc.name}; email ${janeAcc.email === JANE ? 'hers' : 'WRONG'}; ${janeAcc.apps.map((a) => `${a.id} ${a.role_label}`).join(',')}` : 'null'})`,
       !!janeAcc && janeAcc.name === 'Jane Doe' && janeAcc.email === JANE && janeAcc.apps.length === 1 && janeAcc.apps[0].id === 'palimpath'

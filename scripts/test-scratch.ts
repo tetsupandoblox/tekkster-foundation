@@ -9,6 +9,7 @@ import { snapshotRehearsal } from './scratch-snapshot';
 import { isolationOnScratch } from './scratch-isolation';
 import { change0008 } from './scratch-change0008';
 import { reads0009 } from './scratch-reads0009';
+import { defaultsInForce, supabaseDefaultsSql } from './scratch-defaults';
 import { addSnapshotWorld, checkFoundationDatabase, checkFoundationIdentity, checkSnapshotCoverage, FOUNDATION_PROBES, snapshot, snapshotCoverage, snapshotDiff, type CheckResult, type Probe } from '../src/checks/index';
 
 const VERSION = JSON.parse(readFileSync('package.json', 'utf8')).version as string;
@@ -556,6 +557,16 @@ async function main() {
     // ── access0007: apps, roles, capabilities, role assignments and can() (Ostiarch phase 1, Task 1) ──────────
     // Made-up people join the 0006 guest list and their access is read; then 0007 is applied over them, as it will be
     // live. Everything here is rolled back at the end; 0007 is then applied again for the checks below.
+    // Supabase-style default privileges, from here to the end of the run (rolled back with it), so BEFORE 0007 is applied:
+    // a function master creates in public or foundation starts open to anon, authenticated and service_role, as stock
+    // Supabase does. Every revoke in 0007, 0008 and 0009 is then load-bearing, and the checks below prove each one.
+    // Not earlier: 0001–0006 were written for this project's real defaults, where master's new functions in public are
+    // already locked (scratch's pg_default_acl shows it; docs/migration-safety-design.md says so), and their rehearsals
+    // count on it. Not for foundation_owner: db:roles locks every owner role's new functions on purpose, live too.
+    // Control: a throwaway function master makes now is open to all three. (scripts/scratch-defaults.ts says what is assumed.)
+    for (const s of supabaseDefaultsSql(['postgres'])) await db.query(s);
+    const dflt = await defaultsInForce(db, ['postgres']);
+    expect(`Supabase-style default privileges are in force before 0007: a function master makes starts open to anon, authenticated and service_role (${dflt.found})`, dflt.ok);
     await db.query('savepoint access0007');
     try {
       const at = (local: string) => [local, 'example.invalid'].join('@'); // built at run time: no address in this file

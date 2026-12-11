@@ -71,7 +71,7 @@ $$;
 
 -- ── 3. The apps and their roles (§5.3) ──────────────────────────────────────────────────────────────────
 -- The apps the caller has manage_people or manage_roles in; every app for the platform owner (retired ones included,
--- so they can be seen). The App owner's name is null when the app has none, or when theirs is a former guest's square.
+-- so they can be seen; for anyone else a retired app is gone, as can() says no there). The App owner's name is null when the app has none, or when theirs is a former guest's square.
 create or replace function foundation.ostiarch_apps()
 returns table (id text, name text, address text, app_owner_name text, may_manage_roles boolean)
 language sql stable security definer set search_path = '' as $$
@@ -103,10 +103,15 @@ language sql stable security definer set search_path = '' as $$
 $$;
 
 -- ── 4. The log (§5.6) ───────────────────────────────────────────────────────────────────────────────────
--- Newest first, at most max_rows (null: 500; below zero: none). The platform owner sees every line; anyone else the
+-- Newest first, at most max_rows: null means 500; zero or below means none (no error: the screen asked for nothing);
+-- above 5000 means 5000 (a screen is never handed the whole log in one go). The platform owner sees every line; anyone else the
 -- lines of apps where they have read_log (a line with no app, such as leaving the guest list, is the platform owner's
 -- alone). A line's details may carry an "email" key: it is removed unless the caller may see the line's subject
 -- (may_see_member). A line with no subject, or a former guest's, never shows one. Names are display_name's.
+-- RULE FOR EVERY WRITER OF change_log.detail: an email address may be put only under the top-level key "email" (that is
+-- the one key stripped below), never nested or under another name. 0008's writers put none today.
+-- A retired app's lines are the platform owner's alone: an Admin's read_log is false there (can() says no), so the
+-- retired-app choice is the same in every read: the platform owner still sees it, nobody else does.
 create or replace function foundation.ostiarch_log(max_rows integer default 500)
 returns table (id bigint, at timestamptz, actor_name text, kind text, app text, subject_name text, detail jsonb)
 language sql stable security definer set search_path = '' as $$
@@ -117,7 +122,7 @@ language sql stable security definer set search_path = '' as $$
     from foundation.change_log l, caller c
    where c.platform_owner or l.app in (select r.id from readable r)
    order by l.id desc
-   limit greatest(coalesce($1, 500), 0)
+   limit least(greatest(coalesce($1, 500), 0), 5000)
 $$;
 
 -- ── 5. My account (§5.7) ────────────────────────────────────────────────────────────────────────────────
