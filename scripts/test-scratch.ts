@@ -2,7 +2,8 @@
 // Supabase project takes (spec §6.3 rule 6). Everything happens in ONE transaction that is always rolled
 // back, so the scratch database is left exactly as it was. Run: npm run test:scratch
 import { readFileSync } from 'node:fs';
-import { addMadeUpSignIn, applyFoundationMigrations, handoverSql, onSupabaseProblem, openScratch, OWNERSHIP, PUBLIC_WRAPPERS, setupSql, undoSql } from '../src/db/index';
+import { addMadeUpSignIn, applyFoundationMigrations, DOORWAYS_0007, handoverSql, onSupabaseProblem, openScratch, OWNERS, OWNERSHIP, PUBLIC_WRAPPERS, setupSql, undoSql } from '../src/db/index';
+import { checkMigrationSafety } from '../src/checks/migration-safety';
 import { rolesRehearsal } from './scratch-roles';
 import { snapshotRehearsal } from './scratch-snapshot';
 import { isolationOnScratch } from './scratch-isolation';
@@ -10,6 +11,9 @@ import { addSnapshotWorld, checkFoundationDatabase, checkFoundationIdentity, che
 
 const VERSION = JSON.parse(readFileSync('package.json', 'utf8')).version as string;
 const OWNER = 'owner@scratch-test.example.com';
+// The L3 handover rehearsals below run on the database as it was at L3 (0001–0006): 0007's doorways don't exist yet.
+// 0007 is applied after them (block access0007), and its own handover rehearsal there uses the full list.
+const WRAPPERS_0006 = PUBLIC_WRAPPERS.filter((n) => !DOORWAYS_0007.includes(n));
 
 function report(r: CheckResult) {
   console.log(`${r.ok ? '✅ PASS' : '❌ FAIL'}  ${r.name}`);
@@ -189,9 +193,9 @@ async function main() {
       /^0006_/.test(refusal0006) && /run db:roles first/.test(refusal0006));
     try {
       for (const s of setupSql()) await db.query(s);
-      const six = await applyFoundationMigrations(db, { version: VERSION, mode: 'caller' });
+      const six = await applyFoundationMigrations(db, { version: VERSION, mode: 'caller', upTo: '0006_signin_chokepoints_and_bridges.sql' });
       expect(`after db:roles setup, 0006 applies: ${six.applied.join(', ') || 'none'}`, six.applied.join(',') === '0006_signin_chokepoints_and_bridges.sql');
-      const again = await applyFoundationMigrations(db, { version: VERSION, mode: 'caller' });
+      const again = await applyFoundationMigrations(db, { version: VERSION, mode: 'caller', upTo: '0006_signin_chokepoints_and_bridges.sql' });
       expect(`a second run applies nothing (${again.already.length} already applied)`, again.applied.length === 0 && again.already.length === 6);
     } catch (e) {
       expect(`after db:roles setup, 0006 applies (${(e as Error).message})`, false);
@@ -320,7 +324,7 @@ async function main() {
     try {
       // The real handover (db:roles, L3), for the foundation's part: on an empty database neither app exists yet.
       const none = { foundation: [], palimpath: [], vehiclecomparo: [] };
-      for (const s of handoverSql({ schemas: { ...none, foundation: ['foundation'] }, publicObjects: { ...none, foundation: [...PUBLIC_WRAPPERS] }, ledgers: OWNERSHIP.ledgers }))
+      for (const s of handoverSql({ schemas: { ...none, foundation: ['foundation'] }, publicObjects: { ...none, foundation: [...WRAPPERS_0006] }, ledgers: OWNERSHIP.ledgers }))
         await db.query(s);
       const owners = (await db.query(`select string_agg(distinct pg_get_userbyid(p.proowner), ',') as o from pg_proc p where p.oid = any ($1::regprocedure[])`,
         [[...SIGNIN_FUNCS, 'public.current_email()', 'public.leave_guest_list(uuid)']])).rows[0].o;
@@ -356,7 +360,7 @@ async function main() {
     try {
       const ADOPTED = ['public.is_member()', 'public.can_administer()'];
       const none = { foundation: [], palimpath: [], vehiclecomparo: [] };
-      const map = { schemas: { ...none, foundation: ['foundation'] }, publicObjects: { ...none, foundation: [...PUBLIC_WRAPPERS, 'is_member', 'can_administer'] }, ledgers: OWNERSHIP.ledgers };
+      const map = { schemas: { ...none, foundation: ['foundation'] }, publicObjects: { ...none, foundation: [...WRAPPERS_0006, 'is_member', 'can_administer'] }, ledgers: OWNERSHIP.ledgers };
       const bridged = async () => (await db.query(`select f, has_function_privilege('palimpath_owner', f::regprocedure, 'execute') as pp,
           has_function_privilege('vehiclecomparo_owner', f::regprocedure, 'execute') as vc, pg_get_userbyid(p.proowner) as owner
         from unnest($1::text[]) f join pg_proc p on p.oid = f::regprocedure order by f`, [ADOPTED])).rows;
@@ -542,6 +546,263 @@ async function main() {
     } catch (e) {
       expect(`a dormant gamer name (${(e as Error).message})`, false);
     } finally { await db.query('rollback to savepoint gamer'); }
+
+    // ── access0007: apps, roles, capabilities, role assignments and can() (Ostiarch phase 1, Task 1) ──────────
+    // Made-up people join the 0006 guest list and their access is read; then 0007 is applied over them, as it will be
+    // live. Everything here is rolled back at the end; 0007 is then applied again for the checks below.
+    await db.query('savepoint access0007');
+    try {
+      const at = (local: string) => [local, 'example.invalid'].join('@'); // built at run time: no address in this file
+      const JANE = at('jane.doe'), JOHN = at('john.smith'), JOAN = at('joan.anderson'), NOT_INVITED = at('not.invited');
+      const janeSub = await addMadeUpSignIn(db, JANE), johnSub = await addMadeUpSignIn(db, JOHN);
+      const joanSub = await addMadeUpSignIn(db, JOAN), strangerSub = await addMadeUpSignIn(db, NOT_INVITED);
+      await db.query(`insert into public.members (email, name) values ($1, 'Jane Doe'), ($2, 'John Smith')`, [JANE, JOHN]);
+      await db.query(`insert into public.members (email, name, role) values ($1, 'Joan Anderson', 'admin')`, [JOAN]);
+      const idOf = async (email: string) => (await db.query('select id from foundation.members where email = $1 and left_at is null', [email])).rows[0]?.id as string;
+      const ownerId = await idOf(OWNER), janeId = await idOf(JANE), johnId = await idOf(JOHN), joanId = await idOf(JOAN);
+      type Who = { label: string; sub: string | null; email: string };
+      const owner: Who = { label: 'the owner', sub: userId, email: OWNER }, jane: Who = { label: 'Jane (member)', sub: janeSub, email: JANE };
+      const john: Who = { label: 'John (member)', sub: johnSub, email: JOHN }, joan: Who = { label: 'Joan (admin)', sub: joanSub, email: JOAN };
+      const stranger: Who = { label: 'a signed-in stranger', sub: strangerSub, email: NOT_INVITED }, nobody: Who = { label: 'no sign-in', sub: null, email: '' };
+      // Asked with that person's sign-in claims: as a signed-in visitor (authenticated), signed out (anon), or as master
+      // (null: for the foundation's own functions, which no visitor may call). Rows, or the error's code and words.
+      type Answer = { rows?: Record<string, unknown>[]; code?: string; message?: string };
+      const ask = async (who: Who, role: 'authenticated' | 'anon' | null, sql: string, params: unknown[] = []): Promise<Answer> => {
+        await db.query('savepoint ask');
+        try {
+          await db.query("select set_config('request.jwt.claims', $1, true)", [who.sub ? JSON.stringify({ sub: who.sub, email: who.email }) : '']);
+          if (role) await db.query(`set local role ${role}`);
+          return { rows: (await db.query(sql, params)).rows };
+        } catch (e) { return { code: (e as { code?: string }).code ?? 'none', message: (e as Error).message }; }
+        finally { await db.query('rollback to savepoint ask'); }
+      };
+      // A write as master, kept if it works; the error's code and words if refused (nothing kept).
+      const tryIt = async (steps: [string, unknown[]?][]): Promise<Answer> => {
+        await db.query('savepoint try_it');
+        try {
+          let last: Record<string, unknown>[] = [];
+          for (const [sql, params] of steps) last = (await db.query(sql, params ?? [])).rows;
+          await db.query('release savepoint try_it');
+          return { rows: last };
+        } catch (e) {
+          await db.query('rollback to savepoint try_it');
+          return { code: (e as { code?: string }).code ?? 'none', message: (e as Error).message };
+        }
+      };
+      const one = async (sql: string, params: unknown[] = []) => (await db.query(sql, params)).rows[0] as Record<string, unknown>;
+
+      // Before 0007: who is a member, by the question every app's rules ask today.
+      const everyone = [owner, jane, john, joan, stranger, nobody];
+      const memberBefore = new Map<string, unknown>();
+      for (const w of everyone) memberBefore.set(w.label, (await ask(w, null, 'select foundation.is_member() as m')).rows?.[0]?.m);
+
+      const seven = await applyFoundationMigrations(db, { version: VERSION, mode: 'caller' });
+      expect(`access0007: 0007 applies over the made-up guest list (${seven.applied.join(', ') || 'none'})`, seven.applied.join(',') === '0007_apps_roles_capabilities.sql');
+
+      // The apps are rows, exactly the ownership map (plus 0007's own doorways, which the map now lists).
+      const apps = (await db.query('select id, schemas, public_objects, ledger, status from foundation.apps order by id')).rows;
+      const wantApps = [...OWNERS].sort().map((o) => ({ id: o, schemas: OWNERSHIP.schemas[o], public_objects: OWNERSHIP.publicObjects[o], ledger: OWNERSHIP.ledgers[o], status: 'active' }));
+      expect(`access0007: the apps rows equal the ownership map: schemas, public objects (with can and can_use), ledgers (${apps.length}/3 rows)`,
+        apps.length === 3 && JSON.stringify(apps) === JSON.stringify(wantApps) && DOORWAYS_0007.every((d) => (apps.find((a) => a.id === 'foundation')?.public_objects as string[]).includes(d)));
+      const roles = (await db.query(`select app, string_agg(role || ':' || label || ':' || rank, ',' order by rank desc) as r from foundation.roles group by app order by app`)).rows;
+      expect(`access0007: every app has the three built-in roles, App owner 100, Admin 50, Member 10 (${roles.length}/3 apps)`,
+        roles.length === 3 && roles.every((r) => r.r === 'app_owner:App owner:100,admin:Admin:50,member:Member:10'));
+      const caps = (await db.query(`select app, string_agg(capability, ',' order by capability) as c from foundation.capabilities group by app order by app`)).rows;
+      const BUILT_IN = 'manage_people,manage_roles,read_log,use';
+      expect(`access0007: the built-in capabilities, and the foundation's two more (${caps.map((c) => `${c.app}: ${c.c}`).join('; ')})`,
+        caps.length === 3 && caps.every((c) => c.c === (c.app === 'foundation' ? `manage_apps,manage_guest_list,${BUILT_IN}` : BUILT_IN)));
+      const ticks = (await db.query(`select app, role, string_agg(capability, ',' order by capability) as c from foundation.role_capabilities group by app, role order by app, role`)).rows;
+      const wantTick = (app: string, role: string) => ({ member: 'use', admin: 'manage_people,read_log,use',
+        app_owner: app === 'foundation' ? `manage_apps,manage_guest_list,${BUILT_IN}` : BUILT_IN } as Record<string, string>)[role];
+      expect(`access0007: the default ticks: Member uses; Admin also manages people and reads the log; App owner has every capability (${ticks.length}/9 role rows)`,
+        ticks.length === 9 && ticks.every((t) => t.c === wantTick(t.app as string, t.role as string)));
+
+      // Day one (Global Constraints): owner → App owner everywhere; member → Member, admin → Admin, in the two apps only.
+      const squaresOf = async (id: string) => (await db.query(`select string_agg(app || ':' || role, ',' order by app) as s from foundation.role_assignments where member_id = $1`, [id])).rows[0].s ?? '';
+      const day1 = { owner: await squaresOf(ownerId), jane: await squaresOf(janeId), john: await squaresOf(johnId), joan: await squaresOf(joanId) };
+      const allSquares = Number((await one('select count(*) as n from foundation.role_assignments')).n);
+      expect(`access0007: day one's squares: owner App owner of all three; members Member and the admin Admin of the two apps, none in foundation (${allSquares} squares; ${JSON.stringify(day1)})`,
+        day1.owner === 'foundation:app_owner,palimpath:app_owner,vehiclecomparo:app_owner' && day1.jane === 'palimpath:member,vehiclecomparo:member'
+        && day1.john === 'palimpath:member,vehiclecomparo:member' && day1.joan === 'palimpath:admin,vehiclecomparo:admin' && allSquares === 9);
+
+      // Identical access: can_use() says exactly what is_member() said before 0007, for every kind of visitor.
+      const same: string[] = [], differ: string[] = [];
+      for (const w of everyone) {
+        for (const app of ['vehiclecomparo', 'palimpath']) {
+          // Signed-in visitors ask the public doorway; with no sign-in, the foundation's own function is asked (anon may not
+          // call the doorway at all: checked below).
+          const r = w.sub ? await ask(w, 'authenticated', 'select public.can_use($1) as u', [app]) : await ask(w, null, 'select foundation.can_use($1) as u', [app]);
+          const now = r.rows?.[0]?.u, was = memberBefore.get(w.label) === true;
+          (now === was ? same : differ).push(`${w.label} in ${app}: ${was} → ${r.code ?? now}`);
+        }
+      }
+      expect(`access0007: can_use() equals is_member() from before 0007 for everyone (${same.length}/12 the same, ${[...memberBefore.values()].filter((m) => m === true).length} members${differ.length ? `; different: ${differ.join('; ')}` : ''})`,
+        same.length === 12 && differ.length === 0 && [...memberBefore.values()].filter((m) => m === true).length === 4);
+
+      // can(): only what a square ticks, and false (never an error, never null) for anything unknown.
+      const can = async (w: Who, app: string, cap: string) => {
+        const r = w.sub ? await ask(w, 'authenticated', 'select public.can($1, $2) as c', [app, cap]) : await ask(w, null, 'select foundation.can($1, $2) as c', [app, cap]);
+        return r.rows ? r.rows[0].c : `error ${r.code}`;
+      };
+      const falses: [string, Who, string, string][] = [
+        ["a member can't set VehicleComparo's AI cap", jane, 'vehiclecomparo', 'set_ai_cap'],
+        ['an unknown capability is no', jane, 'vehiclecomparo', 'nope'],
+        ['an unknown app is no', jane, 'no_such_app', 'use'],
+        ['an unknown capability is no, even for the platform owner', owner, 'vehiclecomparo', 'nope'],
+        ['an unknown app is no, even for the platform owner', owner, 'no_such_app', 'use'],
+        ["an Admin can't manage roles (App owner only)", joan, 'vehiclecomparo', 'manage_roles'],
+        ["an Admin of the apps has nothing in foundation", joan, 'foundation', 'manage_guest_list'],
+        ['a signed-in stranger has nothing', stranger, 'vehiclecomparo', 'use'],
+        ['no sign-in has nothing', nobody, 'vehiclecomparo', 'use'],
+      ];
+      const wrongFalse: string[] = [];
+      for (const [label, w, app, cap] of falses) { const c = await can(w, app, cap); if (c !== false) wrongFalse.push(`${label}: ${c}`); }
+      expect(`access0007: can() is false for what no square ticks, an unknown capability, an unknown app, a stranger and no sign-in (${falses.length - wrongFalse.length}/${falses.length}${wrongFalse.length ? `; wrong: ${wrongFalse.join('; ')}` : ''})`, wrongFalse.length === 0);
+      const trues: [string, Who, string, string][] = [
+        ['an Admin manages people in their app', joan, 'vehiclecomparo', 'manage_people'],
+        ['an Admin reads their app\'s log', joan, 'palimpath', 'read_log'],
+        ['the platform owner manages apps', owner, 'foundation', 'manage_apps'],
+        ['the platform owner manages roles in an app', owner, 'palimpath', 'manage_roles'],
+        ['a member uses their app', jane, 'palimpath', 'use'],
+      ];
+      const wrongTrue: string[] = [];
+      for (const [label, w, app, cap] of trues) { const c = await can(w, app, cap); if (c !== true) wrongTrue.push(`${label}: ${c}`); }
+      expect(`access0007: ...and true where a square ticks it (${trues.length - wrongTrue.length}/${trues.length}${wrongTrue.length ? `; wrong: ${wrongTrue.join('; ')}` : ''})`, wrongTrue.length === 0);
+      const anonCan = await ask(nobody, 'anon', `select public.can('vehiclecomparo', 'use') as c`);
+      const anonUse = await ask(nobody, 'anon', `select public.can_use('vehiclecomparo') as u`);
+      expect(`access0007: a signed-out visitor can't even ask (public.can ${anonCan.code ?? 'answered'}, public.can_use ${anonUse.code ?? 'answered'})`, anonCan.code === '42501' && anonUse.code === '42501');
+      const platform = [];
+      for (const w of [owner, jane, joan, stranger, nobody]) platform.push(`${w.label}: ${(await ask(w, null, 'select foundation.is_platform_owner() as p')).rows?.[0]?.p}`);
+      expect(`access0007: the platform owner is the one App owner of foundation (${platform.join('; ')})`,
+        platform.join('|') === 'the owner: true|Jane (member): false|Joan (admin): false|a signed-in stranger: false|no sign-in: false');
+      await db.query('savepoint retired');
+      await db.query(`update foundation.apps set status = 'retired' where id = 'palimpath'`);
+      const retired = [await can(owner, 'palimpath', 'use'), await can(jane, 'palimpath', 'use'), await can(owner, 'vehiclecomparo', 'use')];
+      await db.query('rollback to savepoint retired');
+      expect(`access0007: a retired app answers no to everyone, the platform owner included; the others are untouched (${retired.join(', ')})`, retired.join(',') === 'false,false,true');
+
+      // members.role is a read-only copy of the person's foundation role, written only by the sync trigger.
+      const roleOf = async (id: string) => (await one('select role from foundation.members where id = $1', [id])).role;
+      const keep = await tryIt([[`update foundation.role_assignments set role = 'app_owner', set_at = now() where member_id = $1 and app = 'foundation'`, [ownerId]]]);
+      const kept = await roleOf(ownerId);
+      const gave = await tryIt([[`insert into foundation.role_assignments (member_id, app, role, set_by) values ($1, 'foundation', 'admin', $2)`, [janeId, ownerId]]]);
+      const asAdmin = await roleOf(janeId);
+      const took = await tryIt([[`delete from foundation.role_assignments where member_id = $1 and app = 'foundation'`, [janeId]]]);
+      const back = await roleOf(janeId);
+      expect(`access0007: the role copy follows the foundation square: the owner's re-set keeps "owner"; Jane given Admin of foundation reads "admin", and "member" once it's taken away (${kept}, ${asAdmin}, ${back}${keep.code ?? gave.code ?? took.code ? `; refused: ${keep.message ?? gave.message ?? took.message}` : ''})`,
+        !keep.code && !gave.code && !took.code && kept === 'owner' && asAdmin === 'admin' && back === 'member');
+      const direct = await tryIt([[`update foundation.members set role = 'admin' where id = $1`, [janeId]]]);
+      expect(`access0007: a direct change of members.role, even as master, is refused (${direct.code ?? 'NOT refused'}: ${(direct.message ?? '').slice(0, 80)})`, direct.code === '42501' && (await roleOf(janeId)) === 'member');
+      // Joan: Admin of the two apps from day one, nothing in foundation, so her copy should read "member".
+      const synced = await tryIt([["select set_config('foundation.role_sync', 'on', true)"], [`update foundation.members set role = 'member' where id = $1`, [joanId]], ["select set_config('foundation.role_sync', '', true)"]]);
+      const madeUp = await tryIt([["select set_config('foundation.role_sync', 'on', true)"], [`update foundation.members set role = 'owner' where id = $1`, [janeId]]]);
+      await db.query("select set_config('foundation.role_sync', '', true)");
+      expect(`access0007: with the sync flag on, a write that matches the assignments goes through; one that doesn't is still refused (${synced.code ?? 'went through'}; ${madeUp.code ?? 'NOT refused'})`,
+        !synced.code && (await roleOf(joanId)) === 'member' && madeUp.code === '42501' && (await roleOf(janeId)) === 'member');
+      const born = await tryIt([[`insert into public.members (email, name, role) values ($1, 'Made-up', 'owner')`, [at('born.owner')]]]);
+      expect(`access0007: a new guest can't be added already holding a role (${born.code ?? 'NOT refused'})`, born.code === '42501');
+      const secondOwner = await tryIt([[`update foundation.role_assignments set role = 'app_owner' where member_id = $1 and app = 'vehiclecomparo'`, [janeId]]]);
+      expect(`access0007: one App owner per app (a second is refused: ${secondOwner.code ?? 'NOT refused'})`, secondOwner.code === '23505');
+
+      // Who may read whose row of the guest list: yourself; the platform owner every current guest; an Admin, the
+      // people who have a role in their apps. A whitelisted person with no role anywhere (a yellow row) is the
+      // platform owner's alone.
+      await db.query(`insert into public.members (email, name) values ($1, 'Yellow Row')`, [at('yellow.row')]);
+      const active = Number((await one('select count(*) as n from foundation.members where left_at is null')).n);
+      const inJoansApps = Number((await one(`select count(distinct m.id) as n from foundation.members m join foundation.role_assignments r on r.member_id = m.id
+        where m.left_at is null and r.app in ('vehiclecomparo', 'palimpath')`)).n);
+      const reads = async (w: Who) => ((await ask(w, 'authenticated', 'select email from public.members order by email')).rows ?? []).map((r) => r.email as string);
+      const janeReads = await reads(jane), ownerReads = await reads(owner), joanReads = await reads(joan), strangerReads = await reads(stranger);
+      expect(`access0007: a member reads only their own row (${janeReads.length})`, janeReads.length === 1 && janeReads[0] === JANE);
+      expect(`access0007: the platform owner reads every current guest (${ownerReads.length}/${active})`, ownerReads.length === active && active >= 5);
+      expect(`access0007: an Admin reads the people with a role in their apps, not the yellow row (${joanReads.length}/${inJoansApps}; yellow seen: ${joanReads.includes(at('yellow.row'))})`,
+        joanReads.length === inJoansApps && inJoansApps === 4 && !joanReads.includes(at('yellow.row')));
+      expect(`access0007: a signed-in stranger reads no row (${strangerReads.length})`, strangerReads.length === 0);
+
+      // Ruling B: leaving takes the person's squares with them, in the same transaction; an App owner can't leave.
+      const johnBefore = await squaresOf(johnId);
+      const johnLeft = await tryIt([['select public.leave_guest_list($1) as ok', [johnId]]]);
+      const johnAfter = await squaresOf(johnId);
+      expect(`access0007: a member who leaves loses their squares (${johnBefore || 'none'} → ${johnAfter || 'none'})`, johnLeft.rows?.[0]?.ok === true && johnBefore !== '' && johnAfter === '');
+      const ownerLeaves = await tryIt([['select public.leave_guest_list($1) as ok', [ownerId]]]);
+      const ownerStill = await one('select left_at is null as here from foundation.members where id = $1', [ownerId]);
+      expect(`access0007: an App owner can't leave until the app is handed over (${ownerLeaves.code ?? 'NOT refused'}: ${(ownerLeaves.message ?? '').slice(0, 90)}; still here: ${ownerStill.here}, squares kept: ${await squaresOf(ownerId)})`,
+        ownerLeaves.code === '42501' && /hand/i.test(ownerLeaves.message ?? '') && !/@/.test(ownerLeaves.message ?? '') && ownerStill.here === true
+        && (await squaresOf(ownerId)) === 'foundation:app_owner,palimpath:app_owner,vehiclecomparo:app_owner');
+      // A former guest with a leftover square (inserted as master after they left) is refused everywhere, and the same
+      // person invited again (a new member ID, signed in again) gets nothing from the old ID's squares.
+      await db.query(`insert into foundation.role_assignments (member_id, app, role) values ($1, 'vehiclecomparo', 'member'), ($1, 'palimpath', 'member')
+        on conflict (member_id, app) do nothing`, [johnId]); // (already there only if leaving failed to take them: that line is red above)
+      const johnAgainSub = await addMadeUpSignIn(db, JOHN);
+      await db.query(`insert into public.members (email, name) values ($1, 'John Smith')`, [JOHN]);
+      const johnAgain: Who = { label: 'John, invited again', sub: johnAgainSub, email: JOHN };
+      const formerAnswers = [await can(john, 'vehiclecomparo', 'use'), await can(john, 'palimpath', 'use'), await can(johnAgain, 'vehiclecomparo', 'use'), await can(johnAgain, 'palimpath', 'use')];
+      const leftover = Number((await one('select count(*) as n from foundation.role_assignments where member_id = $1', [johnId])).n);
+      expect(`access0007: a former guest with leftover squares can't use any app, nor can they invited again (${leftover} leftover squares; ${formerAnswers.join(', ')})`,
+        leftover === 2 && formerAnswers.every((a) => a === false));
+      const formerRead = (await ask(owner, 'authenticated', 'select count(*) as n from foundation.members where left_at is not null')).rows?.[0]?.n;
+      expect(`access0007: a former guest's row is readable by nobody, not even the platform owner (${formerRead} read)`, Number(formerRead) === 0);
+
+      // The locks: forced row rules on all five tables, one rule each, for their owner role only; no visitor rights.
+      const TABLES = ['apps', 'roles', 'capabilities', 'role_capabilities', 'role_assignments'];
+      const locks = (await db.query(`select c.relname, c.relrowsecurity and c.relforcerowsecurity as forced,
+          (select string_agg(coalesce(pg_get_userbyid(r), 'PUBLIC'), ',') from pg_policy p, unnest(p.polroles) r where p.polrelid = c.oid) as rule_for,
+          (select count(*) from pg_policy p where p.polrelid = c.oid) as rules,
+          has_table_privilege('anon', c.oid, 'select,insert,update,delete,truncate,references,trigger')
+            or has_table_privilege('authenticated', c.oid, 'select,insert,update,delete,truncate,references,trigger')
+            or has_table_privilege('service_role', c.oid, 'select,insert,update,delete,truncate,references,trigger') as visitor_rights
+        from pg_class c where c.relnamespace = 'foundation'::regnamespace and c.relname = any($1) order by 1`, [TABLES])).rows;
+      const badLocks = locks.filter((l) => !l.forced || Number(l.rules) !== 1 || l.rule_for !== 'foundation_owner' || l.visitor_rights).map((l) => `${l.relname}: ${JSON.stringify(l)}`);
+      expect(`access0007: the five tables have forced row rules, one rule each for foundation_owner only, and no visitor or server rights (${locks.length - badLocks.length}/5${badLocks.length ? `; wrong: ${badLocks.join('; ')}` : ''})`,
+        locks.length === 5 && badLocks.length === 0);
+      const FUNCS = ['foundation.can(text,text)', 'foundation.can_use(text)', 'foundation.caller_member_id()', 'foundation.is_platform_owner()', 'foundation.may_read_member(text)', 'public.can(text,text)', 'public.can_use(text)'];
+      const fn = (await db.query(`select f, has_function_privilege('anon', f::regprocedure, 'execute') as anon, has_function_privilege('authenticated', f::regprocedure, 'execute') as authd,
+          has_function_privilege('palimpath_owner', f::regprocedure, 'execute') and has_function_privilege('vehiclecomparo_owner', f::regprocedure, 'execute') as apps
+        from unnest($1::text[]) f order by f`, [FUNCS])).rows;
+      const who = fn.map((r) => `${r.f}:${r.anon ? 'anon,' : ''}${r.authd ? 'authenticated,' : ''}${r.apps ? 'apps' : ''}`).sort();
+      const wantWho = [
+        'foundation.can(text,text):apps', 'foundation.can_use(text):apps', 'foundation.caller_member_id():', 'foundation.is_platform_owner():',
+        'foundation.may_read_member(text):authenticated,', 'public.can(text,text):authenticated,apps', 'public.can_use(text):authenticated,apps'].sort();
+      expect(`access0007: who may call what: the doorways signed-in visitors and both apps; can and can_use the apps; nobody signed out (${fn.length}/7${who.join('|') === wantWho.join('|') ? '' : `; got ${who.join(' | ')}`})`, who.join('|') === wantWho.join('|'));
+      const definers = (await db.query(`select count(*) as n, count(*) filter (where not coalesce(p.proconfig @> array['search_path=""'], false)) as loose
+        from pg_proc p where p.prosecdef and (p.pronamespace = 'foundation'::regnamespace or p.oid = any(array['public.can(text,text)', 'public.can_use(text)']::regprocedure[]))`)).rows[0];
+      expect(`access0007: every privileged function of the foundation's sets search_path = '' (${Number(definers.n) - Number(definers.loose)}/${definers.n})`, Number(definers.n) >= 15 && Number(definers.loose) === 0);
+
+      // Live, 0007 is applied as foundation_owner, which obeys forced row rules: rehearsed by handing the foundation's
+      // part over, then asking again. Without the owner's rule, every answer would go quietly false (shown last).
+      await db.query('savepoint handed7');
+      try {
+        const none = { foundation: [], palimpath: [], vehiclecomparo: [] };
+        for (const s of handoverSql({ schemas: { ...none, foundation: ['foundation'] }, publicObjects: { ...none, foundation: [...PUBLIC_WRAPPERS] }, ledgers: OWNERSHIP.ledgers }))
+          await db.query(s);
+        const owners = (await one(`select string_agg(distinct pg_get_userbyid(c.relowner), ',') as o from pg_class c where c.oid = any(array['foundation.apps', 'foundation.role_assignments']::regclass[])`)).o;
+        // Counted afresh: John has left since the count above, and his leftover squares are a former guest's.
+        const inJoansAppsNow = Number((await one(`select count(distinct m.id) as n from foundation.members m join foundation.role_assignments r on r.member_id = m.id
+          where m.left_at is null and r.app in ('vehiclecomparo', 'palimpath')`)).n);
+        const handed = [await can(jane, 'vehiclecomparo', 'use'), await can(owner, 'foundation', 'manage_apps'), await can(joan, 'palimpath', 'manage_people'), (await reads(joan)).length === inJoansAppsNow && inJoansAppsNow === 3];
+        expect(`access0007: owned by ${owners}, can() still answers (${handed.join(', ')})`, owners === 'foundation_owner' && handed.every((h) => h === true));
+        await db.query('set local role foundation_owner');
+        await db.query('drop policy role_assignments_owner_only on foundation.role_assignments');
+        await db.query('reset role');
+        const blind = await can(jane, 'vehiclecomparo', 'use');
+        expect(`access0007: ...and goes quietly false without the owner's rule, which is why the rule is there (${blind})`, blind === false);
+      } catch (e) {
+        expect(`access0007: can() owned by foundation_owner (${(e as Error).message})`, false);
+      } finally { await db.query('rollback to savepoint handed7'); }
+
+      // Migration safety knows 0007's bridges: listed once 0007 has run, and found exactly.
+      const ms = await checkMigrationSafety(db, OWNERSHIP);
+      const bridgeLine = ms.lines.find((l) => /bridges are exactly/.test(l)) ?? 'no bridges line';
+      expect(`access0007: the migration-safety check lists 0007's bridges and finds exactly those (${bridgeLine.slice(2, 160)})`, /^✅/.test(bridgeLine) && /0007/.test(bridgeLine));
+    } catch (e) {
+      expect(`access0007 (${(e as Error).message})`, false);
+    } finally { await db.query('rollback to savepoint access0007'); }
+    try {
+      const seven = await applyFoundationMigrations(db, { version: VERSION, mode: 'caller' });
+      expect(`0007 applied for the checks below (${seven.applied.join(', ') || 'none'})`, seven.applied.join(',') === '0007_apps_roles_capabilities.sql');
+    } catch (e) {
+      expect(`0007 applied for the checks below (${(e as Error).message})`, false);
+    }
 
     // One former guest stays in place while the checks run, as on any database where someone has left.
     await db.query('select foundation.add_former_guest()');

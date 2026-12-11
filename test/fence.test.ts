@@ -170,3 +170,12 @@ test("the leaver's own logins (auth.identities) are never changed by a migration
   assert.ok(refused(body('update auth.identities set provider = null where user_id = old.id')).length >= 1, 'an update');
   assert.ok(refused(body('insert into auth.identities (user_id) values (old.id)')).length >= 1, 'an insert');
 });
+
+// Ostiarch phase 1, Task 1: 0007 comes after the gate, so the gate reads it (it is not skipped) and it passes.
+test('0007 (apps, roles, capabilities, can()) is judged by the gate, not skipped, and passes', async () => {
+  const { FOUNDATION_DIR } = await import('../src/db/connect.ts');
+  const r = foundationFence(FOUNDATION_DIR);
+  assert.ok(!r.skipped.includes('0007_apps_roles_capabilities.sql'), '0007 is after the gate: never skipped');
+  assert.ok(r.checked >= 2, `0006 and 0007 are both read (${r.checked} checked)`);
+  assert.deepEqual(r.failures, []);
+});

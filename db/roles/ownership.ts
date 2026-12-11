@@ -8,6 +8,10 @@
 // - Indexes, triggers and a table's own sequences are not listed: they always belong to their table's owner and
 //   move with it.
 // - Ledgers: where each owner's runner records its applied migrations (read by src/db/run.ts).
+// - Since foundation 0007 (Ostiarch phase 1) the same map is also data: foundation.apps, seeded by 0007 with exactly
+//   these schemas, public objects (the foundation's include its doorways can and can_use) and ledgers. The scratch
+//   suite (block access0007) holds the two to each other. Until the online commands read the table (Ostiarch Task 4),
+//   this file is the one they use.
 import { ADOPTED_PUBLIC, PUBLIC_WRAPPERS } from '../../src/db/fence';
 import type { OwnershipMap } from '../../src/db/roles';
 

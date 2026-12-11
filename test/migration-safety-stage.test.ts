@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { checkMigrationSafety, handoverStage } from '../src/checks/migration-safety';
 import { OWNERSHIP } from '../db/roles/ownership';
-import { BRIDGES, SETUP_BRIDGES, BRIDGES_0006 } from '../src/db/bridges';
+import { BRIDGES, SETUP_BRIDGES, BRIDGES_0006, BRIDGES_0007 } from '../src/db/bridges';
 import { RECORDED_EXTENSIONS } from '../src/checks/extensions';
 
 test('no roles at all: not set up yet', () => {
@@ -31,6 +31,16 @@ test('the bridge groups: setup\'s and 0006\'s are part of the full list and do n
   for (const b of [...SETUP_BRIDGES, ...BRIDGES_0006]) assert.ok(all.has(key(b)), key(b));
   const setup = new Set(SETUP_BRIDGES.map(key));
   for (const b of BRIDGES_0006) assert.ok(!setup.has(key(b)), `${key(b)} is in both groups`);
+});
+test("0007's bridges: can and can_use, foundation's and the public doorways, for both app owners; in the full list, in no other group", () => {
+  const key = (b: { grantee: string; kind: string; object: string; privilege: string }) => `${b.grantee} ${b.kind} ${b.object} ${b.privilege}`;
+  const all = new Set(BRIDGES.map(key));
+  assert.deepEqual(BRIDGES_0007.map(key).sort(), ['palimpath_owner', 'vehiclecomparo_owner'].flatMap((o) =>
+    ['foundation.can(app text, capability text)', 'foundation.can_use(app text)', 'public.can(app text, capability text)', 'public.can_use(app text)']
+      .map((f) => `${o} function ${f} EXECUTE`)).sort());
+  for (const b of BRIDGES_0007) assert.ok(all.has(key(b)), key(b));
+  const earlier = new Set([...SETUP_BRIDGES, ...BRIDGES_0006].map(key));
+  for (const b of BRIDGES_0007) assert.ok(!earlier.has(key(b)), `${key(b)} is in two groups`);
 });
 
 test('no owner or deploy role at all: the extensions line, then one green line saying so, and nothing else is read', async () => {

@@ -3,7 +3,7 @@
 // Positive counts: a line that looked at nothing is red. Never prints anything but names of roles and objects.
 import type pg from 'pg';
 import { type CheckResult, lineCollector } from './types';
-import { BRIDGES, BRIDGES_0006, BRIDGES_0006_FILE, SETUP_BRIDGES, type Bridge } from '../db/bridges';
+import { BRIDGES, BRIDGES_0006, BRIDGES_0006_FILE, BRIDGES_0007, BRIDGES_0007_FILE, SETUP_BRIDGES, type Bridge } from '../db/bridges';
 import { OWNERS, type OwnershipMap } from '../db/roles';
 import { extensionsLine, readExtensions, recordedExtensionsFor, type RecordedExtensions } from './extensions';
 
@@ -128,14 +128,16 @@ export async function checkMigrationSafety(db: pg.Client, map: OwnershipMap, opt
   // the foundation's schema, master) holds a right on something it doesn't own that isn't listed.
   // Between L1 and L3 only the bridges that steps have granted so far are listed: setup's after L1, plus 0006's once the
   // foundation's ledger says 0006 ran (after L2). A bridge held early or half-held is an extra or a missing one.
-  let applied0006 = true;
-  if (stage === 'set-up') {
-    const led = map.ledgers.foundation;
-    if (!/^[a-z_]+\.[a-z_]+$/.test(led)) throw new Error('migration-safety: the foundation ledger name is not a plain schema.table');
-    applied0006 = (await rows(`select to_regclass($1) is not null as there`, [led]))[0].there === true
-      && (await rows(`select 1 from ${led} where filename = $1`, [BRIDGES_0006_FILE])).length > 0;
-  }
-  const listed = stage === 'set-up' ? [...SETUP_BRIDGES, ...(applied0006 ? BRIDGES_0006 : [])] : BRIDGES;
+  // 0007's bridges are listed once the ledger says 0007 ran, at any stage: live, it runs after the handover (L3).
+  const led = map.ledgers.foundation;
+  if (!/^[a-z_]+\.[a-z_]+$/.test(led)) throw new Error('migration-safety: the foundation ledger name is not a plain schema.table');
+  const ledgerHas = async (file: string) => (await rows(`select to_regclass($1) is not null as there`, [led]))[0].there === true
+    && (await rows(`select 1 from ${led} where filename = $1`, [file])).length > 0;
+  const applied0006 = stage === 'set-up' ? await ledgerHas(BRIDGES_0006_FILE) : true;
+  const applied0007 = await ledgerHas(BRIDGES_0007_FILE);
+  const of0007 = new Set(BRIDGES_0007.map(key));
+  const listed = [...(stage === 'set-up' ? [...SETUP_BRIDGES, ...(applied0006 ? BRIDGES_0006 : [])] : BRIDGES.filter((b) => !of0007.has(key(b)))),
+    ...(applied0007 ? BRIDGES_0007 : [])];
   const want = new Set(listed.map(key));
   // Missing means no EXPLICIT entry for the named grantee (or it owns the thing): has_*_privilege would be
   // satisfied through PUBLIC or another membership and hide a missing grant.
@@ -146,7 +148,10 @@ export async function checkMigrationSafety(db: pg.Client, map: OwnershipMap, opt
     if (explicit.has(key(b))) continue;
     const ownerSql = { schema: `select pg_get_userbyid(nspowner) as o from pg_namespace where oid = to_regnamespace($1)`,
       table: `select pg_get_userbyid(relowner) as o from pg_class where oid = to_regclass($1)`,
-      function: `select pg_get_userbyid(proowner) as o from pg_proc where oid = to_regprocedure($1)` }[b.kind];
+      // Found by the same spelling ACL_ROWS gives a function (its argument names included, as 0007's are), not by
+      // to_regprocedure, which refuses argument names and would stop the check instead of reporting the bridge missing.
+      function: `select pg_get_userbyid(p.proowner) as o from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+        where n.nspname || '.' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')' = $1` }[b.kind];
     const owner = (await rows(ownerSql, [b.object]))[0]?.o;
     if (owner !== b.grantee) missing.push(key(b));
   }
@@ -154,7 +159,7 @@ export async function checkMigrationSafety(db: pg.Client, map: OwnershipMap, opt
   const held = await rows(`${ACL_ROWS} where r.rolname = any($1) and a.owner <> x.grantee and a.schema not in ('pg_catalog', 'information_schema')
     and (r.rolname <> 'postgres' or a.schema = 'foundation')`, [['palimpath_owner', 'vehiclecomparo_owner', 'postgres']]);
   const extra = held.map((g) => `${g.grantee} ${String(g.priv).toLowerCase()} on ${g.kind} ${g.obj}`).filter((k) => !want.has(k));
-  c.expect(`the bridges are exactly the ${listed.length} listed${stage === 'set-up' ? ` for now (setup's${applied0006 ? ' and 0006\'s' : ', 0006\'s not applied yet'}; the handover adds the rest)` : ''} (${held.length} grants to app owners seen; ${missing.length} missing${missing.length ? `: ${missing.slice(0, 3).join('; ')}` : ''}; ${extra.length} extra${extra.length ? `: ${extra.slice(0, 3).join('; ')}` : ''})`,
+  c.expect(`the bridges are exactly the ${listed.length} listed${stage === 'set-up' ? ` for now (setup's${applied0006 ? ' and 0006\'s' : ', 0006\'s not applied yet'}; the handover adds the rest)` : ''}${applied0007 ? ', 0007\'s included' : ', 0007\'s not applied yet'} (${held.length} grants to app owners seen; ${missing.length} missing${missing.length ? `: ${missing.slice(0, 3).join('; ')}` : ''}; ${extra.length} extra${extra.length ? `: ${extra.slice(0, 3).join('; ')}` : ''})`,
     listed.length > 0 && held.length > 0 && missing.length === 0 && extra.length === 0);
 
   // 5. "New functions start locked" holds for each owner: its default function rights give nothing to everyone
