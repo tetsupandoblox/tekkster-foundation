@@ -95,6 +95,9 @@ create policy role_assignments_owner_only on foundation.role_assignments for all
 
 -- ── 4. Who is asking, and may they? ─────────────────────────────────────────────────────────────────────
 -- The caller's member ID: a current guest (not a former one) with the caller's verified address. Else null.
+-- The "left_at is null" here, and in may_read_member below, is defence in depth: a former guest's row has no email
+-- (0003's former_guest_shape) and leaving deletes their sign-in, so nothing can match them anyway. The filters keep
+-- that true if either of those two ever changed (the scratch suite proves each filter by lifting the shape rule).
 create or replace function foundation.caller_member_id()
 returns uuid language sql stable security definer set search_path = '' as $$
   select m.id from foundation.members m where m.email = foundation.current_email() and m.left_at is null
@@ -129,7 +132,7 @@ returns boolean language sql stable security definer set search_path = '' as $$
 $$;
 
 revoke execute on function foundation.caller_member_id(), foundation.is_platform_owner(), foundation.can(text, text),
-  foundation.can_use(text) from public, anon, authenticated;
+  foundation.can_use(text) from public, anon, authenticated, service_role;
 -- The bridges (src/db/bridges.ts, BRIDGES_0007): each app's own functions and row rules ask these (§6.2b).
 grant execute on function foundation.can(text, text), foundation.can_use(text) to palimpath_owner, vehiclecomparo_owner;
 
@@ -138,14 +141,14 @@ create or replace function public.can(app text, capability text)
 returns boolean language sql stable security definer set search_path = '' as $$
   select foundation.can($1, $2)
 $$;
-revoke execute on function public.can(text, text) from public, anon;
+revoke execute on function public.can(text, text) from public, anon, service_role;
 grant execute on function public.can(text, text) to authenticated, palimpath_owner, vehiclecomparo_owner;
 
 create or replace function public.can_use(app text)
 returns boolean language sql stable security definer set search_path = '' as $$
   select foundation.can_use($1)
 $$;
-revoke execute on function public.can_use(text) from public, anon;
+revoke execute on function public.can_use(text) from public, anon, service_role;
 grant execute on function public.can_use(text) to authenticated, palimpath_owner, vehiclecomparo_owner;
 
 -- ── 5. members.role: a read-only copy of the person's foundation role ───────────────────────────────────
@@ -230,7 +233,7 @@ create trigger members_forget_squares after update on foundation.members
   for each row execute function foundation.forget_squares();
 
 revoke execute on function foundation.role_copy_for(uuid), foundation.copy_member_role(), foundation.member_role_is_a_copy(),
-  foundation.app_owner_hands_over_first(), foundation.forget_squares() from public, anon, authenticated;
+  foundation.app_owner_hands_over_first(), foundation.forget_squares() from public, anon, authenticated, service_role;
 
 -- ── 7. Who may read a row of the guest list ─────────────────────────────────────────────────────────────
 -- Yourself; the platform owner, every current guest; anyone with manage_people in an app the person has a role in.

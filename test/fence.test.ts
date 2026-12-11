@@ -176,6 +176,6 @@ test('0007 (apps, roles, capabilities, can()) is judged by the gate, not skipped
   const { FOUNDATION_DIR } = await import('../src/db/connect.ts');
   const r = foundationFence(FOUNDATION_DIR);
   assert.ok(!r.skipped.includes('0007_apps_roles_capabilities.sql'), '0007 is after the gate: never skipped');
-  assert.ok(r.checked >= 2, `0006 and 0007 are both read (${r.checked} checked)`);
+  assert.equal(r.checked, 2, `0006 and 0007 are both read (${r.checked} checked)`);
   assert.deepEqual(r.failures, []);
 });

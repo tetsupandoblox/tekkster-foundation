@@ -131,8 +131,15 @@ export async function checkMigrationSafety(db: pg.Client, map: OwnershipMap, opt
   // 0007's bridges are listed once the ledger says 0007 ran, at any stage: live, it runs after the handover (L3).
   const led = map.ledgers.foundation;
   if (!/^[a-z_]+\.[a-z_]+$/.test(led)) throw new Error('migration-safety: the foundation ledger name is not a plain schema.table');
-  const ledgerHas = async (file: string) => (await rows(`select to_regclass($1) is not null as there`, [led]))[0].there === true
+  // The ledger is read at every stage, and after the handover it belongs to foundation_owner: a login with no right
+  // to read it must get a red line, never a thrown error that stops the check (a failed query would also poison the
+  // surrounding transaction). So the right is asked about first, from the catalog.
+  // (looked up by name in the catalog, not by to_regclass, which answers "none" for a schema the login can't enter)
+  const ledgerReadable = (await rows(`select coalesce(bool_or(has_schema_privilege(n.oid, 'usage') and has_table_privilege(c.oid, 'select')), true) as ok
+    from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = split_part($1, '.', 1) and c.relname = split_part($1, '.', 2)`, [led]))[0].ok === true;
+  const ledgerHas = async (file: string) => ledgerReadable && (await rows(`select to_regclass($1) is not null as there`, [led]))[0].there === true
     && (await rows(`select 1 from ${led} where filename = $1`, [file])).length > 0;
+  if (!ledgerReadable) c.expect(`the foundation's ledger can't be read by this login, so the applied migrations are unknown (${led}: run this check as master before the handover, or as the foundation's owner after)`, false);
   const applied0006 = stage === 'set-up' ? await ledgerHas(BRIDGES_0006_FILE) : true;
   const applied0007 = await ledgerHas(BRIDGES_0007_FILE);
   const of0007 = new Set(BRIDGES_0007.map(key));
