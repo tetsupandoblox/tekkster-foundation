@@ -5,6 +5,7 @@
   "type": "module",
   "private": false,
   "exports": {
+    "./access": "./src/access.ts",
     "./cookie": "./src/cookie.ts",
     "./email": "./src/email.ts",
     "./member": "./src/member.ts",

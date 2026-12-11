@@ -9,3 +9,4 @@ export { checkMigrationSafety, handoverStage, PUBLIC_OBJECTS_SQL, unmappedMaster
 export { extensionDifferences, extensionsAdvice, extensionsLine, readExtensions, RECORDED_EXTENSIONS, type Extension, type RecordedExtensions } from './extensions';
 export { checkSunsetRegister, checkSupabaseSweep } from './sunset';
 export { FOUNDATION_PROBES, WORLD_RULE, addSnapshotWorld, answerCounts, answerKind, checkSnapshotCoverage, snapshot, snapshotCoverage, snapshotDiff, SUBSTANCE_ANCHORS, substanceFailures, type AnswerKind, type Probe, type SnapshotPeople } from './snapshot';
+export { checkDeclaration } from './declaration';

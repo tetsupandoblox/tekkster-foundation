@@ -9,6 +9,7 @@ import { coverageAt0006, snapshotRehearsal } from './scratch-snapshot';
 import { isolationOnScratch } from './scratch-isolation';
 import { change0008 } from './scratch-change0008';
 import { reads0009 } from './scratch-reads0009';
+import { declareViaRunner } from './scratch-declaration';
 import { defaultsInForce, supabaseDefaultsSql } from './scratch-defaults';
 import { fourthAppAfterHandover, ownershipAt0006, ownershipFromTable, tableEqualsCodeAt0007 } from './scratch-ownership';
 import { addSnapshotWorld, checkFoundationDatabase, checkFoundationIdentity, checkSnapshotCoverage, FOUNDATION_PROBES, snapshot, snapshotCoverage, snapshotDiff, type CheckResult, type Probe } from '../src/checks/index';
@@ -934,6 +935,10 @@ async function main() {
     // ── reads0009: Ostiarch's read doorways, who sees whom and whose email (Ostiarch phase 1, Task 3) ──────────────
     // In scripts/scratch-reads0009.ts. Everything it does is rolled back inside it.
     await reads0009(db, expect, { ownerSub: userId, ownerEmail: OWNER });
+
+    // ── declareViaRunner: access.ts, sent by the shared runner (Ostiarch phase 1, Task 5) ──────────────────────────
+    // In scripts/scratch-declaration.ts, with the Supabase-style defaults still in force. Everything it does is rolled back inside it.
+    await declareViaRunner(db, expect);
 
     // One former guest stays in place while the checks run, as on any database where someone has left.
     await db.query('select foundation.add_former_guest()');

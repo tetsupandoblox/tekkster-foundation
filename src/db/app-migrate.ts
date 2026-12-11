@@ -1,9 +1,11 @@
 // The one runner every app uses (migration-safety design §5.5). An app's scripts/migrate.ts is:
-//   appMigrateCli({ dir: 'db/migrations', policy, owner: 'palimpath', ledger: 'palimpath_ops.applied_migrations' })
+//   appMigrateCli({ dir: 'db/migrations', policy, owner: 'palimpath', ledger: 'palimpath_ops.applied_migrations', access })
 // In order: the gate (before connecting, on a snapshot of the folder: what runs is what was judged) →
 // the address is this owner's deploy login → logged in as it →
 // the applied files are still the files that were applied → one live step at a time (--until) → each file in
 // its own transaction, stepped into <owner>_owner with an empty search path, recorded with its fingerprint.
+// With an access file (src/access.ts), the run is ONE transaction instead: every file, then foundation.declare(app, names)
+// as the owner. If declare refuses, or any file fails, none of the run's files stays (docs: Ostiarch phase 1, Task 5).
 // It creates nothing outside a file's transaction: the ledger and the roles are made by db:roles.
 // Every decision lives in run.ts (pure, tested); this file only carries them out.
 // Never prints an address: every error goes through describeDbError.
@@ -12,6 +14,7 @@ import { connectTo, describeDbError, envValue } from './connect';
 import { fence, type MigrationPolicy } from './fence';
 import { OWNERSHIP } from '../../db/roles/ownership';
 import { LEDGER_OWNER_SQL } from './roles';
+import { accessProblems, declarationOf, type AppAccess } from '../access';
 import {
   afterFileProblem, appOptionsProblem, beforeTheGateProblems, deployAddressProblem, fileStepSql, fingerprintProblemsIn, planMigrations, snapshotOf,
   snapshotProblems, untilFromArgv,
@@ -38,10 +41,17 @@ export async function applyAppMigrations(opts: {
   ledger: string;
   urlVar?: string;
   until?: string;
+  access?: AppAccess;   // the app's declaration: sent after the files, in the same transaction
   connect?: (url: string) => Promise<pg.Client>;   // tests give a stand-in database
-}): Promise<{ applied: string[]; already: string[]; beforeTheGate: number }> {
+}): Promise<{ applied: string[]; already: string[]; beforeTheGate: number; declared?: number }> {
   const named = appOptionsProblem(opts);
   if (named) throw new Error(named);
+  // The access file is judged before anything else is read or connected, like the options.
+  if (opts.access) {
+    if (opts.access.app !== opts.owner) throw new Error(`access.ts is for "${opts.access.app}" but this runner is for "${opts.owner}": an app declares only its own names`);
+    const bad = accessProblems(opts.access);
+    if (bad.length) throw new Error(`access.ts: ${bad.join('; ')}`);
+  }
   const step = fileStepSql(opts.owner, opts.ledger);
   const deploy = step.appliedBy;
 
@@ -94,9 +104,35 @@ export async function applyAppMigrations(opts: {
     const plan = planMigrations(files, done, opts.until);
     if ('refuse' in plan) throw new Error(`nothing applied: ${plan.refuse}`);
 
-    // 6. Each file in its own transaction, as the owner.
+    // 6. Each file in its own transaction, as the owner. With an access file the whole run is one transaction: the files,
+    // then the declaration, so a refused declaration (or a failing file) leaves none of this run's files behind.
     const applied: string[] = [];
-    for (const file of plan.apply) {
+    let declared: number | undefined;
+    if (opts.access) {
+      try {
+        for (const sql of step.enter) await db.query(sql);
+        for (const file of plan.apply) {
+          const { bytes, sha256 } = bytesOf.get(file)!;
+          const before = (await db.query(step.check)).rows[0] as { role: string; tx: string };
+          try {
+            await db.query(bytes.toString('utf8'));
+          } catch (e) { throw new Error(`${file} failed: ${describeDbError(e)}`); }
+          const after = (await db.query(step.check)).rows[0] as { role: string; tx: string };
+          const problem = afterFileProblem(before, after, step.expectedRole);
+          if (problem) throw new Error(`${file}: ${problem}`);
+          await db.query(step.record, [file, sha256, deploy]);
+          applied.push(file);
+        }
+        try {
+          declared = Number((await db.query('select foundation.declare($1, $2::jsonb) as n', [opts.owner, JSON.stringify(declarationOf(opts.access))])).rows[0].n);
+        } catch (e) { throw new Error(`declaring access.ts failed: ${describeDbError(e)}`); }
+        await db.query('commit');
+      } catch (e) {
+        await db.query('rollback').catch(() => {});
+        const was = applied.length ? ` (${applied.join(', ')} ${applied.length === 1 ? 'was' : 'were'} applied inside it and went with it)` : '';
+        throw new Error(`the run was rolled back, nothing from it stays${was}: ${describeDbError(e)}`);
+      }
+    } else for (const file of plan.apply) {
       const { bytes, sha256 } = bytesOf.get(file)!;   // the bytes the gate judged; their fingerprint is recorded
       try {
         for (const sql of step.enter) await db.query(sql);
@@ -114,7 +150,7 @@ export async function applyAppMigrations(opts: {
       }
       applied.push(file);
     }
-    return { applied, already: files.filter((f) => done.has(f)), beforeTheGate: gate.skipped.length };
+    return { applied, already: files.filter((f) => done.has(f)), beforeTheGate: gate.skipped.length, ...(declared === undefined ? {} : { declared }) };
   } finally {
     await db.end();
   }
