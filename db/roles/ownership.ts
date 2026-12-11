@@ -12,7 +12,9 @@
 //   these schemas, public objects (the foundation's include its doorways can and can_use) and ledgers. The scratch
 //   suite (block access0007) holds the two to each other. Until the online commands read the table (Ostiarch Task 4),
 //   this file is the one they use. Foundation 0008 adds the doorway request_change (the one change path) to both: here
-//   through PUBLIC_WRAPPERS, in the table by 0008's own update (block change0008 holds them equal again).
+//   through PUBLIC_WRAPPERS, in the table by 0008's own update (block change0008 holds them equal again). Foundation 0009
+//   adds Ostiarch's six read doorways (ostiarch_grid, ostiarch_apps, ostiarch_app_roles, ostiarch_log, my_account,
+//   log_check) the same way (block reads0009 holds them equal).
 import { ADOPTED_PUBLIC, PUBLIC_WRAPPERS } from '../../src/db/fence';
 import type { OwnershipMap } from '../../src/db/roles';
 

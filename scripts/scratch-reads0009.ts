@@ -1,0 +1,300 @@
+// Block reads0009 of the scratch suite (Ostiarch phase 1, Task 3): Ostiarch's read functions, the doorways its screens
+// read through with the signed-in person's own session. Who sees whom, and whose email (design §5.1, §5.2, §5.3, §5.6,
+// §5.7, §8). Run from scripts/test-scratch.ts after 0009 is applied, inside the suite's one transaction; everything here
+// is rolled back in its own savepoint before it returns.
+// Made-up people only (Jane Doe, John Smith, Joan Anderson), with .invalid addresses built at run time.
+// SUNSET(leaving-supabase): visitors are Supabase's anon and authenticated roles, signed in through request.jwt.claims (register entry 6).
+import type pg from 'pg';
+import { addMadeUpSignIn, describeDbError, DOORWAYS_0009, handoverSql, OWNERS, OWNERSHIP, PUBLIC_WRAPPERS } from '../src/db/index';
+
+type Expect = (label: string, pass: boolean) => void;
+type Who = { label: string; sub: string | null; email: string | null };
+type Row = Record<string, unknown>;
+type Answer = { rows?: Row[]; code?: string; message?: string };
+
+// The six doorways, called as a visitor would: name, and the call.
+const DOORS: [string, string][] = [
+  ['ostiarch_grid', 'select * from public.ostiarch_grid()'],
+  ['ostiarch_apps', 'select * from public.ostiarch_apps()'],
+  ['ostiarch_app_roles', "select * from public.ostiarch_app_roles('palimpath')"],
+  ['ostiarch_log', 'select * from public.ostiarch_log()'],
+  ['my_account', 'select public.my_account() as a'],
+  ['log_check', 'select * from public.log_check()'],
+];
+const SIGNATURES = ['ostiarch_grid()', 'ostiarch_apps()', 'ostiarch_app_roles(text)', 'ostiarch_log(integer)', 'my_account()', 'log_check()'];
+
+export async function reads0009(db: pg.Client, expect: Expect, ctx: { ownerSub: string; ownerEmail: string }): Promise<void> {
+  const E = (label: string, pass: boolean) => expect(`reads0009: ${label}`, pass);
+  await db.query('savepoint reads0009');
+  try {
+    const at = (local: string) => [local, 'example.invalid'].join('@'); // built at run time: no address in this file
+    const JANE = at('jane.doe'), JOHN = at('john.smith'), JOAN = at('joan.anderson'), YELLOW = at('yellow.row'), FRED = at('fred.leaver');
+    const one = async (sql: string, params: unknown[] = []) => (await db.query(sql, params)).rows[0] as Row;
+    const idOf = async (email: string) => (await one('select id from foundation.members where email = $1 and left_at is null', [email]))?.id as string;
+    const signUp = async (email: string, name: string) => {
+      const sub = await addMadeUpSignIn(db, email);
+      await db.query('insert into public.members (email, name) values ($1, $2)', [email, name]);
+      return sub;
+    };
+    const owner: Who = { label: 'the owner', sub: ctx.ownerSub, email: ctx.ownerEmail };
+    const joan: Who = { label: 'Joan', sub: await signUp(JOAN, 'Joan Anderson'), email: JOAN };
+    const john: Who = { label: 'John', sub: await signUp(JOHN, 'John Smith'), email: JOHN };
+    const janeSub = await addMadeUpSignIn(db, JANE); // signed in; Joan puts her on the guest list below
+    const jane: Who = { label: 'Jane', sub: janeSub, email: JANE };
+    const fredSub = await addMadeUpSignIn(db, FRED);
+    const stranger: Who = { label: 'a signed-in stranger', sub: await addMadeUpSignIn(db, at('stranger')), email: at('stranger') };
+    const nobody: Who = { label: 'no sign-in', sub: null, email: null };
+    const ownerId = await idOf(ctx.ownerEmail), joanId = await idOf(JOAN), johnId = await idOf(JOHN);
+    // Starting squares, set as master: Joan Admin of Palimpath only; John Member of VehicleComparo only.
+    await db.query(`insert into foundation.role_assignments (member_id, app, role) values ($1, 'palimpath', 'admin'), ($2, 'vehiclecomparo', 'member')`, [joanId, johnId]);
+
+    // A visitor's question: their claims, their role, one statement, always rolled back.
+    const ask = async (who: Who, sql: string, params: unknown[] = [], role: 'authenticated' | 'anon' = 'authenticated'): Promise<Answer> => {
+      await db.query('savepoint ask');
+      try {
+        await db.query("select set_config('request.jwt.claims', $1, true)", [who.sub ? JSON.stringify({ sub: who.sub, email: who.email }) : '']);
+        await db.query(`set local role ${role}`);
+        return { rows: (await db.query(sql, params)).rows };
+      } catch (e) { return { code: (e as { code?: string }).code ?? 'none', message: (e as Error).message }; }
+      finally { await db.query('rollback to savepoint ask'); await db.query('reset role'); }
+    };
+    const rows = async (who: Who, sql: string, params: unknown[] = []) => {
+      const a = await ask(who, sql, params);
+      if (!a.rows) throw new Error(`${who.label}: ${sql}: ${a.code} ${a.message}`);
+      return a.rows;
+    };
+    // A change through the one change path, kept.
+    const change = async (who: Who, kind: string, app: string | null, detail: unknown) => {
+      await db.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify({ sub: who.sub, email: who.email })]);
+      await db.query('set local role authenticated');
+      try { return String((await one('select public.request_change($1, $2, $3::jsonb) as id', [kind, app, JSON.stringify(detail)])).id); }
+      finally { await db.query('reset role'); await db.query("select set_config('request.jwt.claims', '', true)"); }
+    };
+
+    // ── The made-up world ─────────────────────────────────────────────────────────────────────────────────────
+    // Joan whitelists Jane and Fred into Palimpath (two palimpath lines, actor Joan). The owner whitelists a yellow-row
+    // person into VehicleComparo and then takes the square away: whitelisted, no roles anywhere (two vehiclecomparo lines).
+    const janeLine = await change(joan, 'whitelist', 'palimpath', { email: JANE, name: 'Jane Doe', role: 'member' });
+    const fredLine = await change(joan, 'whitelist', 'palimpath', { email: FRED, name: 'Fred Leaver', role: 'member' });
+    const janeId = await idOf(JANE), fredId = await idOf(FRED);
+    const yellowLine = await change(owner, 'whitelist', 'vehiclecomparo', { email: YELLOW, name: 'Yellow Row', role: 'member' });
+    const yellowId = await idOf(YELLOW);
+    const unassignLine = await change(owner, 'set_role', 'vehiclecomparo', { member: yellowId, role: null });
+    // Fred leaves (as master, the existing leaving logic), and is then given a leftover square as master: a former guest
+    // holding a square, which no read may show. Signed in again, he is a former guest asking.
+    await db.query('select public.leave_guest_list($1)', [fredId]);
+    await db.query(`insert into foundation.role_assignments (member_id, app, role) values ($1, 'palimpath', 'member')`, [fredId]);
+    const fredAgain: Who = { label: 'Fred (a former guest, signed in again)', sub: await addMadeUpSignIn(db, FRED), email: FRED };
+    // Log lines that carry an email key (0008 writes none today; a future kind might): written as master through the one
+    // writer. In Palimpath: about John (not in Palimpath: Joan may not see his email), about Jane (Joan may), about
+    // nobody, and about Fred (a former guest: nobody may). In VehicleComparo: about John (Joan must not see the line).
+    const emailLine = async (app: string, subject: string | null, email: string) =>
+      String((await one(`select foundation.log_change('whitelist', $1, $2, $3::jsonb) as id`, [app, subject, JSON.stringify({ role: 'member', email })])).id);
+    const johnInPal = await emailLine('palimpath', johnId, JOHN);
+    const janeInPal = await emailLine('palimpath', janeId, JANE);
+    const nooneInPal = await emailLine('palimpath', null, at('somebody'));
+    const fredInPal = await emailLine('palimpath', fredId, FRED);
+    const johnInVc = await emailLine('vehiclecomparo', johnId, JOHN);
+
+    // What the master sees, to compare each visitor's answer with.
+    const allLines = Number((await one('select count(*) as n from foundation.change_log')).n);
+    const truth = (await db.query(`select m.id, m.email, m.name, (select count(*) from foundation.role_assignments r where r.member_id = m.id) as squares
+      from foundation.members m where m.left_at is null`)).rows;
+    const truthSquares = truth.reduce((n, p) => n + Number(p.squares), 0);
+    const truthYellow = truth.filter((p) => Number(p.squares) === 0);
+    const palPeople = (await db.query(`select m.id, m.email from foundation.members m join foundation.role_assignments r on r.member_id = m.id
+      where r.app = 'palimpath' and m.left_at is null order by m.id`)).rows;
+    const words = (rs: Row[] | undefined) => JSON.stringify(rs ?? []);
+
+    // ── The grid (§5.1, §5.2) ─────────────────────────────────────────────────────────────────────────────────
+    const ownerGrid = await rows(owner, 'select * from public.ostiarch_grid()');
+    const ownerSquares = ownerGrid.filter((r) => r.app !== null);
+    const ownerYellow = ownerGrid.filter((r) => r.app === null);
+    const mine = [ownerId, joanId, johnId, janeId, yellowId];
+    E(`the owner's grid has every current guest's every square, and one no-squares row each for exactly the people with none, the made-up yellow row among them (${ownerSquares.length}/${truthSquares} squares; ${ownerYellow.length}/${truthYellow.length} no-squares rows)`,
+      ownerSquares.length === truthSquares && ownerYellow.length === truthYellow.length && truthYellow.some((p) => p.id === yellowId)
+      && ownerYellow.map((r) => r.member_id).sort().join() === truthYellow.map((p) => p.id).sort().join()
+      && mine.every((id) => ownerGrid.some((r) => r.member_id === id)));
+    const yellowRow = ownerYellow.find((r) => r.member_id === yellowId);
+    E(`...the yellow row carries the person's name, email and whitelisted date, and no square (${yellowRow ? `${yellowRow.name}; email ${yellowRow.email === YELLOW ? 'theirs' : 'WRONG'}; role ${yellowRow.role}` : 'missing'})`,
+      !!yellowRow && yellowRow.name === 'Yellow Row' && yellowRow.email === YELLOW && yellowRow.whitelisted_at instanceof Date && yellowRow.role === null && yellowRow.set_at === null);
+    const emailsRight = ownerGrid.every((r) => r.email === truth.find((p) => p.id === r.member_id)?.email);
+    E(`the owner sees everyone's email, each on their own row (${ownerGrid.filter((r) => r.email !== null).length}/${ownerGrid.length} rows)`, emailsRight && ownerGrid.every((r) => r.email !== null));
+    const janeSquare = ownerGrid.find((r) => r.member_id === janeId && r.app === 'palimpath');
+    E(`a square says its role, label, when it was set and by whom; via_group is null everywhere in phase 1 (Jane in Palimpath: ${janeSquare ? `${janeSquare.role}, ${janeSquare.role_label}, set by ${janeSquare.set_by_name}` : 'missing'}; ${ownerGrid.filter((r) => r.via_group !== null).length} with a group)`,
+      !!janeSquare && janeSquare.role === 'member' && janeSquare.role_label === 'Member' && janeSquare.set_by_name === 'Joan Anderson' && janeSquare.set_at instanceof Date
+      && ownerGrid.every((r) => r.via_group === null));
+    E(`a former guest is in nobody's grid, though they still hold a leftover square (owner's grid: ${ownerGrid.filter((r) => r.member_id === fredId).length} rows; their name or address anywhere: ${/Fred Leaver|fred\.leaver/.test(words(ownerGrid))})`,
+      !ownerGrid.some((r) => r.member_id === fredId) && !/Fred Leaver|fred\.leaver/.test(words(ownerGrid)));
+
+    const joanGrid = await rows(joan, 'select * from public.ostiarch_grid()');
+    const joanApps = [...new Set(joanGrid.map((r) => r.app))];
+    const joanPeople = [...new Set(joanGrid.map((r) => r.member_id as string))].sort();
+    E(`Joan's grid (Admin of Palimpath) has only Palimpath squares, exactly the current guests who have one, and no no-squares rows (${joanGrid.length} rows; apps ${joanApps.join(',')}; ${joanPeople.length}/${palPeople.length} people)`,
+      joanGrid.length === palPeople.length && joanApps.join() === 'palimpath' && joanPeople.join() === palPeople.map((p) => p.id).join()
+      && joanPeople.includes(janeId) && joanPeople.includes(ownerId) && joanPeople.includes(joanId));
+    const joanLeaks = [johnId, yellowId, fredId].filter((id) => joanGrid.some((r) => r.member_id === id));
+    const joanText = words(joanGrid);
+    E(`...nobody who isn't in Palimpath: not John (VehicleComparo), not the yellow row, not the former guest; nor their names or addresses (${joanLeaks.length} of 3 seen; text leaks: ${[JOHN, YELLOW, FRED, 'John Smith', 'Yellow Row', 'Fred Leaver'].filter((s) => joanText.includes(s)).length})`,
+      joanLeaks.length === 0 && ![JOHN, YELLOW, FRED, 'John Smith', 'Yellow Row', 'Fred Leaver'].some((s) => joanText.includes(s)));
+    const joanEmails = joanGrid.map((r) => r.email);
+    E(`...and the emails she sees are exactly the Palimpath people's own (${joanEmails.filter((e) => e !== null).length}/${joanGrid.length} rows show one; each matches its row: ${joanGrid.every((r) => r.email === palPeople.find((p) => p.id === r.member_id)?.email)})`,
+      joanGrid.every((r) => r.email !== null && r.email === palPeople.find((p) => p.id === r.member_id)?.email));
+
+    const janeGrid = await ask(jane, 'select * from public.ostiarch_grid()');
+    E(`Jane's grid (a Member) is empty (${janeGrid.rows?.length ?? janeGrid.code})`, janeGrid.rows?.length === 0);
+    const empties: string[] = [];
+    for (const who of [stranger, nobody, fredAgain]) {
+      for (const [name, sql] of DOORS) {
+        const a = await ask(who, sql);
+        const empty = a.rows !== undefined && (name === 'my_account' ? a.rows.length === 1 && a.rows[0].a === null : a.rows.length === 0);
+        if (!empty) empties.push(`${who.label} ${name}: ${a.code ?? words(a.rows).slice(0, 60)}`);
+      }
+    }
+    E(`a signed-in stranger, no sign-in, and a former guest signed in again get nothing from any doorway: no rows, and my_account null (${3 * DOORS.length - empties.length}/${3 * DOORS.length}${empties.length ? `; wrong: ${empties.join('; ')}` : ''})`, empties.length === 0);
+
+    // ── The apps and their roles (§5.3) ───────────────────────────────────────────────────────────────────────
+    const ownerName = (await one('select name from foundation.members where id = $1', [ownerId])).name as string;
+    const appsOf = async (who: Who) => (await rows(who, 'select * from public.ostiarch_apps() order by id'));
+    const ownerApps = await appsOf(owner), joanAppRows = await appsOf(joan), janeApps = await appsOf(jane);
+    E(`ostiarch_apps: the owner sees all ${ownerApps.length} apps, managing roles in each; Joan only Palimpath, not managing its roles, its App owner named; Jane none (${ownerApps.map((a) => a.id).join(',')}; Joan: ${joanAppRows.map((a) => `${a.id} roles ${a.may_manage_roles} owner ${a.app_owner_name === ownerName ? 'the owner' : a.app_owner_name}`).join(',')}; Jane: ${janeApps.length})`,
+      ownerApps.map((a) => a.id).join() === [...OWNERS].sort().join() && ownerApps.every((a) => a.may_manage_roles === true)
+      && joanAppRows.length === 1 && joanAppRows[0].id === 'palimpath' && joanAppRows[0].may_manage_roles === false && joanAppRows[0].app_owner_name === ownerName
+      && janeApps.length === 0);
+    const roleRows = async (who: Who, app: string) => rows(who, 'select * from public.ostiarch_app_roles($1)', [app]);
+    const joanVc = await roleRows(joan, 'vehiclecomparo'), joanPal = await roleRows(joan, 'palimpath'), janePal = await roleRows(jane, 'palimpath'), ownerFd = await roleRows(owner, 'foundation');
+    const ticks = (await db.query(`select role, capability from foundation.role_capabilities where app = 'palimpath'`)).rows.map((r) => `${r.role}:${r.capability}`);
+    const tickedRight = joanPal.every((r) => r.granted === ticks.includes(`${r.role}:${r.capability}`));
+    E(`ostiarch_app_roles: empty for Joan in VehicleComparo and for Jane in Palimpath; Joan's Palimpath table is every role × every capability, ticked as the database says; the owner's foundation table has 6 capabilities (${joanVc.length}; ${janePal.length}; ${joanPal.length}/12, ticks right: ${tickedRight}; ${ownerFd.length}/18)`,
+      joanVc.length === 0 && janePal.length === 0 && joanPal.length === 12 && tickedRight && joanPal.filter((r) => r.granted).length === ticks.length && ownerFd.length === 18
+      && joanPal.some((r) => r.role === 'app_owner' && r.label === 'App owner' && r.rank === 100 && r.capability === 'read_log' && r.capability_label === 'Read the log'));
+    const unknownApp = await roleRows(owner, 'no_such_app');
+    E(`ostiarch_app_roles for an unknown app is empty, never an error (${unknownApp.length})`, unknownApp.length === 0);
+
+    // ── The log (§5.6) ────────────────────────────────────────────────────────────────────────────────────────
+    const ownerLog = await rows(owner, 'select * from public.ostiarch_log()');
+    const joanLog = await rows(joan, 'select * from public.ostiarch_log()');
+    const janeLog = await ask(jane, 'select * from public.ostiarch_log()');
+    const ids = (rs: Row[]) => rs.map((r) => String(r.id));
+    E(`the owner's log has every line, newest first (${ownerLog.length}/${allLines}; ordered: ${ownerLog.every((r, i) => i === 0 || Number(ownerLog[i - 1].id) > Number(r.id))})`,
+      ownerLog.length === allLines && ownerLog.every((r, i) => i === 0 || Number(ownerLog[i - 1].id) > Number(r.id)));
+    const palLines = Number((await one(`select count(*) as n from foundation.change_log where app = 'palimpath'`)).n);
+    E(`Joan's log has her Palimpath lines, and every Palimpath line, and none of VehicleComparo's or the guest list's (${joanLog.length}/${palLines}; hers: ${[janeLine, fredLine].filter((i) => ids(joanLog).includes(i)).length}/2; VehicleComparo's seen: ${[yellowLine, unassignLine, johnInVc].filter((i) => ids(joanLog).includes(i)).length}; apps: ${[...new Set(joanLog.map((r) => r.app))].join(',')})`,
+      joanLog.length === palLines && [janeLine, fredLine].every((i) => ids(joanLog).includes(i)) && joanLog.every((r) => r.app === 'palimpath')
+      && ![yellowLine, unassignLine, johnInVc].some((i) => ids(joanLog).includes(i)));
+    E(`Jane's log (a Member, no read_log) is empty (${janeLog.rows?.length ?? janeLog.code})`, janeLog.rows?.length === 0);
+    const lineOf = (rs: Row[], id: string) => rs.find((r) => String(r.id) === id);
+    const hasEmail = (r: Row | undefined) => !!r && Object.prototype.hasOwnProperty.call(r.detail, 'email');
+    const shown = {
+      joanJohn: hasEmail(lineOf(joanLog, johnInPal)), joanJane: hasEmail(lineOf(joanLog, janeInPal)), joanNoone: hasEmail(lineOf(joanLog, nooneInPal)), joanFred: hasEmail(lineOf(joanLog, fredInPal)),
+      ownerJohn: hasEmail(lineOf(ownerLog, johnInPal)), ownerFred: hasEmail(lineOf(ownerLog, fredInPal)),
+    };
+    E(`a line's email is removed unless the caller may see that person's: Joan sees Jane's, not John's (not in Palimpath), not a line about nobody, not the former guest's; the owner sees John's, never the former guest's (${JSON.stringify(shown)})`,
+      !shown.joanJohn && shown.joanJane && !shown.joanNoone && !shown.joanFred && shown.ownerJohn && !shown.ownerFred
+      && !!lineOf(joanLog, johnInPal) && (lineOf(joanLog, johnInPal)?.detail as Row).role === 'member' && !words(joanLog).includes(JOHN));
+    const fredSubjects = [lineOf(ownerLog, fredLine), lineOf(joanLog, fredLine), lineOf(joanLog, fredInPal)].map((r) => r?.subject_name);
+    E(`a former guest is "Former guest" in every log line about them, never their old name or address (${fredSubjects.join(', ')}; anywhere: ${/Fred Leaver|fred\.leaver/.test(words(ownerLog) + words(joanLog))})`,
+      fredSubjects.every((s) => s === 'Former guest') && !/Fred Leaver|fred\.leaver/.test(words(ownerLog) + words(joanLog)));
+    // Leaving already renames the row "Former guest" (0003), so display_name's own rule is defence in depth: proved by
+    // lifting the freeze on former guests and putting the old name back, then asking again.
+    await db.query('savepoint old_name');
+    try {
+      await db.query('drop trigger members_former_guest_frozen on foundation.members');
+      await db.query(`update foundation.members set name = 'Fred Leaver' where id = $1`, [fredId]);
+      const again = (await rows(joan, 'select * from public.ostiarch_log()')).concat(await rows(owner, 'select * from public.ostiarch_log()'), await rows(owner, 'select * from public.ostiarch_grid()'));
+      E(`...even with the former guest's old name put back on their row, every read still says "Former guest" (${lineOf(again, fredLine)?.subject_name}; old name anywhere: ${words(again).includes('Fred Leaver')})`,
+        lineOf(again, fredLine)?.subject_name === 'Former guest' && !words(again).includes('Fred Leaver'));
+    } catch (e) { E(`a former guest's old name put back (${describeDbError(e)})`, false); }
+    finally { await db.query('rollback to savepoint old_name'); }
+    const janeLineRow = lineOf(joanLog, janeLine);
+    E(`a line names its actor and subject (Jane's whitelisting: ${janeLineRow?.actor_name} → ${janeLineRow?.subject_name}, ${janeLineRow?.kind} in ${janeLineRow?.app})`,
+      janeLineRow?.actor_name === 'Joan Anderson' && janeLineRow?.subject_name === 'Jane Doe' && janeLineRow?.kind === 'whitelist' && janeLineRow?.app === 'palimpath');
+    const two = await rows(owner, 'select * from public.ostiarch_log(2)');
+    const none = await rows(owner, 'select * from public.ostiarch_log(-5)');
+    E(`ostiarch_log(max_rows) returns at most that many, the newest; a negative asks for none (${two.length}: ${ids(two).join(',')}; ${none.length})`,
+      two.length === 2 && ids(two).join() === ids(ownerLog).slice(0, 2).join() && none.length === 0);
+
+    // ── My account (§5.7) and the log check ───────────────────────────────────────────────────────────────────
+    const account = async (who: Who) => (await rows(who, 'select public.my_account() as a'))[0].a as { name: string; email: string; apps: Row[] } | null;
+    const janeAcc = await account(jane), ownerAcc = await account(owner), joanAcc = await account(joan);
+    E(`Jane's my_account is hers, and lists exactly Palimpath, as Member (${janeAcc ? `${janeAcc.name}; email ${janeAcc.email === JANE ? 'hers' : 'WRONG'}; ${janeAcc.apps.map((a) => `${a.id} ${a.role_label}`).join(',')}` : 'null'})`,
+      !!janeAcc && janeAcc.name === 'Jane Doe' && janeAcc.email === JANE && janeAcc.apps.length === 1 && janeAcc.apps[0].id === 'palimpath'
+      && janeAcc.apps[0].role_label === 'Member' && janeAcc.apps[0].name === 'Palimpath' && Object.keys(janeAcc).sort().join() === 'apps,email,name'
+      && Object.keys(janeAcc.apps[0]).sort().join() === 'address,id,name,role_label');
+    E(`...the owner's lists all three apps as App owner, and Joan's only Palimpath, as Admin (${ownerAcc?.apps.map((a) => `${a.id} ${a.role_label}`).join(',')}; ${joanAcc?.apps.map((a) => `${a.id} ${a.role_label}`).join(',')})`,
+      ownerAcc?.apps.map((a) => a.id).sort().join() === [...OWNERS].sort().join() && ownerAcc.apps.every((a) => a.role_label === 'App owner') && ownerAcc.email === ctx.ownerEmail
+      && joanAcc?.apps.length === 1 && joanAcc.apps[0].id === 'palimpath' && joanAcc.apps[0].role_label === 'Admin');
+    const ownerCheck = await rows(owner, 'select * from public.log_check()');
+    const joanCheck = await rows(joan, 'select * from public.log_check()');
+    E(`log_check answers the owner (ok, every line checked) and nobody else: Joan gets nothing (${words(ownerCheck)}; Joan: ${joanCheck.length} rows)`,
+      ownerCheck.length === 1 && ownerCheck[0].ok === true && Number(ownerCheck[0].checked) === allLines && joanCheck.length === 0);
+    await db.query('savepoint broken_log');
+    try {
+      await db.query('alter table foundation.change_log disable trigger change_log_append_only');
+      await db.query(`update foundation.change_log set detail = '{"role":"admin"}' where id = $1`, [janeLine]);
+      await db.query('alter table foundation.change_log enable trigger change_log_append_only');
+      const broken = await rows(owner, 'select * from public.log_check()');
+      E(`...and says not ok once a line is altered (for this test only) (${words(broken)})`, broken.length === 1 && broken[0].ok === false);
+    } catch (e) { E(`log_check on an altered line (${describeDbError(e)})`, false); }
+    finally { await db.query('rollback to savepoint broken_log'); }
+
+    // ── An app with no App owner: nothing fails open, nothing errors ──────────────────────────────────────────
+    await db.query('savepoint ownerless');
+    try {
+      await db.query(`delete from foundation.role_assignments where app = 'palimpath' and role = 'app_owner'`);
+      const a = await appsOf(joan);
+      const g = await ask(joan, 'select * from public.ostiarch_grid()');
+      const j = await ask(jane, 'select * from public.ostiarch_grid()');
+      E(`with Palimpath ownerless, Joan still sees it, with no App owner named, and her grid still answers; Jane still sees nothing (${a.map((x) => `${x.id} owner ${x.app_owner_name}`).join(',')}; Joan ${g.rows?.length ?? g.code} rows; Jane ${j.rows?.length ?? j.code})`,
+        a.length === 1 && a[0].app_owner_name === null && (g.rows?.length ?? -1) === palPeople.length - 1 && j.rows?.length === 0);
+    } catch (e) { E(`an ownerless app (${describeDbError(e)})`, false); }
+    finally { await db.query('rollback to savepoint ownerless'); }
+
+    // ── Who may call what ─────────────────────────────────────────────────────────────────────────────────────
+    const anonWrong: string[] = [];
+    for (const [name, sql] of DOORS) {
+      const a = await ask(nobody, sql, [], 'anon');
+      if (a.code !== '42501') anonWrong.push(`${name}: ${a.code ?? 'answered'}`);
+    }
+    E(`a signed-out visitor (anon) gets permission denied on every doorway (${DOORS.length - anonWrong.length}/${DOORS.length}${anonWrong.length ? `; wrong: ${anonWrong.join('; ')}` : ''})`, anonWrong.length === 0);
+    const ROLES = ['anon', 'authenticated', 'service_role', 'palimpath_owner', 'vehiclecomparo_owner', 'palimpath_deploy', 'vehiclecomparo_deploy'];
+    const FUNCS = SIGNATURES.flatMap((s) => [`public.${s}`, `foundation.${s}`]).concat('foundation.may_see_member(uuid)', 'foundation.display_name(uuid)');
+    const fn = (await db.query(`select f, (select string_agg(r, ',' order by r) from unnest($2::text[]) r where has_function_privilege(r, f::regprocedure, 'execute')) as who
+      from unnest($1::text[]) f order by f`, [FUNCS, ROLES])).rows;
+    const whoWrong = fn.filter((r) => (r.who ?? '') !== (String(r.f).startsWith('public.') ? 'authenticated' : '')).map((r) => `${r.f}: ${r.who ?? 'nobody'}`);
+    E(`who may call what: each doorway signed-in visitors only; the foundation functions behind them nobody (${fn.length - whoWrong.length}/${FUNCS.length}${whoWrong.length ? `; wrong: ${whoWrong.join('; ')}` : ''})`,
+      fn.length === FUNCS.length && whoWrong.length === 0);
+    const defs = await one(`select count(*) filter (where p.prosecdef) as definers, count(*) filter (where p.prosecdef and coalesce(p.proconfig @> array['search_path=""'], false)) as tight,
+        (select count(*) from aclexplode(coalesce((select proacl from pg_proc where oid = 'foundation.ostiarch_grid()'::regprocedure), '{}')) a where a.grantee = 0) as to_public
+      from pg_proc p where p.oid = any($1::regprocedure[])`, [FUNCS]);
+    E(`every one of them is a privileged function with search_path = '' (${defs.tight}/${FUNCS.length}; PUBLIC grants on the grid: ${defs.to_public})`,
+      Number(defs.definers) === FUNCS.length && Number(defs.tight) === FUNCS.length && Number(defs.to_public) === 0);
+    const appRow = await one(`select public_objects from foundation.apps where id = 'foundation'`);
+    E(`the foundation's apps row lists the six doorways, and equals the ownership map (${DOORWAYS_0009.filter((d) => (appRow.public_objects as string[]).includes(d)).length}/${DOORWAYS_0009.length})`,
+      DOORWAYS_0009.length === 6 && DOORWAYS_0009.every((d) => (appRow.public_objects as string[]).includes(d))
+      && JSON.stringify([...(appRow.public_objects as string[])].sort()) === JSON.stringify([...OWNERSHIP.publicObjects.foundation].sort()));
+
+    // ── Live, everything here is owned by foundation_owner, which obeys forced row rules: rehearsed ───────────
+    await db.query('savepoint handed9');
+    try {
+      const noneMap = Object.fromEntries(OWNERS.map((o) => [o, [] as string[]])) as Record<(typeof OWNERS)[number], string[]>;
+      for (const s of handoverSql({ schemas: { ...noneMap, foundation: ['foundation'] }, publicObjects: { ...noneMap, foundation: [...PUBLIC_WRAPPERS] }, ledgers: OWNERSHIP.ledgers }))
+        await db.query(s);
+      const owners = (await one(`select string_agg(distinct pg_get_userbyid(proowner), ',') as o from pg_proc where oid = any($1::regprocedure[])`, [FUNCS])).o;
+      const g = await rows(owner, 'select * from public.ostiarch_grid()');
+      const jg = await rows(joan, 'select * from public.ostiarch_grid()');
+      const jl = await rows(joan, 'select * from public.ostiarch_log()');
+      const ja = await rows(jane, 'select public.my_account() as a');
+      const lc = await rows(owner, 'select * from public.log_check()');
+      const ar = await rows(joan, `select * from public.ostiarch_app_roles('palimpath')`);
+      E(`owned by ${owners}, every doorway still answers as before (grid ${g.length}/${ownerGrid.length}, Joan's ${jg.length}/${joanGrid.length}; her log ${jl.length}/${joanLog.length}; Jane's apps ${(ja[0].a as { apps: Row[] } | null)?.apps.length}; check ${words(lc)}; roles ${ar.length}/12)`,
+        owners === 'foundation_owner' && g.length === ownerGrid.length && jg.length === joanGrid.length && jl.length === joanLog.length
+        && (ja[0].a as { apps: Row[] } | null)?.apps.length === 1 && lc.length === 1 && lc[0].ok === true && ar.length === 12);
+    } catch (e) { E(`the reads owned by foundation_owner (${describeDbError(e)})`, false); }
+    finally { await db.query('rollback to savepoint handed9'); await db.query('reset role'); }
+  } catch (e) {
+    expect(`reads0009 (${describeDbError(e)})`, false);
+  } finally {
+    await db.query('rollback to savepoint reads0009');
+  }
+}

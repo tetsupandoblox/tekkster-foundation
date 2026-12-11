@@ -2,21 +2,23 @@
 // Supabase project takes (spec §6.3 rule 6). Everything happens in ONE transaction that is always rolled
 // back, so the scratch database is left exactly as it was. Run: npm run test:scratch
 import { readFileSync } from 'node:fs';
-import { addMadeUpSignIn, applyFoundationMigrations, DOORWAYS_0007, DOORWAYS_0008, handoverSql, onSupabaseProblem, openScratch, OWNERS, OWNERSHIP, PUBLIC_WRAPPERS, setupSql, undoSql } from '../src/db/index';
+import { addMadeUpSignIn, applyFoundationMigrations, DOORWAYS_0007, DOORWAYS_0008, DOORWAYS_0009, handoverSql, onSupabaseProblem, openScratch, OWNERS, OWNERSHIP, PUBLIC_WRAPPERS, setupSql, undoSql } from '../src/db/index';
 import { checkMigrationSafety } from '../src/checks/migration-safety';
 import { rolesRehearsal } from './scratch-roles';
 import { snapshotRehearsal } from './scratch-snapshot';
 import { isolationOnScratch } from './scratch-isolation';
 import { change0008 } from './scratch-change0008';
+import { reads0009 } from './scratch-reads0009';
 import { addSnapshotWorld, checkFoundationDatabase, checkFoundationIdentity, checkSnapshotCoverage, FOUNDATION_PROBES, snapshot, snapshotCoverage, snapshotDiff, type CheckResult, type Probe } from '../src/checks/index';
 
 const VERSION = JSON.parse(readFileSync('package.json', 'utf8')).version as string;
 const OWNER = 'owner@scratch-test.example.com';
 // The L3 handover rehearsals below run on the database as it was at L3 (0001–0006): 0007's doorways don't exist yet.
 // 0007 is applied after them (block access0007), and its own handover rehearsal there uses the full list.
-const WRAPPERS_0006 = PUBLIC_WRAPPERS.filter((n) => !DOORWAYS_0007.includes(n) && !DOORWAYS_0008.includes(n));
-// Block access0007 runs on 0001–0007: 0008's doorway (request_change) doesn't exist there yet.
-const WRAPPERS_0007 = PUBLIC_WRAPPERS.filter((n) => !DOORWAYS_0008.includes(n));
+const LATER_0007 = [...DOORWAYS_0008, ...DOORWAYS_0009]; // the doorways of the migrations after 0007
+const WRAPPERS_0006 = PUBLIC_WRAPPERS.filter((n) => !DOORWAYS_0007.includes(n) && !LATER_0007.includes(n));
+// Block access0007 runs on 0001–0007: 0008's doorway (request_change) and 0009's reads don't exist there yet.
+const WRAPPERS_0007 = PUBLIC_WRAPPERS.filter((n) => !LATER_0007.includes(n));
 const FILE_0007 = '0007_apps_roles_capabilities.sql';
 
 function report(r: CheckResult) {
@@ -605,7 +607,7 @@ async function main() {
 
       // The apps are rows, exactly the ownership map (plus 0007's own doorways, which the map now lists).
       const apps = (await db.query('select id, schemas, public_objects, ledger, status from foundation.apps order by id')).rows;
-      const wantApps = [...OWNERS].sort().map((o) => ({ id: o, schemas: OWNERSHIP.schemas[o], public_objects: OWNERSHIP.publicObjects[o].filter((n) => !DOORWAYS_0008.includes(n)), ledger: OWNERSHIP.ledgers[o], status: 'active' }));
+      const wantApps = [...OWNERS].sort().map((o) => ({ id: o, schemas: OWNERSHIP.schemas[o], public_objects: OWNERSHIP.publicObjects[o].filter((n) => !LATER_0007.includes(n)), ledger: OWNERSHIP.ledgers[o], status: 'active' }));
       expect(`access0007: the apps rows equal the ownership map: schemas, public objects (with can and can_use), ledgers (${apps.length}/3 rows)`,
         apps.length === 3 && JSON.stringify(apps) === JSON.stringify(wantApps) && DOORWAYS_0007.every((d) => (apps.find((a) => a.id === 'foundation')?.public_objects as string[]).includes(d)));
       const roles = (await db.query(`select app, string_agg(role || ':' || label || ':' || rank, ',' order by rank desc) as r from foundation.roles group by app order by app`)).rows;
@@ -886,14 +888,18 @@ async function main() {
     } finally { await db.query('rollback to savepoint access0007'); }
     try {
       const rest = await applyFoundationMigrations(db, { version: VERSION, mode: 'caller' });
-      expect(`0007 and 0008 applied for the checks below (${rest.applied.join(', ') || 'none'})`, rest.applied.join(',') === `${FILE_0007},0008_change_path_and_log.sql`);
+      expect(`0007, 0008 and 0009 applied for the checks below (${rest.applied.join(', ') || 'none'})`, rest.applied.join(',') === `${FILE_0007},0008_change_path_and_log.sql,0009_ostiarch_reads.sql`);
     } catch (e) {
-      expect(`0007 and 0008 applied for the checks below (${(e as Error).message})`, false);
+      expect(`0007, 0008 and 0009 applied for the checks below (${(e as Error).message})`, false);
     }
 
     // ── change0008: the one change path, the chained log, and declare() (Ostiarch phase 1, Task 2) ──────────────
     // In scripts/scratch-change0008.ts. Everything it does is rolled back inside it.
     await change0008(db, expect, { ownerSub: userId, ownerEmail: OWNER, version: VERSION });
+
+    // ── reads0009: Ostiarch's read doorways, who sees whom and whose email (Ostiarch phase 1, Task 3) ──────────────
+    // In scripts/scratch-reads0009.ts. Everything it does is rolled back inside it.
+    await reads0009(db, expect, { ownerSub: userId, ownerEmail: OWNER });
 
     // One former guest stays in place while the checks run, as on any database where someone has left.
     await db.query('select foundation.add_former_guest()');
