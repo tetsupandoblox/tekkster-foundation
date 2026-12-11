@@ -46,6 +46,22 @@ test('the live runner refuses when its two addresses name different projects', a
   assert.match(liveTargetProblem('postgresql://somewhere-else/db', 'https://abcdefghij.supabase.co') ?? '', /can't tell/);
 });
 
+// Found on live, 10 Dec 2026 (L4): db:foundation refused foundation_deploy's pasted line with "can't tell which
+// Supabase project", because the reader knew only the master's pooler user (postgres.<ref>).
+test("the live runner reads the project out of every deploy login's line, exactly as new-password prints it", async () => {
+  const { liveTargetProblem } = await import('../src/db/scratch.ts');
+  const { deployAddress } = await import('../src/db/roles.ts');
+  const direct = `postgresql://postgres:pw${AT}db.abcdefghij.supabase.co:5432/postgres`;
+  for (const role of ['foundation_deploy', 'vehiclecomparo_deploy', 'palimpath_deploy']) {
+    for (const master of [pooler('abcdefghij'), direct]) {
+      const line = deployAddress(master, role, 'f'.repeat(64));
+      assert.equal(projectRefOf(line), 'abcdefghij', `${role} from ${master === direct ? 'direct' : 'pooler'}`);
+      assert.equal(liveTargetProblem(line, 'https://abcdefghij.supabase.co'), null);
+      assert.match(liveTargetProblem(line, 'https://zzzzzzzzzz.supabase.co') ?? '', /different projects/);
+    }
+  }
+});
+
 test('connection errors are described without the database address', async () => {
   const { describeDbError } = await import('../src/db/connect.ts');
   const host = 'aws-0-us-west-1.pooler.supabase.com';

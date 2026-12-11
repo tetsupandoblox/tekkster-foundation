@@ -22,11 +22,12 @@ export function looksLive(f: ScratchFacts): string | null {
 }
 
 // The Supabase project ID inside an API address (https://<ref>.supabase.co), a direct database address
-// (db.<ref>.supabase.co) or a pooler address (user postgres.<ref>).
+// (db.<ref>.supabase.co) or a pooler address (user <login>.<ref>: master's postgres.<ref>, or a deploy login's
+// line from db:roles new-password, such as foundation_deploy.<ref>).
 // SUNSET(leaving-supabase): the project ref is read out of Supabase's address spellings (register entry 3).
 export function projectRefOf(address: string): string | null {
   const m = address.match(/^https:\/\/([a-z0-9]+)\.supabase\.co\b/i)
-    ?? address.match(/^postgres(?:ql)?:\/\/postgres\.([a-z0-9]+)[:@]/i)
+    ?? address.match(/^postgres(?:ql)?:\/\/[a-z_][a-z0-9_]*\.([a-z0-9]+)[:@]/i)
     ?? address.match(/@db\.([a-z0-9]+)\.supabase\.co\b/i);
   return m ? m[1].toLowerCase() : null;
 }
