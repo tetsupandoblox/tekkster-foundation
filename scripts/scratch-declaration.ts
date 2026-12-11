@@ -14,11 +14,12 @@ import { join } from 'node:path';
 import type pg from 'pg';
 import { accessProblems, BUILT_IN_CAPABILITIES, BUILT_IN_ROLES, type AppAccess } from '../src/access';
 import { checkDeclaration } from '../src/checks/declaration';
-import { applyAppMigrations, describeDbError } from '../src/db/index';
+import { applyAppMigrations, describeDbError, handoverSql, OWNERSHIP, PUBLIC_WRAPPERS } from '../src/db/index';
 import { defaultsInForce } from './scratch-defaults';
 
 type Expect = (label: string, pass: boolean) => void;
 const LEDGER = 'palimpath_ops.applied_migrations';
+const LEAK_MARK = 'scratch-leaks-the-search-path';
 const URL_VAR = 'SCRATCH_DECLARE_VIA_RUNNER_URL';
 const POLICY = { own: ['palimpath', 'palimpath_ops'], reads: ['foundation'] };
 const same = (a: string[], b: string[]) => JSON.stringify([...a].sort()) === JSON.stringify([...b].sort());
@@ -84,8 +85,11 @@ export async function declareViaRunner(db: pg.Client, expect: Expect): Promise<v
     await db.query('set local role palimpath_deploy');
     // A stand-in connection: the runner's begin / commit / rollback are a savepoint and its release; its end is nothing.
     let open = false;
+    const trace: string[] = [];   // every statement the runner sent, in order
     const connect = async () => ({
       query: async (sql: string, params?: unknown[]) => {
+        trace.push(sql);
+        if (sql.includes(LEAK_MARK)) { const r = await db.query(sql, params); await db.query("set local search_path = 'public'"); return r; }
         if (sql === 'begin') { open = true; return db.query('savepoint runner_tx'); }
         if (sql === 'commit' || sql === 'rollback') {
           if (!open) return { rows: [] };
@@ -169,6 +173,55 @@ export async function declareViaRunner(db: pg.Client, expect: Expect): Promise<v
         !r.ok && reds.length === 2 && reds.every((x) => /removed from access\.ts but still declared/.test(x)) && /old_cap/.test(reds.join()) && /old_role/.test(reds.join()) && !r.lines.some((x) => /db:migrate/.test(x)));
     } finally { await db.query('rollback to savepoint sab_extra'); await db.query('set local role palimpath_deploy'); }
 
+    // ── checkDeclaration through logins that are NOT master (review I1) ──────────────────────────────────────────
+    // Test logins are made inside this rolled-back savepoint (nologin, never a real login) and stepped into with set local role.
+    const sees = (r: { lines: string[] }) => r.lines.filter((x) => x.startsWith('❌'));
+    const asLogin = async (login: string, fn: () => Promise<Awaited<ReturnType<typeof checkDeclaration>>>) => {
+      await db.query(`set local role ${login}`);
+      try { return await fn(); } finally { await db.query('reset role'); }
+    };
+    await db.query('savepoint sab_logins');
+    await db.query('reset role');
+    try {
+      // The foundation handed over, as live after L3: foundation_owner owns the tables and master holds no right on them.
+      const none = { foundation: [], palimpath: [], vehiclecomparo: [] };
+      for (const q of handoverSql({ schemas: { ...none, foundation: ['foundation'] }, publicObjects: { ...none, foundation: [...PUBLIC_WRAPPERS] }, ledgers: OWNERSHIP.ledgers })) await db.query(q);
+      const master = await checkDeclaration(db, ACCESS);
+      E(`after the handover, master (no right on the tables) steps in too: checkDeclaration is green (${master.lines.length} lines: ${cut(master.lines.map((l) => l.slice(2)).join('; '), 70)})`,
+        master.ok && master.lines.length >= 3 && master.lines.every((l) => l.startsWith('✅')) && (await one('select current_user as u')).u === 'postgres');
+      // A login that cannot even enter the schema (so no table can be named by it) but may become the foundation's owner.
+      await db.query('create role scratch_decl_blind nologin');
+      await db.query('grant scratch_decl_blind to postgres with set true');
+      const blind = await asLogin('scratch_decl_blind', () => checkDeclaration(db, ACCESS));
+      const after = (await one('select current_user as u')).u;
+      E(`a login that cannot read the tables steps into foundation_owner and checkDeclaration is green (${blind.lines.length} lines: ${cut(blind.lines.map((l) => l.slice(2)).join('; '), 90)}); back to ${after}, not foundation_owner`,
+        blind.ok && blind.lines.length >= 3 && blind.lines.every((l) => l.startsWith('✅')) && after !== 'foundation_owner');
+      // The same login with the step-in refused: one red line naming the cause, no throw, no role left behind.
+      await db.query('savepoint no_step_in');
+      let threw = '';
+      let refused: Awaited<ReturnType<typeof checkDeclaration>> | undefined;
+      try {
+        await db.query('revoke foundation_owner from postgres');
+        refused = await asLogin('scratch_decl_blind', () => checkDeclaration(db, ACCESS));
+      } catch (e) { threw = describeDbError(e); }
+      await db.query('rollback to savepoint no_step_in');
+      E(`a login that cannot set role foundation_owner gets ONE red line and no throw (${threw ? `THREW: ${threw}` : cut((refused?.lines[0] ?? 'no line').slice(2), 110)})`,
+        !threw && refused && !refused.ok && refused.lines.length === 1 && /could not read the declaration tables/.test(refused.lines[0]));
+      // A login that CAN read the tables but is subject to row-level security sees no rows: that must not read as "not declared".
+      await db.query('create role scratch_decl_rls nologin');
+      await db.query('grant scratch_decl_rls to postgres with set true');
+      // The schema and tables are foundation_owner's now, so only it can grant on them (master's grant would do nothing).
+      await db.query('set local role foundation_owner');
+      await db.query('grant usage on schema foundation to scratch_decl_rls');
+      await db.query('grant select on foundation.apps, foundation.capabilities, foundation.roles to scratch_decl_rls');
+      await db.query('reset role');
+      const probe = (await one(`select bool_and(has_table_privilege('scratch_decl_rls', c.oid, 'select')) as t from pg_class c where c.relnamespace = 'foundation'::regnamespace and c.relname in ('apps','capabilities','roles')`)).t;
+      E(`the row-level-security login really holds select on the three tables (so only the row rules stand between it and the rows: ${probe})`, probe === true);
+      const rls = await asLogin('scratch_decl_rls', () => checkDeclaration(db, ACCESS));
+      E(`a login that reads the tables but is subject to row-level security gets the security red line, not a false declaration red (${cut((rls.lines[0] ?? 'no line').slice(2), 110)}; ${rls.lines.length} line)`,
+        !rls.ok && rls.lines.length === 1 && /cannot see foundation\.apps \(row-level security\)/.test(rls.lines[0]) && sees(rls).length === 1);
+    } finally { await db.query('rollback to savepoint sab_logins'); await db.query('set local role palimpath_deploy'); }
+
     // ── Run again: nothing new, nothing logged ───────────────────────────────────────────────────────────────────
     const logMid = await logLines();
     const again = await run(ACCESS, {});
@@ -201,6 +254,24 @@ export async function declareViaRunner(db: pg.Client, expect: Expect): Promise<v
     E(`with access, a failing second file rolls back the first of the same run (${failing.error ? cut(failing.error, 110) : 'NO ERROR'}; ledger ${ledgerBefore2 === (await ledgerNames()).join() ? 'unchanged' : 'CHANGED'}; ok4_t there: ${await tableThere('ok4_t')})`,
       failing.error && /0005_bad\.sql failed/.test(failing.error) && ledgerBefore2 === (await ledgerNames()).join() && !(await tableThere('ok4_t')));
     for (const f of ['0004_ok.sql', '0005_bad.sql']) rmSync(join(dir, f), { force: true });
+
+    // ── A file's own "set local search_path" does not leak into the next file or into declare (review M1) ──────────────
+    // File 1 changes the path; file 2 raises unless the path is the empty one the runner promises every file.
+    // The gate refuses a file that sets the path (spelled out, built with execute, or through set_config), so a leak cannot be
+    // written as a file; the stand-in connection plays one instead: after a file marked LEAK_MARK it sets the path itself, as a
+    // file that got past the gate would. The runner must hand the next file, and declare, the empty path regardless.
+    const SETS = `-- ${LEAK_MARK}\nselect 1;\n`;
+    const NEEDS_EMPTY = `do $c$ begin if current_setting('search_path') <> '""' then raise exception 'search_path leaked into this file: %', current_setting('search_path'); end if; end $c$;\n`;
+    const leakless = await run(undefined, { '0006_sets_path.sql': SETS, '0007_needs_empty_path.sql': NEEDS_EMPTY }, '0007_needs_empty_path.sql');
+    E(`without access, a file that sets its own search_path does not reach the next file (${leakless.ok ? `applied ${leakless.ok.applied.join()}` : leakless.error})`,
+      leakless.ok && leakless.ok.applied.join() === '0006_sets_path.sql,0007_needs_empty_path.sql');
+    trace.length = 0;
+    const withLeak = await run(ACCESS, { '0008_sets_path.sql': SETS, '0009_needs_empty_path.sql': NEEDS_EMPTY }, '0009_needs_empty_path.sql');
+    const at = trace.findIndex((q) => /^select foundation\.declare/.test(q));
+    E(`with access, the same two files behave the same: the second sees the empty path (${withLeak.ok ? `applied ${withLeak.ok.applied.join()}` : cut(withLeak.error ?? '', 120)})`,
+      withLeak.ok && withLeak.ok.applied.join() === '0008_sets_path.sql,0009_needs_empty_path.sql');
+    E(`...and declare is sent on the empty path too (the statement before it: ${trace[at - 1] ?? 'none'})`, at > 0 && trace[at - 1] === "set local search_path = ''");
+    for (const f of ['0006_sets_path.sql', '0007_needs_empty_path.sql', '0008_sets_path.sql', '0009_needs_empty_path.sql']) rmSync(join(dir, f), { force: true });
   } catch (e) {
     expect(`declareViaRunner (${describeDbError(e)})`, false);
   } finally {

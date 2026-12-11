@@ -6,11 +6,12 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type pg from 'pg';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { accessProblems, BUILT_IN_CAPABILITIES, BUILT_IN_ROLES, can, declarationOf, type AppAccess } from '../src/access.ts';
 import { checkDeclaration } from '../src/checks/declaration.ts';
 import * as checks from '../src/checks/index.ts';
-import { applyAppMigrations } from '../src/db/app-migrate.ts';
+import { applyAppMigrations, declaredLine } from '../src/db/app-migrate.ts';
 
 const good = (): AppAccess => ({
   app: 'palimpath',
@@ -123,15 +124,30 @@ test('can(): never prints anything (no address or email can reach a log)', async
 
 // ---- checkDeclaration: the file and the database agree, both ways ----
 
-type Names = { caps: string[]; roles: string[]; appThere?: boolean; readable?: boolean };
+type Names = {
+  caps: string[]; roles: string[]; appThere?: boolean; readable?: boolean;
+  seesApps?: boolean;      // false: the login can read the tables but forced row-level security hides every row
+  failOn?: RegExp;         // a statement that throws (a database error with a code)
+  probeFails?: boolean;
+};
+// A stand-in connection that also keeps the role the way Postgres does: set local role sets it, reset role and a
+// rollback to the savepoint put it back. `log` is every statement, `role` the role now in force (null = the login's own).
 function dbOf(n: Names) {
-  return { query: async (sql: string) => {
-    if (/has_table_privilege/.test(sql)) return { rows: [{ ok: n.readable ?? true }] };
-    if (/from foundation\.apps/.test(sql)) return { rows: [{ n: n.appThere === false ? 0 : 1 }] };
+  const log: string[] = [];
+  const state = { role: null as string | null };
+  const db = { log, state, query: async (sql: string) => {
+    log.push(sql);
+    if (n.failOn?.test(sql)) throw Object.assign(new Error('boom from the database'), { code: '42501' });
+    if (/^savepoint /.test(sql) || /^release savepoint /.test(sql)) return { rows: [] };
+    if (/^set local role /.test(sql)) { state.role = sql.slice('set local role '.length); return { rows: [] }; }
+    if (sql === 'reset role' || /^rollback to savepoint /.test(sql)) { state.role = null; return { rows: [] }; }
+    if (/has_schema_privilege/.test(sql)) { if (n.probeFails) throw Object.assign(new Error('permission denied for schema foundation'), { code: '42501' }); return { rows: [{ there: 3, readable: n.readable ?? true }] }; }
+    if (/from foundation\.apps/.test(sql)) return { rows: [{ f: n.seesApps === false ? 0 : 1, n: n.seesApps === false || n.appThere === false ? 0 : 1 }] };
     if (/from foundation\.capabilities/.test(sql)) return { rows: n.caps.map((capability) => ({ capability })) };
     if (/from foundation\.roles/.test(sql)) return { rows: n.roles.map((role) => ({ role })) };
     throw new Error(`unexpected query: ${sql}`);
-  } } as never;
+  } };
+  return db as unknown as pg.Client & { log: string[]; state: { role: string | null } };
 }
 const BUILT_CAPS = ['use', 'manage_people', 'manage_roles', 'read_log'], BUILT_ROLES = ['app_owner', 'admin', 'member'];
 
@@ -167,6 +183,71 @@ test('checkDeclaration: built-in names in the database are not "extra"; an app t
   assert.ok(none.lines.some((l) => l.startsWith('❌') && /foundation\.apps/.test(l)));
 });
 
+// ---- checkDeclaration reads safely through any login (review I1) ----
+const NAMES = { caps: [...BUILT_CAPS, 'edit_values', 'export_all'], roles: [...BUILT_ROLES, 'scribe'] };
+const reds = (r: { lines: string[] }) => r.lines.filter((l) => l.startsWith('❌'));
+
+test('checkDeclaration: a login that cannot read the tables steps into foundation_owner, reads, and steps out (green)', async () => {
+  const db = dbOf({ ...NAMES, readable: false });
+  const r = await checkDeclaration(db, good());
+  assert.equal(r.ok, true, r.lines.join('\n'));
+  assert.ok(r.lines.length >= 3 && r.lines.every((l) => l.startsWith('✅')));
+  const at = (re: RegExp) => db.log.findIndex((q: string) => re.test(q));
+  assert.ok(at(/^savepoint /) >= 0 && at(/^savepoint /) < at(/^set local role foundation_owner$/), db.log.join(' | '));
+  assert.ok(at(/^set local role foundation_owner$/) < at(/from foundation\.capabilities/) && at(/from foundation\.capabilities/) < at(/^reset role$/));
+  assert.equal(db.state.role, null, 'the role is back to the login\'s own');
+});
+
+test('checkDeclaration: a login that can read the tables does not step in at all', async () => {
+  const db = dbOf({ ...NAMES, readable: true });
+  const r = await checkDeclaration(db, good());
+  assert.equal(r.ok, true, r.lines.join('\n'));
+  assert.ok(!db.log.some((q: string) => /^(savepoint|release|rollback|set local role|reset role)/.test(q)), db.log.join(' | '));
+});
+
+test('checkDeclaration: an error while stepped in is ONE red line naming the cause, the role is put back, nothing throws', async () => {
+  const db = dbOf({ ...NAMES, readable: false, failOn: /from foundation\.roles/ });
+  const r = await checkDeclaration(db, good());
+  assert.equal(r.ok, false);
+  assert.equal(reds(r).length, 1, r.lines.join('\n'));
+  assert.equal(r.lines.length, 1, 'no declaration line is judged from a half read');
+  assert.match(reds(r)[0], /could not read the declaration tables/);
+  assert.match(reds(r)[0], /boom from the database/);
+  assert.ok(db.log.some((q: string) => /^rollback to savepoint /.test(q)));
+  assert.equal(db.state.role, null, 'the role is back to the login\'s own after the error');
+});
+
+test('checkDeclaration: a login that cannot set role foundation_owner is ONE red line, not a throw', async () => {
+  const db = dbOf({ ...NAMES, readable: false, failOn: /^set local role/ });
+  const r = await checkDeclaration(db, good());
+  assert.equal(r.ok, false);
+  assert.equal(r.lines.length, 1, r.lines.join('\n'));
+  assert.match(r.lines[0], /^❌ could not read the declaration tables/);
+  assert.equal(db.state.role, null);
+});
+
+test('checkDeclaration: an error on the direct read (no step-in) is ONE red line too', async () => {
+  const r = await checkDeclaration(dbOf({ ...NAMES, readable: true, failOn: /from foundation\.capabilities/ }), good());
+  assert.equal(r.lines.length, 1, r.lines.join('\n'));
+  assert.match(r.lines[0], /^❌ could not read the declaration tables/);
+});
+
+test('checkDeclaration: the privilege probe itself failing is ONE red line, not a throw', async () => {
+  const r = await checkDeclaration(dbOf({ ...NAMES, probeFails: true }), good());
+  assert.equal(r.lines.length, 1, r.lines.join('\n'));
+  assert.match(r.lines[0], /^❌ could not read the declaration tables/);
+});
+
+test('checkDeclaration: forced row-level security that hides every row is ONE red line about security, never a false declaration red (either branch)', async () => {
+  for (const readable of [true, false]) {
+    const r = await checkDeclaration(dbOf({ ...NAMES, readable, seesApps: false }), good());
+    assert.equal(r.ok, false);
+    assert.equal(r.lines.length, 1, `readable=${readable}: ${r.lines.join('\n')}`);
+    assert.match(r.lines[0], /^❌ cannot see foundation\.apps \(row-level security\)/);
+    assert.ok(!/not a row|run npm run db:migrate|removed from access/.test(r.lines[0]));
+  }
+});
+
 test('checkDeclaration: a file that breaks its own rules is red before the database is read', async () => {
   const bad = good(); bad.capabilities.push({ name: 'use', label: 'x' });
   let asked = 0;
@@ -193,4 +274,12 @@ test('applyAppMigrations: an access file that breaks its rules, or names another
   const bad = good(); bad.capabilities.push({ name: 'use', label: 'x' });
   await assert.rejects(applyAppMigrations({ ...base, access: bad }), /access\.ts: .*built-in capability/);
   await assert.rejects(applyAppMigrations({ ...base, access: { ...good(), app: 'vehiclecomparo' } }), /access\.ts is for "vehiclecomparo".*"palimpath"/);
+});
+
+// ---- what the CLI says about the declaration (review M2) ----
+test('declaredLine: says how many names were new and what the file holds, for new and for repeat runs', () => {
+  const access: AppAccess = { app: 'palimpath', capabilities: [{ name: 'edit_places', label: 'E' }, { name: 'export_all', label: 'X' }], roles: [{ name: 'cartographer', label: 'C', rank: 30 }] };
+  assert.equal(declaredLine(access, 3), '✅ declared         3 new for palimpath (2 capabilities, 1 role in access.ts), in the same transaction as the files');
+  assert.match(declaredLine(access, 0), /nothing new for palimpath \(2 capabilities, 1 role in access\.ts\)/);
+  assert.match(declaredLine({ app: 'palimpath', capabilities: [{ name: 'one', label: 'O' }] }, 1), /1 new for palimpath \(1 capability, 0 roles in access\.ts\)/);
 });

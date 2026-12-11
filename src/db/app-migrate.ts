@@ -36,6 +36,33 @@ export function ledgerOwnerProblem(ledger: string, owner: string, actualOwner: s
   return `nothing applied: ${ledger} belongs to ${actualOwner ?? 'nobody (it does not exist)'}, not ${owner}_owner: the objects are not handed over (before live step L3, or after its undo). Until the handover is done, ${wayBack} (docs/database.md, "Undo after L4")`;
 }
 
+type FileStep = ReturnType<typeof fileStepSql>;
+
+// One file's turn inside an open transaction: the role and transaction before, the file's own bytes, the same check after,
+// then its ledger line. Throws the database's error, or the plain-words problem when the file changed the role or ended the
+// transaction. Both runs (a transaction per file, and the one-transaction run with an access file) use it.
+async function applyOne(db: pg.Client, step: FileStep, f: { bytes: Buffer; sha256: string }, file: string, deploy: string): Promise<void> {
+  const before = (await db.query(step.check)).rows[0] as { role: string; tx: string };
+  await db.query(f.bytes.toString('utf8'));
+  const after = (await db.query(step.check)).rows[0] as { role: string; tx: string };
+  const problem = afterFileProblem(before, after, step.expectedRole);
+  if (problem) throw new Error(problem);
+  await db.query(step.record, [file, f.sha256, deploy]);
+}
+
+// Back to the owner role and the empty search path (everything in `enter` after the begin), inside the open transaction.
+async function reenter(db: pg.Client, enter: string[]): Promise<void> {
+  for (const sql of enter.slice(1)) await db.query(sql);
+}
+
+// What the CLI says about the declaration: how many names were new, and what the file holds (so the operator is told it
+// was sent, that it shared the files' transaction, and that "0 new" is the same names again, not nothing sent).
+export function declaredLine(access: AppAccess, declaredNow: number): string {
+  const caps = access.capabilities.length, roles = (access.roles ?? []).length;
+  const held = `${caps} ${caps === 1 ? 'capability' : 'capabilities'}, ${roles} ${roles === 1 ? 'role' : 'roles'} in access.ts`;
+  return `✅ declared         ${declaredNow === 0 ? 'nothing new' : `${declaredNow} new`} for ${access.app} (${held}), in the same transaction as the files`;
+}
+
 export async function applyAppMigrations(opts: {
   dir: string; policy: MigrationPolicy; owner: string;
   ledger: string;
@@ -105,24 +132,24 @@ export async function applyAppMigrations(opts: {
     if ('refuse' in plan) throw new Error(`nothing applied: ${plan.refuse}`);
 
     // 6. Each file in its own transaction, as the owner. With an access file the whole run is one transaction: the files,
-    // then the declaration, so a refused declaration (or a failing file) leaves none of this run's files behind.
+    // then the declaration, so a refused declaration (or a failing file) leaves none of the run's files behind.
+    // With --until, access still declares EVERY name in access.ts, not only the ones whose files ran: a name is only a
+    // row (it grants nothing until a role holds it), the app's code that asks about it ships with the app and not with
+    // a migration, and refusing --until for an app with an access file would take the one-live-step-at-a-time rule away from it.
     const applied: string[] = [];
     let declared: number | undefined;
     if (opts.access) {
       try {
         for (const sql of step.enter) await db.query(sql);
         for (const file of plan.apply) {
-          const { bytes, sha256 } = bytesOf.get(file)!;
-          const before = (await db.query(step.check)).rows[0] as { role: string; tx: string };
-          try {
-            await db.query(bytes.toString('utf8'));
-          } catch (e) { throw new Error(`${file} failed: ${describeDbError(e)}`); }
-          const after = (await db.query(step.check)).rows[0] as { role: string; tx: string };
-          const problem = afterFileProblem(before, after, step.expectedRole);
-          if (problem) throw new Error(`${file}: ${problem}`);
-          await db.query(step.record, [file, sha256, deploy]);
+          // The same role and empty path before every file and before declare, as when each file gets its own transaction:
+          // a statement in one file (one the gate could not read) must not change what the next one runs under.
+          await reenter(db, step.enter);
+          try { await applyOne(db, step, bytesOf.get(file)!, file, deploy); }
+          catch (e) { throw new Error(`${file} failed: ${describeDbError(e)}`); }
           applied.push(file);
         }
+        await reenter(db, step.enter);
         try {
           declared = Number((await db.query('select foundation.declare($1, $2::jsonb) as n', [opts.owner, JSON.stringify(declarationOf(opts.access))])).rows[0].n);
         } catch (e) { throw new Error(`declaring access.ts failed: ${describeDbError(e)}`); }
@@ -133,15 +160,9 @@ export async function applyAppMigrations(opts: {
         throw new Error(`the run was rolled back, nothing from it stays${was}: ${describeDbError(e)}`);
       }
     } else for (const file of plan.apply) {
-      const { bytes, sha256 } = bytesOf.get(file)!;   // the bytes the gate judged; their fingerprint is recorded
       try {
         for (const sql of step.enter) await db.query(sql);
-        const before = (await db.query(step.check)).rows[0] as { role: string; tx: string };
-        await db.query(bytes.toString('utf8'));
-        const after = (await db.query(step.check)).rows[0] as { role: string; tx: string };
-        const problem = afterFileProblem(before, after, step.expectedRole);
-        if (problem) throw new Error(problem);
-        await db.query(step.record, [file, sha256, deploy]);
+        await applyOne(db, step, bytesOf.get(file)!, file, deploy);   // the bytes the gate judged; their fingerprint is recorded
         await db.query('commit');
       } catch (e) {
         await db.query('rollback').catch(() => {});
@@ -162,6 +183,7 @@ export async function appMigrateCli(opts: Omit<Parameters<typeof applyAppMigrati
     const r = await applyAppMigrations({ ...opts, until: untilFromArgv(process.argv) });
     for (const f of r.already) console.log(`   already applied  ${f}`);
     for (const f of r.applied) console.log(`✅ applied          ${f}`);
+    if (opts.access && r.declared !== undefined) console.log(declaredLine(opts.access, r.declared));
     console.log(`Done: ${r.applied.length} applied now, ${r.already.length} already there (${r.beforeTheGate} from before the gate).`);
   } catch (e) {
     console.error(`❌ ${describeDbError(e)}`);
