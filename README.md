@@ -15,7 +15,7 @@ Every app built on it gets the same tested building blocks:
 
 The full design, including what comes next (identity, access, classification, the security baseline and compliance readiness), is in [`docs/design.md`](docs/design.md).
 
-Ostiarch is the foundation's own admin site: it decides who may use which app, and with which role, and it shows the change log of those decisions. It lives in the `ostiarch/` folder of this repository, holds no service key and no database address, and is not part of the published package.
+Ostiarch is the foundation's own admin site: it decides who may use which app, and with which role, and it shows the change log of those decisions. It lives in the `ostiarch/` folder of this repository, holds no service key and no database address, and is not part of the published package. To run it, copy `ostiarch/settings.example.txt` to `ostiarch/.env.local` (git-ignored; Next.js reads only that name) and fill in the two public values.
 
 ## Install
 

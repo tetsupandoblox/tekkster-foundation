@@ -1,4 +1,5 @@
 # Ostiarch reads only these two, at run time, from the host's settings. Never commit real values.
 # It holds no service key and no database address.
+# To use it: copy this file to ostiarch/.env.local (git-ignored; Next.js reads only that name), then fill in the two values.
 NEXT_PUBLIC_SUPABASE_URL=
 NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=
