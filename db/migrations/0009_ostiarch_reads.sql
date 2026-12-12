@@ -15,7 +15,9 @@
 -- coalesce(…, false) as well, so a null can never let a row through.
 -- Emails: nothing here compares an email address. The caller is found by caller_member_id() (0007, which matches the
 -- verified sign-in address exactly as every earlier rule does); everyone else is found by member ID.
--- Former guests are never shown: no grid row, no email, and "Former guest" in place of their name in the log.
+-- Former guests are never shown: no grid row, no email, no roles. Their NAME stays in history, as "<name> (left)" (the
+-- owner's ruling of 11 Dec 2026: names must not vanish where apps have comments or audit trails); someone whose name was
+-- not kept (they left before this migration) is "Former guest".
 -- SUNSET(leaving-supabase): the grants and revokes name Supabase's API roles anon, authenticated and service_role (register entry 6).
 
 -- ── 1. The helpers ──────────────────────────────────────────────────────────────────────────────────────
@@ -35,11 +37,36 @@ returns boolean language sql stable security definer set search_path = '' as $$
   ), false)
 $$;
 
--- A person's name as the screens show it: "Former guest" for someone who has left (never their old name), null for
--- nobody (a line with no actor, such as an app's own declaration) or an ID that names no one.
+-- Leaving renames the row "Former guest" (0003, live and unchangeable), so the name a person leaves with is kept in its
+-- own column at the moment they leave, and only then. A trigger that runs with the caller's rights is enough: it only
+-- fills in the row being written (new.former_name), whoever leaves and by whichever path (leave_guest_list, the change
+-- path's 'leave', a removal). Nothing else is kept: no email. The column is on a row nobody can read (0007's row rule: a
+-- former guest is readable by nobody, not even the platform owner) and the public view lists its columns by name, so only
+-- display_name below reads it. People who left before this migration have none, and stay "Former guest".
+alter table foundation.members add column if not exists former_name text;
+create or replace function foundation.keep_name_on_leaving()
+returns trigger language plpgsql set search_path = '' as $$
+begin
+  if old.left_at is null and new.left_at is not null and nullif(trim(old.name), '') is not null then
+    new.former_name := trim(old.name);
+  end if;
+  return new;
+end $$;
+revoke execute on function foundation.keep_name_on_leaving() from public, anon, authenticated, service_role;
+drop trigger if exists members_keep_name_on_leaving on foundation.members;
+create trigger members_keep_name_on_leaving before update on foundation.members
+  for each row execute function foundation.keep_name_on_leaving();
+
+-- A person's name as the screens show it: their name while they are on the guest list; "<name> (left)" once they have
+-- left (the name kept at the moment of leaving, never the row's own, which leaving overwrites); "Former guest" for
+-- someone who left before the name was kept; null for nobody (a line with no actor, such as an app's own declaration)
+-- or an ID that names no one.
 create or replace function foundation.display_name(member uuid)
 returns text language sql stable security definer set search_path = '' as $$
-  select case when m.left_at is null then m.name else 'Former guest' end from foundation.members m where m.id = $1
+  select case when m.left_at is null then m.name
+              when nullif(trim(m.former_name), '') is not null then trim(m.former_name) || ' (left)'
+              else 'Former guest' end
+    from foundation.members m where m.id = $1
 $$;
 
 -- ── 2. The grid (§5.2) ──────────────────────────────────────────────────────────────────────────────────

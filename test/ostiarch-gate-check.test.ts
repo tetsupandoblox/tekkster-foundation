@@ -1,7 +1,7 @@
 // The route-gate and no-keys checks of ostiarch/scripts, proven on small made-up app folders.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, cpSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, cpSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { checkRouteGate, checkNoKeys, checkFoundationCopyFresh } from '../ostiarch/scripts/gate-check.ts';
@@ -81,7 +81,7 @@ function repo() {
 test('fresh copy: green with a count when src/ and db/ match', () => {
   const { top, root } = repo(); try { const r = checkFoundationCopyFresh(root); assert.ok(r.ok, r.lines.join('\n')); assert.match(r.lines.join('\n'), /✅ 3 files/); } finally { rmSync(top, { recursive: true }); }
 });
-test('fresh copy: red, naming the file and "run npm install in ostiarch/", for a changed, new or deleted file', () => {
+test('fresh copy: red, naming the file and "npm run refresh-foundation", for a changed, new or deleted file', () => {
   const edits: [string, (t: string, i: string) => void][] = [
     ['changed', (t) => writeFileSync(join(t, 'src/sub/b.ts'), 'B2')],
     ['new above', (t) => writeFileSync(join(t, 'db/new.sql'), 'x')],
@@ -91,14 +91,35 @@ test('fresh copy: red, naming the file and "run npm install in ostiarch/", for a
   ];
   for (const [what, edit] of edits) {
     const { top, root, inst } = repo(); edit(top, inst);
-    try { const r = checkFoundationCopyFresh(root); assert.ok(!r.ok, what); assert.match(r.lines.join('\n'), /❌ \S+\.(ts|sql) .*run npm install in ostiarch\//, what); } finally { rmSync(top, { recursive: true }); }
+    try { const r = checkFoundationCopyFresh(root); assert.ok(!r.ok, what); assert.match(r.lines.join('\n'), /❌ \S+\.(ts|sql) .*run npm run refresh-foundation in ostiarch\//, what); } finally { rmSync(top, { recursive: true }); }
   }
 });
 test('fresh copy: red when nothing is installed', () => {
   const { top, root, inst } = repo(); rmSync(inst, { recursive: true });
-  try { const r = checkFoundationCopyFresh(root); assert.ok(!r.ok); assert.match(r.lines.join('\n'), /run npm install in ostiarch\//); } finally { rmSync(top, { recursive: true }); }
+  try { const r = checkFoundationCopyFresh(root); assert.ok(!r.ok); assert.match(r.lines.join('\n'), /run npm run refresh-foundation in ostiarch\//); } finally { rmSync(top, { recursive: true }); }
 });
 test('fresh copy: green "skipped" outside the foundation repo (no ../src)', () => {
   const top = mkdtempSync(join(tmpdir(), 'ostiarch-alone-')); const root = join(top, 'ostiarch'); mkdirSync(root);
   try { const r = checkFoundationCopyFresh(root); assert.ok(r.ok); assert.match(r.lines.join('\n'), /✅ skipped: not inside the foundation repo/); } finally { rmSync(top, { recursive: true }); }
+});
+
+// ── npm run refresh-foundation: the command the red line names ──
+test('refresh-foundation: the script is wired in package.json and points at a file that exists', () => {
+  const pkg = JSON.parse(readFileSync(new URL('../ostiarch/package.json', import.meta.url), 'utf8'));
+  assert.equal(pkg.scripts['refresh-foundation'], 'node scripts/refresh-foundation.mjs');
+  assert.ok(existsSync(new URL('../ostiarch/scripts/refresh-foundation.mjs', import.meta.url)));
+});
+test('refresh-foundation: removes the installed copy and nothing else, then installs once', async () => {
+  const { refreshFoundation, installedCopy } = await import('../ostiarch/scripts/refresh-foundation.mjs');
+  const { top, root, inst } = repo();
+  try {
+    mkdirSync(join(root, 'node_modules', 'other'), { recursive: true }); writeFileSync(join(root, 'node_modules', 'other', 'x.js'), 'x');
+    writeFileSync(join(root, 'package.json'), '{}');
+    const calls: string[] = [];
+    const code = refreshFoundation(root, (r: string) => { calls.push(r); assert.ok(!existsSync(inst), 'the copy is gone before the install'); return 0; });
+    assert.equal(code, 0); assert.deepEqual(calls, [root]);
+    assert.ok(existsSync(join(root, 'node_modules', 'other', 'x.js'))); assert.ok(existsSync(join(root, 'package.json'))); assert.ok(existsSync(join(top, 'src')));
+    assert.equal(installedCopy(root), inst);
+    assert.equal(refreshFoundation(root, () => 7), 7, 'a copy that is already gone is fine, and the install code is passed on');
+  } finally { rmSync(top, { recursive: true }); }
 });

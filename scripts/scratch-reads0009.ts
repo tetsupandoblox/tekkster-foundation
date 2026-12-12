@@ -193,19 +193,45 @@ export async function reads0009(db: pg.Client, expect: Expect, ctx: { ownerSub: 
       !shown.joanJohn && shown.joanJane && !shown.joanNoone && !shown.joanFred && shown.ownerJohn && !shown.ownerFred
       && !!lineOf(joanLog, johnInPal) && (lineOf(joanLog, johnInPal)?.detail as Row).role === 'member' && !words(joanLog).includes(JOHN));
     const fredSubjects = [lineOf(ownerLog, fredLine), lineOf(joanLog, fredLine), lineOf(joanLog, fredInPal)].map((r) => r?.subject_name);
-    E(`a former guest is "Former guest" in every log line about them, never their old name or address (${fredSubjects.join(', ')}; anywhere: ${/Fred Leaver|fred\.leaver/.test(words(ownerLog) + words(joanLog))})`,
-      fredSubjects.every((s) => s === 'Former guest') && !/Fred Leaver|fred\.leaver/.test(words(ownerLog) + words(joanLog)));
-    // Leaving already renames the row "Former guest" (0003), so display_name's own rule is defence in depth: proved by
-    // lifting the freeze on former guests and putting the old name back, then asking again.
+    const bothLogs = words(ownerLog) + words(joanLog);
+    E(`a person who has left is "<name> (left)" in every log line about them, and their address is nowhere (${fredSubjects.join(', ')}; address anywhere: ${/fred\.leaver/.test(bothLogs)}; the name without "(left)": ${(bothLogs.match(/Fred Leaver(?! \(left\))/g) ?? []).length})`,
+      fredSubjects.every((s) => s === 'Fred Leaver (left)') && !/fred\.leaver/.test(bothLogs) && !/Fred Leaver(?! \(left\))/.test(bothLogs));
+    // display_name never reads the row's own name for someone who has left (leaving renames the row "Former guest", 0003):
+    // the name it shows comes from the copy kept at the moment of leaving. Proved by lifting the freeze on former guests,
+    // putting the old name back on the row and dropping the kept copy (as for someone who left before 0009): the answer is
+    // "Former guest", and the old name is nowhere.
     await db.query('savepoint old_name');
     try {
       await db.query('drop trigger members_former_guest_frozen on foundation.members');
-      await db.query(`update foundation.members set name = 'Fred Leaver' where id = $1`, [fredId]);
+      await db.query(`update foundation.members set name = 'Fred Leaver', former_name = null where id = $1`, [fredId]);
       const again = (await rows(joan, 'select * from public.ostiarch_log()')).concat(await rows(owner, 'select * from public.ostiarch_log()'), await rows(owner, 'select * from public.ostiarch_grid()'));
-      E(`...even with the former guest's old name put back on their row, every read still says "Former guest" (${lineOf(again, fredLine)?.subject_name}; old name anywhere: ${words(again).includes('Fred Leaver')})`,
+      E(`...with no kept name (someone who left before 0009) every read says "Former guest", whatever the row's own name is (${lineOf(again, fredLine)?.subject_name}; old name anywhere: ${words(again).includes('Fred Leaver')})`,
         lineOf(again, fredLine)?.subject_name === 'Former guest' && !words(again).includes('Fred Leaver'));
-    } catch (e) { E(`a former guest's old name put back (${describeDbError(e)})`, false); }
+    } catch (e) { E(`a former guest with no kept name (${describeDbError(e)})`, false); }
     finally { await db.query('rollback to savepoint old_name'); }
+    // Leaving through the one change path keeps the name too, for every reader of the log; and what is kept is a name only.
+    await db.query('savepoint ned_leaves');
+    try {
+      const NED = at('ned.nobody');
+      const ned: Who = { label: 'Ned', sub: await addMadeUpSignIn(db, NED), email: NED };
+      await change(joan, 'whitelist', 'palimpath', { email: NED, name: 'Ned Nobody', role: 'member' });
+      const nedId = await idOf(NED);
+      const leaveLine = await change(ned, 'leave', null, {});
+      const nedRow = await one('select email, name, former_name from foundation.members where id = $1', [nedId]);
+      const nedOwner = lineOf(await rows(owner, 'select * from public.ostiarch_log()'), leaveLine);
+      const nedJoan = (await rows(joan, 'select * from public.ostiarch_log()')).filter((r) => /Ned/.test(String(r.subject_name)));
+      E(`leaving through request_change('leave') keeps the name: the owner's log says "Ned Nobody (left)", and so does every line Joan sees about him; the row has no address and the kept name is the name alone (${nedOwner?.subject_name}; Joan's lines: ${nedJoan.map((r) => r.subject_name).join(', ')}; row: ${JSON.stringify(nedRow)})`,
+        nedOwner?.subject_name === 'Ned Nobody (left)' && nedJoan.length >= 1 && nedJoan.every((r) => r.subject_name === 'Ned Nobody (left)')
+        && nedRow?.email === null && nedRow?.name === 'Former guest' && nedRow?.former_name === 'Ned Nobody' && !words(nedJoan).includes(NED));
+      const nedGrid = [...(await rows(owner, 'select * from public.ostiarch_grid()')), ...(await rows(joan, 'select * from public.ostiarch_grid()'))];
+      E(`...and he is still in nobody's grid, and nobody's list of apps or account names him (grid rows: ${nedGrid.filter((r) => r.member_id === nedId).length}; his name in any grid: ${words(nedGrid).includes('Ned Nobody')})`,
+        !nedGrid.some((r) => r.member_id === nedId) && !words(nedGrid).includes('Ned Nobody'));
+      const nedAsks = await ask(ned, 'select public.my_account() as a');
+      const nedCan = await ask(ned, "select public.can_use('palimpath') as c");
+      E(`...a former guest signed in again still has no account and no rights (my_account ${JSON.stringify(nedAsks.rows?.[0]?.a ?? nedAsks.code)}; can_use ${JSON.stringify(nedCan.rows?.[0]?.c ?? nedCan.code)})`,
+        nedAsks.rows?.[0]?.a === null && nedCan.rows?.[0]?.c === false);
+    } catch (e) { E(`a person leaving keeps their name (${describeDbError(e)})`, false); }
+    finally { await db.query('rollback to savepoint ned_leaves'); }
     const janeLineRow = lineOf(joanLog, janeLine);
     E(`a line names its actor and subject (Jane's whitelisting: ${janeLineRow?.actor_name} → ${janeLineRow?.subject_name}, ${janeLineRow?.kind} in ${janeLineRow?.app})`,
       janeLineRow?.actor_name === 'Joan Anderson' && janeLineRow?.subject_name === 'Jane Doe' && janeLineRow?.kind === 'whitelist' && janeLineRow?.app === 'palimpath');

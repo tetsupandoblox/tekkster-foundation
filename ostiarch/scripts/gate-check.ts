@@ -134,13 +134,13 @@ export function checkFoundationCopyFresh(root: string, above = resolve(root, '..
     return { name: c.result().name, ok: true, lines: ['✅ skipped: not inside the foundation repo (no ../src), so there is no folder above to compare with'] };
   }
   const installed = join(root, 'node_modules', 'tekkster-foundation');
-  if (!existsSync(installed)) return { name: c.result().name, ok: false, lines: ['❌ tekkster-foundation is not installed: run npm install in ostiarch/'] };
+  if (!existsSync(installed)) return { name: c.result().name, ok: false, lines: ['❌ tekkster-foundation is not installed: run npm run refresh-foundation in ostiarch/'] };
   const here = hashes(above), copy = hashes(installed);
   const names = [...new Set([...here.keys(), ...copy.keys()])].sort();
   const first = names.find((n) => here.get(n) !== copy.get(n));
   if (first) {
     const why = !copy.has(first) ? 'is missing from the installed copy' : !here.has(first) ? 'is only in the installed copy (deleted above)' : 'differs from the installed copy';
-    c.expect(`${first} ${why}: run npm install in ostiarch/ (${names.filter((n) => here.get(n) !== copy.get(n)).length} files differ)`, false);
+    c.expect(`${first} ${why}: run npm run refresh-foundation in ostiarch/ (${names.filter((n) => here.get(n) !== copy.get(n)).length} files differ)`, false);
   } else c.expect(`${here.size} files in src/ and db/ are identical to the installed copy`, here.size > 0);
   return c.result();
 }

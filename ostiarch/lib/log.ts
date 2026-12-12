@@ -39,18 +39,29 @@ export function describeChange(line: { kind: string; detail: Record<string, unkn
 
 export type LogLine = { id: number; at: string; who: string; what: string; person: string; app: string };
 
+// The label of every role in each app, from the apps' roles lists (ostiarch_app_roles): { app: { role key: label } }.
+// Built from rows with a role and a label (the list repeats a role once per capability; that is fine).
+export type RoleLabels = Record<string, Record<string, string>>;
+export function labelsByApp(lists: Record<string, { role: string; label: string }[]>): RoleLabels {
+  const out: RoleLabels = {};
+  for (const [app, rows] of Object.entries(lists)) for (const r of rows) (out[app] ??= {})[r.role] = r.label;
+  return out;
+}
+
 // "Who" is blank for a line with no actor (an app's own declaration); the Person column shows the subject's name only.
 // A name that looks like an email (anything with an @) is left blank in Who and Person, as in the sentences.
-// Custom-role labels come from the new_role lines in the same list (per app); an older role falls back to its key.
-export function toLogLines(raw: LogRow[]): LogLine[] {
-  const labels: Record<string, Record<string, string>> = {};
+// A role's label comes from the app's roles list (`labels`). If that list could not be read, a custom role's label is
+// still learned from a new_role line in the same list (per app); otherwise the sentence falls back to the role's key.
+export function toLogLines(raw: LogRow[], labels: RoleLabels = {}): LogLine[] {
+  const learned: RoleLabels = {};
   for (const r of raw) {
     const d = r.detail && typeof r.detail === 'object' ? (r.detail as Record<string, unknown>) : {};
-    if (r.kind === 'new_role' && r.app && typeof d.role === 'string' && typeof d.label === 'string') (labels[r.app] ??= {})[d.role] = d.label;
+    if (r.kind === 'new_role' && r.app && typeof d.role === 'string' && typeof d.label === 'string') (learned[r.app] ??= {})[d.role] = d.label;
   }
   return raw.map((r) => ({
     id: r.id, at: r.at, who: text(r.actor_name), person: text(r.subject_name), app: r.app ?? '',
-    what: describeChange({ kind: r.kind, detail: (r.detail && typeof r.detail === 'object' ? r.detail : {}) as Record<string, unknown>, subjectName: r.subject_name, roleLabels: r.app ? labels[r.app] : undefined }),
+    what: describeChange({ kind: r.kind, detail: (r.detail && typeof r.detail === 'object' ? r.detail : {}) as Record<string, unknown>, subjectName: r.subject_name,
+      roleLabels: r.app ? { ...learned[r.app], ...labels[r.app] } : undefined }),
   }));
 }
 

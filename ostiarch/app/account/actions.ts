@@ -5,7 +5,7 @@ import { OstiarchError, requestChange } from "@/lib/ostiarch";
 
 export type LeaveState = { error: string | null };
 
-// "Delete my account": leaving goes through the one change path (kind "leave"), then sign out.
+// "Leave the guest list": leaving goes through the one change path (kind "leave"), then sign out.
 // If the database refuses (an App owner can't leave until they hand the app over), its own words are shown.
 export async function leaveAccount(): Promise<LeaveState> {
   try {

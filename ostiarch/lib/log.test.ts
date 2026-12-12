@@ -1,7 +1,7 @@
 // Tests for the log's pure sentence-maker. Made-up people only; no email is written literally (built at run time).
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { chainFooter, describeChange, LOG_DEFAULT_CAP, toLogLines, viewLog, type LogLine } from './log.ts';
+import { chainFooter, describeChange, labelsByApp, LOG_DEFAULT_CAP, toLogLines, viewLog, type LogLine } from './log.ts';
 import type { LogRow } from './ostiarch-core.ts';
 
 const mail = `jane.doe@example${'.'}invalid`;
@@ -85,6 +85,27 @@ test('toLogLines learns role labels from the new_role lines of the same app', ()
   ];
   assert.equal(toLogLines(rows)[0].what, 'role: Member → Editor');
   assert.equal(toLogLines([{ ...rows[0], app: 'vehiclecomparo' }])[0].what, 'role: Member → editor');
+});
+test('role labels come from the app\'s roles list: a role the log page never mentions still shows its label', () => {
+  const at = '2026-12-11T10:00:00Z';
+  const row: LogRow = { id: 2, at, actor_name: 'Jane Doe', kind: 'set_role', app: 'palimpath', subject_name: 'John Smith', detail: { role: 'editor', from_role: 'steward' } };
+  const labels = labelsByApp({ palimpath: [{ role: 'editor', label: 'Editor' }, { role: 'steward', label: 'Steward' }], vehiclecomparo: [{ role: 'editor', label: 'Different' }] });
+  assert.equal(toLogLines([row], labels)[0].what, 'role: Steward → Editor');
+  assert.equal(toLogLines([{ ...row, app: 'vehiclecomparo' }], labels)[0].what, 'role: steward → Different');
+  assert.equal(toLogLines([row])[0].what, 'role: steward → editor');
+});
+test('the roles list wins over a label learned from a new_role line, and a lost list leaves the learned one', () => {
+  const at = '2026-12-11T10:00:00Z';
+  const made: LogRow = { id: 1, at, actor_name: 'Jane Doe', kind: 'new_role', app: 'palimpath', subject_name: null, detail: { role: 'editor', label: 'Old label', rank: 30 } };
+  const set: LogRow = { id: 2, at, actor_name: 'Jane Doe', kind: 'set_role', app: 'palimpath', subject_name: 'John Smith', detail: { role: 'editor' } };
+  assert.equal(toLogLines([set, made], labelsByApp({ palimpath: [{ role: 'editor', label: 'Editor' }] }))[0].what, 'role set to Editor');
+  assert.equal(toLogLines([set, made], labelsByApp({}))[0].what, 'role set to Old label');
+});
+test('a person who has left keeps their name in the Person column, "(left)" included', () => {
+  const row: LogRow = { id: 1, at: '2026-12-11T10:00:00Z', actor_name: 'Jane Doe (left)', kind: 'set_role', app: 'palimpath', subject_name: 'John Smith (left)', detail: { role: 'member' } };
+  const [line] = toLogLines([row]);
+  assert.equal(line.who, 'Jane Doe (left)');
+  assert.equal(line.person, 'John Smith (left)');
 });
 
 const L = (id: number, at: string, who: string, what: string, person: string, app: string): LogLine => ({ id, at, who, what, person, app });
