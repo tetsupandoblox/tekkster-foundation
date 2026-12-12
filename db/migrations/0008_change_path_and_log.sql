@@ -515,6 +515,7 @@ declare
 begin
   perform foundation.require_read_committed();
   -- Nested, so pg_has_role never runs for a role that doesn't exist; a null anywhere reads as "not allowed".
+  -- SUNSET(leaving-supabase): session_user is the login the connection was made with; if a pooler reports it in another form, this names the wrong role (register entry 10).
   if owner_role is not null and exists (select 1 from pg_catalog.pg_roles r where r.rolname = owner_role) then
     allowed := coalesce(pg_has_role(session_user, owner_role::name, 'MEMBER'), false)
       and (stepped = 'none' or coalesce(pg_has_role(stepped::name, owner_role::name, 'MEMBER'), false));

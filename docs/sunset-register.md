@@ -12,7 +12,7 @@ This file lists every piece of the foundation that exists only because the datab
 
 ## Condition: leaving-supabase
 
-Moving to a database we control fully (self-hosted Postgres, or another host). Read every entry before the move. The order below is the order to undo them in, with entry 8 last: it is the guard that stops the installers, and it should stop them until the others are done. Entry 9 was added later (10 Dec 2026): undo it before entry 8, like the others.
+Moving to a database we control fully (self-hosted Postgres, or another host). Read every entry before the move. The order below is the order to undo them in, with entry 8 last: it is the guard that stops the installers, and it should stop them until the others are done. Entry 9 was added later (10 Dec 2026): undo it before entry 8, like the others. Entry 10 was added the same way (11 Dec 2026), and is also undone before entry 8.
 
 ### 1. The Supabase client factories (the one door)
 
@@ -32,6 +32,7 @@ Moving to a database we control fully (self-hosted Postgres, or another host). R
 **App-side files (untagged; each app keeps its own register).**
 - VehicleComparo: `lib/current-member.ts`, `lib/people.ts`, `lib/supabase/admin.ts`, `app/auth/actions.ts`, `app/auth/callback/route.ts`, `app/login/LoginButton.tsx`, `app/vehicles/page.tsx`, `app/vehicles/new/actions.ts`, `app/admin/actions.ts`, `app/admin/page.tsx`, `app/api/keepalive/route.ts`, `proxy.ts`; the admin client's callers: `app/api/fill/route.ts`, `lib/ai/spend.ts`, `lib/library/fill-jobs.ts`
 - Palimpath: `lib/current-member.ts`, `app/auth/actions.ts`, `app/auth/callback/route.ts`, `app/auth/signout/route.ts`, `app/login/LoginButton.tsx`, `proxy.ts`
+- Ostiarch (this repository's `ostiarch/` folder, not in the npm package): `lib/ostiarch.ts`, `app/login/LoginButton.tsx`, `app/auth/callback/route.ts`, `app/auth/signout/route.ts`, `app/account/actions.ts`, `app/not-invited/page.tsx`, `components/SiteHeader.tsx`, `proxy.ts`
 
 ### 2. The pinned Supabase database certificate
 
@@ -165,7 +166,7 @@ Two habits of the pooler come with it, both seen on scratch (10 Dec 2026) and ha
 **Why it exists.** It is the "never forgotten" backstop. A move to another database cannot go through the installers without somebody first reading this register.
 
 **Undo, in order (last).**
-1. Work through entries 1 to 7 for the new database.
+1. Work through entries 1 to 7, 9 and 10 for the new database.
 2. Replace `onSupabaseProblem` with the check for the new platform (or remove it), and its tests.
 3. Take the tags off the pieces you have re-addressed, except the one inside migration 0006, which can never be removed (see entry 5). The register check will then tell you which entries are finished; entry 5 will keep naming 0006 on purpose.
 4. When only the 0006 tag remains, delete the condition's other entries from the register, keep a one-line entry for 0006 so the check stays green, and note there that it is a permanent record.
@@ -187,3 +188,18 @@ Two habits of the pooler come with it, both seen on scratch (10 Dec 2026) and ha
 **Foundation files:** `src/checks/extensions.ts`
 
 **App-side files.** None: both apps get the line through the foundation's `checkMigrationSafety`.
+
+### 10. The `declare` check reads `session_user` (a judgment, not yet proven on live)
+
+**What it is.** `foundation.apply_declare` (migration 0008, the function behind `declare()`) lets only an app's own database owner declare that app's roles and capabilities. It asks Postgres whether the login the connection was made with (`session_user`) is a member of `<app>_owner`.
+
+**Why it exists.** Who may declare is decided by the database login, not by anything an app sends. Judged on 11 Dec 2026: probably not a Supabase workaround. `session_user` is the login name a connection was made with, and every database has one. The doubt: Supabase's pooler takes a `<role>.<project-ref>` login name (entry 3), and we have not yet proven on the live pooler what `session_user` reads as, so this entry stays until that is checked. If `declare` refuses an app's own owner on a new host, or on live, look here first.
+
+**Undo, in order.**
+1. Run a deploy login's `declare` on the new database, through its connection, and confirm the app's own owner is allowed.
+2. If the new host reports `session_user` in a form other than the bare role name, compare with the bare role name instead, in `foundation.apply_declare` (a new migration; never edit an applied one).
+3. Remove the tag and this entry together once step 1 has been seen to pass.
+
+**Foundation files:** `db/migrations/0008_change_path_and_log.sql`
+
+**App-side files.** None: apps reach `declare()` through the shared runner.
