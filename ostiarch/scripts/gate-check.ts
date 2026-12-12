@@ -1,0 +1,85 @@
+// Ostiarch's own route-gate and no-keys checks (Ruling D: here for phase 1; a later move into the foundation's checks).
+// Modelled on Palimpath's gate check: every route is on the public list or behind proxy.ts's door, and the proxy
+// really does ask the foundation who is there. House style: positive counts, one line per item, green only if every line is.
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { join, relative, sep } from 'node:path';
+import { DOOR_ROUTES, PUBLIC_PATHS, decide } from '../lib/door.ts';
+
+export type Result = { name: string; ok: boolean; lines: string[] };
+function collector(name: string) {
+  const lines: string[] = [];
+  return { lines, expect: (l: string, ok: boolean) => void lines.push(`${ok ? '✅' : '❌'} ${l}`), result: (): Result => ({ name, ok: lines.length > 0 && lines.every((l) => l.startsWith('✅')), lines }) };
+}
+const SKIP = new Set(['node_modules', '.next', '.git']);
+function walk(dir: string, out: string[] = []): string[] {
+  for (const e of readdirSync(dir, { withFileTypes: true })) {
+    if (e.isDirectory()) { if (!SKIP.has(e.name)) walk(join(dir, e.name), out); } else out.push(join(dir, e.name));
+  }
+  return out;
+}
+
+// Every page.tsx / route.ts under app/, as the address it serves ("(group)" folders add nothing).
+export function routesOnDisk(root: string): string[] {
+  const appDir = join(root, 'app');
+  if (!existsSync(appDir)) return [];
+  return walk(appDir)
+    .map((f) => relative(appDir, f).split(sep))
+    .filter((p) => /^(page|route)\.(tsx|ts)$/.test(p[p.length - 1]))
+    .map((p) => '/' + p.slice(0, -1).filter((s) => !/^\(.*\)$/.test(s)).join('/'))
+    .map((r) => (r.length > 1 && r.endsWith('/') ? r.slice(0, -1) : r))
+    .sort();
+}
+
+export function checkRouteGate(root: string): Result {
+  const c = collector('every route is public or behind the door');
+  const listed = new Set<string>([...PUBLIC_PATHS, ...DOOR_ROUTES]);
+  const onDisk = routesOnDisk(root);
+  for (const r of onDisk) c.expect(listed.has(r) ? `${r} is listed (${(PUBLIC_PATHS as readonly string[]).includes(r) ? 'public' : 'behind the door'})` : `${r} has a page but is not listed in lib/door.ts: the door never judged it`, listed.has(r));
+  for (const r of listed) if (!onDisk.includes(r)) c.expect(`${r} is listed in lib/door.ts but has no page (stale list)`, false);
+
+  // The door's answers for the listed routes, signed out and as a stranger.
+  for (const r of listed) {
+    const isPublic = (PUBLIC_PATHS as readonly string[]).includes(r);
+    const out = decide({ path: r, signedIn: false, isGuest: false });
+    c.expect(`${r}: signed out ${isPublic ? 'is let through (public)' : 'goes to /login'}`, isPublic ? out.action === 'allow' : out.action === 'redirect' && out.to === '/login');
+    if (!isPublic) {
+      const stranger = decide({ path: r, signedIn: true, isGuest: false });
+      const mayReach = r === '/not-invited' || r === '/auth/signout';
+      c.expect(`${r}: a signed-in non-guest ${mayReach ? 'may reach it' : 'goes to /not-invited'}`, mayReach ? stranger.action === 'allow' : stranger.action === 'redirect' && stranger.to === '/not-invited');
+    }
+  }
+
+  // proxy.ts really is the door.
+  const proxy = existsSync(join(root, 'proxy.ts')) ? readFileSync(join(root, 'proxy.ts'), 'utf8') : '';
+  c.expect('proxy.ts exists', proxy !== '');
+  c.expect('proxy.ts makes its session with proxySession(request)', /proxySession\(request\)/.test(proxy));
+  c.expect('proxy.ts asks the foundation who is there (memberFor) straight after', /const session = proxySession\(request\);\s*(?:\/\/[^\n]*\n\s*)*const \{[^}]*\} = await memberFor/.test(proxy));
+  c.expect('proxy.ts decides with lib/door (decide)', /\bdecide\(/.test(proxy));
+  c.expect('proxy.ts matcher covers every path except Next.js build files and /favicon.ico', proxy.includes('matcher: ["/((?!_next/static/|_next/image|favicon\\\\.ico$).*)"]'));
+  c.expect(`${onDisk.length} routes read, ${listed.size} listed`, onDisk.length > 0);
+  return c.result();
+}
+
+// Ostiarch holds no service key and no database address (it only ever has the person's own session and the public key).
+// Built from pieces so this file does not contain the words it hunts for.
+const FORBIDDEN: [string, RegExp][] = [
+  ['the database address variable', new RegExp('SUPABASE_' + 'DB_URL')],
+  ['a service-role key', new RegExp('SERVICE_' + 'ROLE', 'i')],
+  ['a service key variable', new RegExp('SUPABASE_' + 'SERVICE')],
+  ['a database address', new RegExp('postgres(?:ql)?' + '://', 'i')],
+];
+const TEXT = /\.(ts|tsx|js|jsx|mjs|cjs|json|md|css|env|example|yml|yaml|html|txt|sql)$|(^|\/)\.env[^/]*$/i;
+export function checkNoKeys(root: string): Result {
+  const c = collector('Ostiarch holds no service key and no database address');
+  let n = 0;
+  for (const f of walk(root)) {
+    const rel = relative(root, f);
+    if (!TEXT.test(rel) && !/\.npmrc$/.test(rel)) continue;
+    n++;
+    const text = readFileSync(f, 'utf8');
+    for (const [what, re] of FORBIDDEN) if (re.test(text)) c.expect(`${rel} mentions ${what}`, false);
+  }
+  const clean = c.lines.length === 0;
+  c.expect(`${n} files read under ostiarch/ (not node_modules or .next)${clean ? ': none mentions a service key or a database address' : ''}`, n > 0);
+  return c.result();
+}

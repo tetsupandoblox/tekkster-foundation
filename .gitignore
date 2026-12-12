@@ -4,3 +4,5 @@ node_modules
 .private-words
 .DS_Store
 .superpowers
+ostiarch/node_modules
+ostiarch/.next

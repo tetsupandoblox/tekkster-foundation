@@ -1,0 +1,31 @@
+// The door: who may go where. A pure function, so every case can be tested without a browser or a database.
+// proxy.ts asks the foundation WHO the visitor is (signed in? on the guest list?) and passes the answer here.
+// A convenience, not the lock: pages re-check, and the database's own rules are the real lock.
+//
+// Every route the door judges is listed here, so the route check (scripts/gate-check.ts) can prove none is missing:
+//   public (anyone):                       /login  /auth/callback  /privacy
+//   signed in only, guest or not:          /not-invited (guests are sent home)  /auth/signout
+//   guests only:                           everything else, including / and /account
+
+export const PUBLIC_PATHS = ['/login', '/auth/callback', '/privacy'] as const;
+
+// The routes behind the door. Later tasks add theirs (/apps, /log, ...); the route check goes red until they do.
+export const DOOR_ROUTES = ['/', '/account', '/not-invited', '/auth/signout'] as const;
+
+export type DoorInput = { path: string; signedIn: boolean; isGuest: boolean; hasApps?: boolean };
+export type DoorDecision = { action: 'allow' } | { action: 'redirect'; to: string };
+
+const allow: DoorDecision = { action: 'allow' };
+const to = (target: string): DoorDecision => ({ action: 'redirect', to: target });
+// A path is under a listed path if it IS it or sits below it ("/login/x", never "/loginx").
+const under = (path: string, p: string) => path === p || path.startsWith(p + '/');
+
+export function decide({ path, signedIn, isGuest, hasApps }: DoorInput): DoorDecision {
+  if (PUBLIC_PATHS.some((p) => under(path, p))) return allow;
+  if (!signedIn) return to('/login');
+  if (under(path, '/auth/signout')) return allow; // anyone signed in may sign out
+  if (!isGuest) return under(path, '/not-invited') ? allow : to('/not-invited');
+  if (under(path, '/not-invited')) return to('/'); // a guest has no reason to be here
+  if (path === '/' && !hasApps) return to('/account'); // no apps to manage: start at My account
+  return allow;
+}
