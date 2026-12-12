@@ -7,7 +7,7 @@ export default function AddAppForm() {
   const [open, setOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pending, start] = useTransition();
-  if (!open) return <button onClick={() => setOpen(true)}>+ Add an app</button>;
+  if (!open) return <button onClick={() => { setError(null); setOpen(true); }}>+ Add an app</button>;
   return (
     <form className="whitelist" onSubmit={(e) => {
       e.preventDefault();
@@ -17,14 +17,14 @@ export default function AddAppForm() {
         if (res.error) setError(res.error); else { setError(null); setOpen(false); }
       });
     }}>
-      <p className="muted">This adds the app to the guest list and its roles. Its database area is created separately, with <code>db:roles</code>.</p>
+      <p className="muted">This adds the app to Ostiarch, and you become its App owner. It does not create the app's database area: that is done separately, with <code>db:roles</code>.</p>
       <label>App id (lower case, digits, _) <input name="id" required autoComplete="off" pattern="[a-z][a-z0-9_]*" /></label>
       <label>Name <input name="name" required autoComplete="off" /></label>
       <label>Address (optional) <input name="address" type="url" autoComplete="off" /></label>
       {error && <p className="error" role="alert">{error}</p>}
       <div className="row">
         <button className="primary" disabled={pending}>{pending ? "Adding…" : "Add app"}</button>
-        <button type="button" onClick={() => setOpen(false)} disabled={pending}>Cancel</button>
+        <button type="button" onClick={() => { setError(null); setOpen(false); }} disabled={pending}>Cancel</button>
       </div>
     </form>
   );

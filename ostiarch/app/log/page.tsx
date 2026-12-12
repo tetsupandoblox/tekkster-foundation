@@ -15,7 +15,7 @@ export default async function LogPage() {
         <h1>Log</h1>
         {raw.length >= LOG_DEFAULT_CAP && <p className="muted">Showing the newest {LOG_DEFAULT_CAP}.</p>}
         <LogTable lines={toLogLines(raw)} />
-        {footer && <p className={check && !check.ok ? "error" : "muted"} role="status">{footer}</p>}
+        {footer && <p className={check && !check.ok ? "error" : "muted"} role={check && !check.ok ? "alert" : "status"}>{footer}</p>}
       </main>
     );
   } catch (e) {

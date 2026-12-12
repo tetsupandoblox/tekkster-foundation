@@ -6,21 +6,33 @@ import type { LogRow } from './ostiarch-core';
 export const LOG_DEFAULT_CAP = 500;
 
 const BUILT_IN: Record<string, string> = { app_owner: 'App owner', admin: 'Admin', member: 'Member' };
-const roleName = (v: unknown) => (typeof v === 'string' && !v.includes('@') ? BUILT_IN[v] ?? v : '');
+// A role's words: the built-in labels, then any label known for the app (see toLogLines), else the key. Never an email.
+const roleNamer = (labels: Record<string, string> = {}) => (v: unknown) => {
+  if (typeof v !== 'string' || v.includes('@')) return '';
+  const known = labels[v] ?? BUILT_IN[v] ?? v;
+  return known.includes('@') ? '' : known;
+};
 // Free text from a detail is left out if it looks like an email (anything with an @): the sentence never carries one.
 const text = (v: unknown) => (typeof v === 'string' && !v.includes('@') ? v : '');
 
-export function describeChange(line: { kind: string; detail: Record<string, unknown>; subjectName: string | null }): string {
+export function describeChange(line: { kind: string; detail: Record<string, unknown>; subjectName: string | null; roleLabels?: Record<string, string> }): string {
   const d = line.detail ?? {};
+  const roleName = roleNamer(line.roleLabels);
+  const subject = text(line.subjectName);
   switch (line.kind) {
     case 'whitelist': return d.role ? `whitelisted as ${roleName(d.role)}` : 'whitelisted';
-    case 'set_role': return d.role ? `role set to ${roleName(d.role)}` : 'role taken away';
+    case 'set_role': {
+      const was = roleName(d.from_role);
+      if (d.role) return was ? `role: ${was} → ${roleName(d.role)}` : `role set to ${roleName(d.role)}`;
+      return was ? `role taken away (was ${was})` : 'role taken away';
+    }
     case 'remove_from_guest_list': return 'removed from the guest list';
     case 'leave': return 'left the guest list';
     case 'new_role': return `new role: ${text(d.label) || text(d.role)} (${text(d.role)}, rank ${typeof d.rank === 'number' ? d.rank : '?'})`;
     case 'role_capability': return `${roleName(d.role)}: ${text(d.capability)} ${d.on === true ? 'granted' : 'taken away'}`;
     case 'add_app': return `app added${text(d.name) ? `: ${text(d.name)}` : ''}${text(d.address) ? ` (${text(d.address)})` : ''}`;
-    case 'transfer_app_owner': return line.subjectName ? `App owner handed to ${line.subjectName}` : 'App owner handed over';
+    case 'transfer_app_owner': return subject ? `App owner handed to ${subject}` : 'App owner handed over';
+    case 'declare': return 'declared its roles and capabilities';
     default: return line.kind;
   }
 }
@@ -28,10 +40,17 @@ export function describeChange(line: { kind: string; detail: Record<string, unkn
 export type LogLine = { id: number; at: string; who: string; what: string; person: string; app: string };
 
 // "Who" is blank for a line with no actor (an app's own declaration); the Person column shows the subject's name only.
+// A name that looks like an email (anything with an @) is left blank in Who and Person, as in the sentences.
+// Custom-role labels come from the new_role lines in the same list (per app); an older role falls back to its key.
 export function toLogLines(raw: LogRow[]): LogLine[] {
+  const labels: Record<string, Record<string, string>> = {};
+  for (const r of raw) {
+    const d = r.detail && typeof r.detail === 'object' ? (r.detail as Record<string, unknown>) : {};
+    if (r.kind === 'new_role' && r.app && typeof d.role === 'string' && typeof d.label === 'string') (labels[r.app] ??= {})[d.role] = d.label;
+  }
   return raw.map((r) => ({
-    id: r.id, at: r.at, who: r.actor_name ?? '', person: r.subject_name ?? '', app: r.app ?? '',
-    what: describeChange({ kind: r.kind, detail: (r.detail && typeof r.detail === 'object' ? r.detail : {}) as Record<string, unknown>, subjectName: r.subject_name }),
+    id: r.id, at: r.at, who: text(r.actor_name), person: text(r.subject_name), app: r.app ?? '',
+    what: describeChange({ kind: r.kind, detail: (r.detail && typeof r.detail === 'object' ? r.detail : {}) as Record<string, unknown>, subjectName: r.subject_name, roleLabels: r.app ? labels[r.app] : undefined }),
   }));
 }
 
@@ -59,7 +78,9 @@ export function viewLog(lines: LogLine[], view: LogView): LogLine[] {
 }
 
 // The footer's words, from log_check(): null means the person isn't the platform owner, so nothing is said.
-export function chainFooter(check: { ok: boolean; checked: number | string } | null): string | null {
+// A broken chain names the first line that doesn't hold when the database says which.
+export function chainFooter(check: { ok: boolean; checked: number | string; first_bad?: number | string | null } | null): string | null {
   if (!check) return null;
-  return check.ok ? `chain verified: ${check.checked} lines` : `⚠️ chain broken (checked ${check.checked} lines)`;
+  if (check.ok) return `chain verified: ${check.checked} lines`;
+  return check.first_bad != null ? `⚠️ chain broken at line ${check.first_bad}` : `⚠️ chain broken (checked ${check.checked} lines)`;
 }

@@ -250,17 +250,21 @@ begin
   return foundation.log_change('whitelist', p_app, who, jsonb_build_object('role', given));
 end $$;
 
--- set_role {member, role | null}: manage_people in the app; the rules are put_square's.
+-- set_role {member, role | null}: manage_people in the app; the rules are put_square's. The line records the role the
+-- person had before as from_role (null when they had no square in the app), so the Log can say "Member → Admin".
+-- The previous role is read before put_square changes it; a key name apart from transfer_app_owner's `from` (a member ID).
 create or replace function foundation.apply_set_role(p_app text, p_detail jsonb)
 returns bigint language plpgsql set search_path = '' as $$
 declare
   who uuid;
+  was text;
 begin
   perform foundation.require_capability(p_app, 'manage_people');
   perform foundation.require_details('set_role', p_detail, array['member', 'role']);
   who := (p_detail ->> 'member')::uuid;
+  select r.role into was from foundation.role_assignments r where r.member_id = who and r.app = p_app;
   perform foundation.put_square(p_app, who, p_detail ->> 'role', foundation.caller_member_id());
-  return foundation.log_change('set_role', p_app, who, jsonb_build_object('role', p_detail -> 'role'));
+  return foundation.log_change('set_role', p_app, who, jsonb_build_object('role', p_detail -> 'role', 'from_role', was));
 end $$;
 
 -- remove_from_guest_list {member}: manage_guest_list in foundation (the platform owner's alone, §5.1). Through the

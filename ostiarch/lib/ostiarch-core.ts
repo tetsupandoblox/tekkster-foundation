@@ -20,7 +20,7 @@ export type GridRow = {
 export type AppRow = { id: string; name: string; address: string | null; app_owner_name: string | null; may_manage_roles: boolean };
 export type AppRoleRow = { role: string; label: string; rank: number; capability: string; capability_label: string; granted: boolean };
 export type LogRow = { id: number; at: string; actor_name: string | null; kind: string; app: string | null; subject_name: string | null; detail: unknown };
-export type MyAccount = { name: string; email: string; apps: { id: string; name: string; address: string | null; role_label: string | null }[] };
+export type MyAccount = { name: string; email: string; is_platform_owner: boolean; apps: { id: string; name: string; address: string | null; role_label: string | null }[] };
 
 export function doorways(supabase: Pick<SupabaseClient, 'rpc'>) {
   async function call<T>(name: string, args: Record<string, unknown>): Promise<T | null> {
@@ -36,7 +36,7 @@ export function doorways(supabase: Pick<SupabaseClient, 'rpc'>) {
     appRoles: async (app: string) => (await call<AppRoleRow[]>('ostiarch_app_roles', { app })) ?? [],
     log: async (maxRows?: number) => (await call<LogRow[]>('ostiarch_log', maxRows === undefined ? {} : { max_rows: maxRows })) ?? [],
     // One row for the platform owner, none for anyone else (so null). The database decides who is asking.
-    logCheck: async () => ((await call<{ ok: boolean; checked: number | string }[]>('log_check', {})) ?? [])[0] ?? null,
+    logCheck: async () => ((await call<{ ok: boolean; checked: number | string; first_bad?: number | string | null }[]>('log_check', {})) ?? [])[0] ?? null,
     myAccount: async () => call<MyAccount>('my_account', {}),
     requestChange: async (kind: string, app: string | null, detail: Record<string, unknown>) =>
       (await call<number>('request_change', { kind, app, detail })) as number,

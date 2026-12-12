@@ -7,7 +7,7 @@ export default function NewRoleForm({ appId }: { appId: string }) {
   const [open, setOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pending, start] = useTransition();
-  if (!open) return <button onClick={() => setOpen(true)}>+ New role</button>;
+  if (!open) return <button onClick={() => { setError(null); setOpen(true); }}>+ New role</button>;
   return (
     <form className="whitelist" onSubmit={(e) => {
       e.preventDefault();
@@ -23,7 +23,7 @@ export default function NewRoleForm({ appId }: { appId: string }) {
       {error && <p className="error" role="alert">{error}</p>}
       <div className="row">
         <button className="primary" disabled={pending}>{pending ? "Adding…" : "Add role"}</button>
-        <button type="button" onClick={() => setOpen(false)} disabled={pending}>Cancel</button>
+        <button type="button" onClick={() => { setError(null); setOpen(false); }} disabled={pending}>Cancel</button>
       </div>
     </form>
   );

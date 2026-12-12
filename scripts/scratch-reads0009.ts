@@ -214,7 +214,7 @@ export async function reads0009(db: pg.Client, expect: Expect, ctx: { ownerSub: 
     E(`ostiarch_log(max_rows) returns at most that many, the newest; a negative asks for none (${two.length}: ${ids(two).join(',')}; ${none.length})`,
       two.length === 2 && ids(two).join() === ids(ownerLog).slice(0, 2).join() && none.length === 0);
 
-    const account = async (who: Who) => (await rows(who, 'select public.my_account() as a'))[0].a as { name: string; email: string; apps: Row[] } | null;
+    const account = async (who: Who) => (await rows(who, 'select public.my_account() as a'))[0].a as { name: string; email: string; is_platform_owner: boolean; apps: Row[] } | null;
     // max_rows is bounded: null → 500, zero or below → none, above 5000 → 5000. It needs more than 5000 lines to show, so a
     // few thousand are written as master (in a savepoint, rolled back).
     await db.query('savepoint many_lines');
@@ -291,15 +291,17 @@ export async function reads0009(db: pg.Client, expect: Expect, ctx: { ownerSub: 
     const janeAcc = await account(jane), ownerAcc = await account(owner), joanAcc = await account(joan);
     E(`Jane's my_account is hers, and lists exactly Palimpath, as Member (${janeAcc ? `${janeAcc.name}; email ${janeAcc.email === JANE ? 'hers' : 'WRONG'}; ${janeAcc.apps.map((a) => `${a.id} ${a.role_label}`).join(',')}` : 'null'})`,
       !!janeAcc && janeAcc.name === 'Jane Doe' && janeAcc.email === JANE && janeAcc.apps.length === 1 && janeAcc.apps[0].id === 'palimpath'
-      && janeAcc.apps[0].role_label === 'Member' && janeAcc.apps[0].name === 'Palimpath' && Object.keys(janeAcc).sort().join() === 'apps,email,name'
+      && janeAcc.apps[0].role_label === 'Member' && janeAcc.apps[0].name === 'Palimpath' && Object.keys(janeAcc).sort().join() === 'apps,email,is_platform_owner,name' && janeAcc.is_platform_owner === false
       && Object.keys(janeAcc.apps[0]).sort().join() === 'address,id,name,role_label');
     E(`...the owner's lists all three apps as App owner, and Joan's only Palimpath, as Admin (${ownerAcc?.apps.map((a) => `${a.id} ${a.role_label}`).join(',')}; ${joanAcc?.apps.map((a) => `${a.id} ${a.role_label}`).join(',')})`,
       ownerAcc?.apps.map((a) => a.id).sort().join() === [...OWNERS].sort().join() && ownerAcc.apps.every((a) => a.role_label === 'App owner') && ownerAcc.email === ctx.ownerEmail
       && joanAcc?.apps.length === 1 && joanAcc.apps[0].id === 'palimpath' && joanAcc.apps[0].role_label === 'Admin');
+    E(`my_account says is_platform_owner true for the platform owner alone (owner ${ownerAcc?.is_platform_owner}; Joan ${joanAcc?.is_platform_owner}; Jane ${janeAcc?.is_platform_owner})`,
+      ownerAcc?.is_platform_owner === true && joanAcc?.is_platform_owner === false && janeAcc?.is_platform_owner === false);
     const ownerCheck = await rows(owner, 'select * from public.log_check()');
     const joanCheck = await rows(joan, 'select * from public.log_check()');
     E(`log_check answers the owner (ok, every line checked) and nobody else: Joan gets nothing (${words(ownerCheck)}; Joan: ${joanCheck.length} rows)`,
-      ownerCheck.length === 1 && ownerCheck[0].ok === true && Number(ownerCheck[0].checked) === allLines && joanCheck.length === 0);
+      ownerCheck.length === 1 && ownerCheck[0].ok === true && ownerCheck[0].first_bad === null && Number(ownerCheck[0].checked) === allLines && joanCheck.length === 0);
     await db.query('savepoint broken_log');
     try {
       await db.query('alter table foundation.change_log disable trigger change_log_append_only');
@@ -307,6 +309,8 @@ export async function reads0009(db: pg.Client, expect: Expect, ctx: { ownerSub: 
       await db.query('alter table foundation.change_log enable trigger change_log_append_only');
       const broken = await rows(owner, 'select * from public.log_check()');
       E(`...and says not ok once a line is altered (for this test only) (${words(broken)})`, broken.length === 1 && broken[0].ok === false);
+      E(`...naming the line that broke, for the owner (first_bad ${broken[0]?.first_bad}, line ${janeLine}), and Joan still gets nothing (${(await rows(joan, 'select * from public.log_check()')).length} rows)`,
+        broken.length === 1 && String(broken[0].first_bad) === String(janeLine) && (await rows(joan, 'select * from public.log_check()')).length === 0);
     } catch (e) { E(`log_check on an altered line (${describeDbError(e)})`, false); }
     finally { await db.query('rollback to savepoint broken_log'); }
 

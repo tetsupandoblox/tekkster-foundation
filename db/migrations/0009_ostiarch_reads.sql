@@ -8,8 +8,8 @@
 --   3. ostiarch_apps() and ostiarch_app_roles(app): the apps the caller manages, and one app's capability table.
 --   4. ostiarch_log(max_rows): the platform owner sees every line; anyone else the lines of apps where they have
 --      read_log. An email in a line's details is removed unless the caller may see that person's email.
---   5. my_account(): the caller's own name, email and the apps they can use.
---   6. log_check(): the change log's chain check, for the platform owner only.
+--   5. my_account(): the caller's own name, email, whether they are the platform owner, and the apps they can use.
+--   6. log_check(): the change log's chain check (ok, lines checked, first bad line), for the platform owner only.
 -- Who is asking is answered only by 0007's caller_member_id() and is_platform_owner(), and may they by can(): every
 -- "no sign-in", "stranger", "former guest" and "unknown" there is false, and every use of them below is wrapped in
 -- coalesce(…, false) as well, so a null can never let a row through.
@@ -127,11 +127,12 @@ $$;
 
 -- ── 5. My account (§5.7) ────────────────────────────────────────────────────────────────────────────────
 -- The caller's own name and email, and the apps they can use (can(app, 'use')), each with their role there (null if
--- they use it with no square of their own: the platform owner in an app nobody gave them a role in). Null for anyone
--- who isn't a current guest.
+-- they use it with no square of their own: the platform owner in an app nobody gave them a role in), and whether they
+-- are the platform owner (is_platform_owner: so a screen can show owner-only buttons without walking the log).
+-- Null for anyone who isn't a current guest.
 create or replace function foundation.my_account()
 returns jsonb language sql stable security definer set search_path = '' as $$
-  select jsonb_build_object('name', m.name, 'email', m.email, 'apps', coalesce((
+  select jsonb_build_object('name', m.name, 'email', m.email, 'is_platform_owner', coalesce(foundation.is_platform_owner(), false), 'apps', coalesce((
            select jsonb_agg(jsonb_build_object('id', a.id, 'name', a.name, 'address', a.address, 'role_label', ro.label) order by a.name, a.id)
              from foundation.apps a
              left join foundation.role_assignments r on r.app = a.id and r.member_id = m.id
@@ -142,12 +143,12 @@ returns jsonb language sql stable security definer set search_path = '' as $$
 $$;
 
 -- ── 6. The log check ────────────────────────────────────────────────────────────────────────────────────
--- 0008's verify_change_log(), for the platform owner only (empty for anyone else). first_bad isn't passed on: the
--- owner's screen says "ok" or "not ok"; the preflight names the line.
+-- 0008's verify_change_log(), for the platform owner only (empty for anyone else). first_bad is passed on (the first
+-- line whose fingerprint or link doesn't hold, null when all do), so the owner's screen can name the line that broke.
 create or replace function foundation.log_check()
-returns table (ok boolean, checked bigint)
+returns table (ok boolean, checked bigint, first_bad bigint)
 language sql stable security definer set search_path = '' as $$
-  select v.ok, v.checked from foundation.verify_change_log() v where coalesce(foundation.is_platform_owner(), false)
+  select v.ok, v.checked, v.first_bad from foundation.verify_change_log() v where coalesce(foundation.is_platform_owner(), false)
 $$;
 
 revoke execute on function foundation.may_see_member(uuid), foundation.display_name(uuid), foundation.ostiarch_grid(),
@@ -182,7 +183,7 @@ returns jsonb language sql stable security definer set search_path = '' as $$
   select foundation.my_account()
 $$;
 create or replace function public.log_check()
-returns table (ok boolean, checked bigint)
+returns table (ok boolean, checked bigint, first_bad bigint)
 language sql stable security definer set search_path = '' as $$
   select * from foundation.log_check()
 $$;

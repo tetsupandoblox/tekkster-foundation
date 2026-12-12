@@ -243,6 +243,16 @@ export async function change0008(db: pg.Client, expect: Expect, ctx: { ownerSub:
     const equal = await accepted(joan, joanId, 'set_role', 'palimpath', { member: newcomerId, role: 'admin' });
     E(`with manage_roles, Joan ticks read_log for Members (ranked below her); and she may make someone Admin, her own rank (${below.words}; ${equal.words}; newcomer: ${await squaresOf(newcomerId)})`,
       below.ok && equal.ok && (await squaresOf(newcomerId)) === 'palimpath:admin');
+    // The log says what a role was before (Task 9 fix, Ruling JJ): from_role, null when there was no square. The hash covers detail.
+    const fromRole = (line: Record<string, unknown> | undefined) => JSON.stringify(line?.detail);
+    E(`a role change logs the role it had (the newcomer's Member to Admin: ${fromRole(equal.line)})`, fromRole(equal.line) === '{"role":"admin","from_role":"member"}');
+    await trial(async () => {
+      const first = await accepted(joan, joanId, 'set_role', 'palimpath', { member: johnId, role: 'member' }, false);
+      E(`a first role, with no square before, logs from_role null (John in Palimpath: ${fromRole(first.line)})`, first.ok && fromRole(first.line) === '{"role":"member","from_role":null}');
+    });
+    const lower = await accepted(joan, joanId, 'set_role', 'palimpath', { member: newcomerId, role: 'member' });
+    E(`a role change logs the role it had (Admin to Member: ${fromRole(lower.line)}), and the chain still verifies (${JSON.stringify(await one('select ok, first_bad from foundation.verify_change_log()'))})`,
+      lower.ok && fromRole(lower.line) === '{"role":"member","from_role":"admin"}' && (await one('select ok from foundation.verify_change_log()')).ok === true);
     // An Admin with manage_roles never hands out a capability she doesn't hold herself (finding 3).
     await trial(async () => {
       await db.query(`insert into foundation.capabilities (app, capability, label) values ('palimpath', 'set_ai_cap', 'Set the AI cap')`);
@@ -260,6 +270,7 @@ export async function change0008(db: pg.Client, expect: Expect, ctx: { ownerSub:
     });
     const removed = await accepted(owner, ownerId, 'set_role', 'vehiclecomparo', { member: johnId, role: null });
     E(`a null role takes the square away (John in VehicleComparo: ${removed.words}; squares left: ${(await squaresOf(johnId)) || 'none'})`, removed.ok && (await squaresOf(johnId)) === '');
+    E(`...and the line says what he had (${fromRole(removed.line)})`, fromRole(removed.line) === '{"role":null,"from_role":"member"}');
 
     // ── App owners and the platform owner (Review Focus 5) ────────────────────────────────────────────────────
     const handed = await accepted(owner, ownerId, 'transfer_app_owner', 'palimpath', { member: joanId });

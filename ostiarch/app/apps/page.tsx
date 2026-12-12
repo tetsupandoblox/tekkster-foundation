@@ -1,6 +1,7 @@
 // The Apps tab: the apps you manage on the left, the chosen app's capability table on the right.
 // Which app is chosen is the ?app= id in the address (an app id, never a person). The database decides what is shown.
-import { OstiarchError, appRoles, apps, logCheck } from "@/lib/ostiarch";
+import { OstiarchError, appRoles, apps, myAccount } from "@/lib/ostiarch";
+import { safeLink } from "@/lib/links";
 import CapabilityTable from "@/components/CapabilityTable";
 import NewRoleForm from "@/components/NewRoleForm";
 import AddAppForm from "@/components/AddAppForm";
@@ -12,26 +13,32 @@ export const dynamic = "force-dynamic";
 export default async function AppsPage({ searchParams }: { searchParams: Promise<{ app?: string }> }) {
   const { app: wanted } = await searchParams;
   try {
-    const [list, owner] = await Promise.all([apps(), logCheck()]);
+    // The platform-owner flag only decides whether "+ Add an app" is shown (the database refuses anyone else anyway),
+    // so if it can't be read the page still loads, without the button.
+    const [list, me] = await Promise.all([apps(), myAccount().catch(() => null)]);
+    const owner = me?.is_platform_owner === true;
     const chosen = list.find((a) => a.id === wanted) ?? list[0];
     const rows = chosen ? await appRoles(chosen.id) : [];
+    const link = safeLink(chosen?.address);
     return (
       <main className="wide">
         <h1>Apps</h1>
         <div className="appsplit">
-          <nav aria-label="Apps" className="applist">
-            {list.map((a) => (
-              <Link key={a.id} href={`/apps?app=${encodeURIComponent(a.id)}`} aria-current={chosen?.id === a.id ? "true" : undefined}>{a.name}</Link>
-            ))}
-            {list.length === 0 && <p className="muted">No apps to manage.</p>}
+          <div className="applist-column">
+            <nav aria-label="Apps" className="applist">
+              {list.map((a) => (
+                <Link key={a.id} href={`/apps?app=${encodeURIComponent(a.id)}`} aria-current={chosen?.id === a.id ? "true" : undefined}>{a.name}</Link>
+              ))}
+              {list.length === 0 && <p className="muted">No apps to manage.</p>}
+            </nav>
             {owner && <AddAppForm />}
-          </nav>
+          </div>
           <section aria-label="Roles and capabilities">
             {chosen ? (
               <>
                 <h2>{chosen.name}</h2>
                 <p>
-                  Address: {chosen.address ? <a href={chosen.address}>{chosen.address}</a> : <span className="muted">none</span>}<br />
+                  Address: {chosen.address ? (link ? <a href={link}>{chosen.address}</a> : <span>{chosen.address}</span>) : <span className="muted">none</span>}<br />
                   App owner: {chosen.app_owner_name ?? <span className="muted">none</span>}
                 </p>
                 <CapabilityTable key={chosen.id} appId={chosen.id} rows={rows} canEdit={chosen.may_manage_roles} />
