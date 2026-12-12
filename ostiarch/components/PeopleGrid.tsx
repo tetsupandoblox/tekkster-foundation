@@ -1,6 +1,6 @@
 "use client";
 import { useMemo, useRef, useState } from "react";
-import { squareTitle, viewRows, type GridRow, type GridView, type RoleRanks } from "@/lib/grid";
+import { isMe, squareTitle, viewRows, type GridRow, type GridView, type RoleRanks } from "@/lib/grid";
 import ColumnFilter from "./ColumnFilter";
 import SquarePanel from "./SquarePanel";
 import WhitelistForm from "./WhitelistForm";
@@ -10,8 +10,9 @@ export type AppCol = { id: string; name: string };
 
 // People down the side, apps across the top. Sort and filter state lives here, in the page only
 // (nothing goes into the address bar or storage, so no name or email can leak that way).
-export default function PeopleGrid(props: { rows: GridRow[]; apps: AppCol[]; rolesByApp: Record<string, Role[]>; ranks: RoleRanks }) {
-  const { rows, apps, rolesByApp, ranks } = props;
+// myEmail: the signed-in person's own address (from My account), so their own row's squares open in "step down only" mode.
+export default function PeopleGrid(props: { rows: GridRow[]; apps: AppCol[]; rolesByApp: Record<string, Role[]>; ranks: RoleRanks; myEmail: string | null }) {
+  const { rows, apps, rolesByApp, ranks, myEmail } = props;
   const [view, setView] = useState<GridView>({ sort: { column: "name", dir: "asc" }, filters: {} });
   const [picked, setPicked] = useState<{ memberId: string; appId: string } | null>(null);
   const shown = useMemo(() => viewRows(rows, view, ranks), [rows, view, ranks]);
@@ -101,7 +102,7 @@ export default function PeopleGrid(props: { rows: GridRow[]; apps: AppCol[]; rol
       </div>
       {panelPerson && panelApp && (
         <SquarePanel key={`${picked.memberId}:${picked.appId}`} person={panelPerson} appId={panelApp.id} appName={panelApp.name}
-          roles={rolesByApp[panelApp.id] ?? []} onClose={closePanel} />
+          roles={rolesByApp[panelApp.id] ?? []} ranks={ranks[panelApp.id] ?? {}} mine={isMe(panelPerson.email, myEmail)} onClose={closePanel} />
       )}
     </>
   );

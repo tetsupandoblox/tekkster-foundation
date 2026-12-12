@@ -194,8 +194,10 @@ export async function change0008(db: pg.Client, expect: Expect, ctx: { ownerSub:
     });
 
     // ── An Admin can't raise anyone's power, their own included (Review Focus 1) ──────────────────────────────
+    // (Task 11b, Ruling NN: 'set_role on herself' moved to "Stepping yourself down" below. Was: Joan setting herself to Member was
+    // refused, "your own role"; now stepping down to a lower role is allowed, and raising or moving sideways is refused there.)
     await refusals("Joan's attempts beyond an Admin of Palimpath", [
-      ['set_role on herself', joan, 'set_role', 'palimpath', { member: joanId, role: 'member' }, /your own role/],
+      ['set herself up to Steward-like power: give herself a role ranked above her own', joan, 'set_role', 'palimpath', { member: joanId, role: 'app_owner' }, /App owner|step yourself down/],
       ['set Jane to App owner', joan, 'set_role', 'palimpath', { member: janeId, role: 'app_owner' }, /App owner/],
       ['act in VehicleComparo', joan, 'whitelist', 'vehiclecomparo', { email: at('elsewhere'), name: 'Made-up Elsewhere', role: 'member' }, /this needs manage_people in vehiclecomparo/],
       ['tick a capability on a role', joan, 'role_capability', 'palimpath', { role: 'member', capability: 'read_log', on: true }, /this needs manage_roles in palimpath/],
@@ -222,13 +224,13 @@ export async function change0008(db: pg.Client, expect: Expect, ctx: { ownerSub:
     await trial(async () => {
       await db.query(`update foundation.role_assignments set role = 'steward' where member_id = $1 and app = 'palimpath'`, [janeId]);
       await refusals("Joan (Admin, rank 50) can't change or remove someone who holds a role ranked above hers (Jane, Steward, rank 70)", [
-        ['move Jane from Steward down to Member', joan, 'set_role', 'palimpath', { member: janeId, role: 'member' }, /ranked above your own/],
-        ["take Jane's square away", joan, 'set_role', 'palimpath', { member: janeId, role: null }, /ranked above your own/],
+        ['move Jane from Steward down to Member', joan, 'set_role', 'palimpath', { member: janeId, role: 'member' }, /ranked at or above your own/],
+        ["take Jane's square away", joan, 'set_role', 'palimpath', { member: janeId, role: null }, /ranked at or above your own/],
       ]);
     });
     await refusals('roles ranked at or above the caller', [
       ['a new role ranked 100', owner, 'new_role', 'palimpath', { role: 'second_owner', label: 'Second owner', rank: 100 }, /below/],
-      ['Joan gives Jane the Steward role, ranked above her own', joan, 'set_role', 'palimpath', { member: janeId, role: 'steward' }, /ranked above your own/],
+      ['Joan gives Jane the Steward role, ranked above her own', joan, 'set_role', 'palimpath', { member: janeId, role: 'steward' }, /ranked at or above your own/],
     ]);
     const delegated = await accepted(owner, ownerId, 'role_capability', 'palimpath', { role: 'admin', capability: 'manage_roles', on: true });
     E(`the platform owner ticks manage_roles for Palimpath's Admins: accepted, one log line (${delegated.words})`, delegated.ok);
@@ -240,17 +242,28 @@ export async function change0008(db: pg.Client, expect: Expect, ctx: { ownerSub:
       ['an unregistered capability', owner, 'role_capability', 'palimpath', { role: 'member', capability: 'nope', on: true }, /registered/, '22023'],
     ]);
     const below = await accepted(joan, joanId, 'role_capability', 'palimpath', { role: 'member', capability: 'read_log', on: true });
-    const equal = await accepted(joan, joanId, 'set_role', 'palimpath', { member: newcomerId, role: 'admin' });
-    E(`with manage_roles, Joan ticks read_log for Members (ranked below her); and she may make someone Admin, her own rank (${below.words}; ${equal.words}; newcomer: ${await squaresOf(newcomerId)})`,
-      below.ok && equal.ok && (await squaresOf(newcomerId)) === 'palimpath:admin');
+    E(`with manage_roles, Joan ticks read_log for Members, ranked below her (${below.words})`, below.ok);
+    // Part C (Task 11b): an Admin never gives a role ranked at or above their own, nor changes someone who holds one.
+    // (Was: "she may make someone Admin, her own rank", accepted. Now only roles ranked strictly below the caller's own,
+    // like new_role and role_capability, so an Admin can't make or unmake a peer Admin: the App owner or platform owner does.)
+    await refusals('Joan (Admin, rank 50) gives no role ranked at or above her own', [
+      ['make the newcomer Admin, her own rank', joan, 'set_role', 'palimpath', { member: newcomerId, role: 'admin' }, /ranked at or above your own/],
+      ['whitelist a new address straight in as Admin', joan, 'whitelist', 'palimpath', { email: at('peer.admin'), name: 'Made-up Peer', role: 'admin' }, /ranked at or above your own/],
+    ]);
+    const equal = await accepted(owner, ownerId, 'set_role', 'palimpath', { member: newcomerId, role: 'admin' });
+    E(`the platform owner makes the newcomer Admin of Palimpath instead (${equal.words}; newcomer: ${await squaresOf(newcomerId)})`, equal.ok && (await squaresOf(newcomerId)) === 'palimpath:admin');
+    await refusals('...and Joan can\'t change or remove a peer Admin either', [
+      ['move the newcomer (Admin) down to Member', joan, 'set_role', 'palimpath', { member: newcomerId, role: 'member' }, /ranked at or above your own/],
+      ["take the newcomer's Admin square away", joan, 'set_role', 'palimpath', { member: newcomerId, role: null }, /ranked at or above your own/],
+    ]);
     // The log says what a role was before (Task 9 fix, Ruling JJ): from_role, null when there was no square. The hash covers detail.
     const fromRole = (line: Record<string, unknown> | undefined) => JSON.stringify(line?.detail);
     E(`a role change logs the role it had (the newcomer's Member to Admin: ${fromRole(equal.line)})`, fromRole(equal.line) === '{"role":"admin","from_role":"member"}');
     await trial(async () => {
-      const first = await accepted(joan, joanId, 'set_role', 'palimpath', { member: johnId, role: 'member' }, false);
+      const first = await accepted(joan, joanId, 'set_role', 'palimpath', { member: johnId, role: 'member' }, false); // Member, ranked below Joan's Admin
       E(`a first role, with no square before, logs from_role null (John in Palimpath: ${fromRole(first.line)})`, first.ok && fromRole(first.line) === '{"role":"member","from_role":null}');
     });
-    const lower = await accepted(joan, joanId, 'set_role', 'palimpath', { member: newcomerId, role: 'member' });
+    const lower = await accepted(owner, ownerId, 'set_role', 'palimpath', { member: newcomerId, role: 'member' });
     E(`a role change logs the role it had (Admin to Member: ${fromRole(lower.line)}), and the chain still verifies (${JSON.stringify(await one('select ok, first_bad from foundation.verify_change_log()'))})`,
       lower.ok && fromRole(lower.line) === '{"role":"member","from_role":"admin"}' && (await one('select ok from foundation.verify_change_log()')).ok === true);
     // An Admin with manage_roles never hands out a capability she doesn't hold herself (finding 3).
@@ -272,6 +285,53 @@ export async function change0008(db: pg.Client, expect: Expect, ctx: { ownerSub:
     E(`a null role takes the square away (John in VehicleComparo: ${removed.words}; squares left: ${(await squaresOf(johnId)) || 'none'})`, removed.ok && (await squaresOf(johnId)) === '');
     E(`...and the line says what he had (${fromRole(removed.line)})`, fromRole(removed.line) === '{"role":null,"from_role":"member"}');
 
+    // ── Stepping yourself down (Task 11b, the owner's Ruling NN, 12 Dec) ───────────────────────────────────────
+    // A person may change their OWN role in an app only to a role ranked strictly lower there. No capability is needed (it grants
+    // nothing, and can't lock anyone out); upward and sideways are refused; an App owner hands over instead; removing your own
+    // square is "Leave the guest list". Logged like every change, with from_role.
+    await trial(async () => {
+      const down = await accepted(joan, joanId, 'set_role', 'palimpath', { member: joanId, role: 'member' }, false);
+      E(`Joan (Admin of Palimpath) steps herself down to Member: accepted, one log line naming her as actor and subject, from_role admin (${down.words}; ${fromRole(down.line)}; Joan ${await squaresOf(joanId)})`,
+        down.ok && down.line?.subject === joanId && fromRole(down.line) === '{"role":"member","from_role":"admin"}' && (await squaresOf(joanId)) === 'palimpath:member');
+    });
+    await trial(async () => {
+      // A same-rank role, so "sideways" can be asked: Peer, rank 50 like Admin. Made as master.
+      await db.query(`insert into foundation.roles (app, role, label, rank) values ('palimpath', 'peer', 'Peer', 50)`);
+      await refusals('nobody raises their own role or moves it sideways', [
+        ['Jane (Member of VehicleComparo) makes herself Admin', jane, 'set_role', 'vehiclecomparo', { member: janeId, role: 'admin' }, /only step yourself down/],
+        ['Joan (Admin of Palimpath) moves herself to Peer, the same rank', joan, 'set_role', 'palimpath', { member: joanId, role: 'peer' }, /only step yourself down/],
+        ['Joan moves herself to Steward, ranked above', joan, 'set_role', 'palimpath', { member: joanId, role: 'steward' }, /only step yourself down/],
+        ['John (no square in Palimpath) gives himself a role there', john, 'set_role', 'palimpath', { member: johnId, role: 'member' }, /only step yourself down/],
+        ['the owner (App owner of VehicleComparo) steps down to Admin', owner, 'set_role', 'vehiclecomparo', { member: ownerId, role: 'admin' }, /App owner can't step down: hand .*over .*transfer_app_owner/],
+        ['Joan takes her own Palimpath square away', joan, 'set_role', 'palimpath', { member: joanId, role: null }, /Leave the guest list/],
+        ['Jane takes her own VehicleComparo square away', jane, 'set_role', 'vehiclecomparo', { member: janeId, role: null }, /Leave the guest list/],
+        ['Joan steps down to a role Palimpath does not have', joan, 'set_role', 'palimpath', { member: joanId, role: 'no_such_role' }, /no role named/, '22023'],
+        ['Joan whitelists her own address into Palimpath as Member', joan, 'whitelist', 'palimpath', { email: JOAN, name: 'Joan Anderson', role: 'member' }, /whitelisting never changes your own role/],
+      ]);
+    });
+    await trial(async () => {
+      // No capability needed: Jane holds a custom role ranked above Member in VehicleComparo (Reviewer, 20, given as master) and
+      // no manage_people anywhere; she may still step down to Member.
+      await db.query(`insert into foundation.roles (app, role, label, rank) values ('vehiclecomparo', 'reviewer', 'Reviewer', 20)`);
+      await db.query(`update foundation.role_assignments set role = 'reviewer' where member_id = $1 and app = 'vehiclecomparo'`, [janeId]);
+      const caps = await one(`select foundation.can('vehiclecomparo', 'manage_people') as mp from (select set_config('request.jwt.claims', $1, true)) x`, [JSON.stringify({ sub: jane.sub, email: jane.email })]);
+      await db.query("select set_config('request.jwt.claims', '', true)");
+      const step = await accepted(jane, janeId, 'set_role', 'vehiclecomparo', { member: janeId, role: 'member' }, false);
+      E(`Jane (Reviewer, no manage_people: ${caps.mp}) steps herself down to Member with no extra capability: accepted and logged, from_role reviewer (${step.words}; ${fromRole(step.line)})`,
+        caps.mp === false && step.ok && fromRole(step.line) === '{"role":"member","from_role":"reviewer"}' && (await squaresOf(janeId)).split(',').includes('vehiclecomparo:member'));
+    });
+
+    // ── An Admin of one app does nothing in another (Task 11b, Part C) ─────────────────────────────────────────
+    await trial(async () => {
+      await db.query(`update foundation.role_assignments set role = 'admin' where member_id = $1 and app = 'vehiclecomparo'`, [janeId]);
+      await refusals('Jane, Admin of VehicleComparo (and only a Member of Palimpath), changes nothing in Palimpath', [
+        ['whitelist into Palimpath', jane, 'whitelist', 'palimpath', { email: at('cross.app'), name: 'Made-up Cross', role: 'member' }, /this needs manage_people in palimpath/],
+        ["set John's role in Palimpath", jane, 'set_role', 'palimpath', { member: johnId, role: 'member' }, /this needs manage_people in palimpath/],
+        ['create a role in Palimpath', jane, 'new_role', 'palimpath', { role: 'sneaky', label: 'Sneaky', rank: 5 }, /this needs manage_roles in palimpath/],
+        ['change a capability in Palimpath', jane, 'role_capability', 'palimpath', { role: 'member', capability: 'read_log', on: false }, /this needs manage_roles in palimpath/],
+      ]);
+    });
+
     // ── App owners and the platform owner (Review Focus 5) ────────────────────────────────────────────────────
     const handed = await accepted(owner, ownerId, 'transfer_app_owner', 'palimpath', { member: joanId });
     E(`the platform owner hands Palimpath to Joan: she is its App owner and the owner its Admin (${handed.words}; Joan ${await squaresOf(joanId)}; owner ${await squaresOf(ownerId)})`,
@@ -282,9 +342,12 @@ export async function change0008(db: pg.Client, expect: Expect, ctx: { ownerSub:
     try { await db.query(`update foundation.role_assignments set role = 'app_owner' where member_id = $1 and app = 'palimpath'`, [janeId]); } catch (e) { second = (e as { code?: string }).code ?? 'none'; }
     await db.query('rollback to savepoint second_owner');
     E(`a second App owner of Palimpath, made directly as master, is refused by the one-App-owner index (${second || 'NOT refused'})`, second === '23505');
-    await refusals('nobody demotes themselves, and only the App owner (or the platform owner) hands an app over', [
-      ['the platform owner sets their own role in foundation', owner, 'set_role', 'foundation', { member: ownerId, role: 'admin' }, /your own role/],
-      ['...or takes their own foundation square away', owner, 'set_role', 'foundation', { member: ownerId, role: null }, /your own role/],
+    // (Task 11b, Ruling NN: was "nobody demotes themselves", /your own role/. Now an App owner can't step down, only hand over; and
+    // nobody removes their own square through set_role. The refusals' words say so.)
+    await refusals('an App owner never steps down (they hand over), and only the App owner (or the platform owner) hands an app over', [
+      ['the platform owner sets their own role in foundation', owner, 'set_role', 'foundation', { member: ownerId, role: 'admin' }, /App owner can't step down: hand .*over .*transfer_app_owner/],
+      // An App owner removing their own square hears the hand-over sentence first (they couldn't leave either, until they hand over).
+      ['...or takes their own foundation square away', owner, 'set_role', 'foundation', { member: ownerId, role: null }, /App owner can't step down: hand .*over .*transfer_app_owner/],
       ['Jane hands Palimpath to herself', jane, 'transfer_app_owner', 'palimpath', { member: janeId }, /App owner of palimpath/],
       ['Joan (an App owner) hands over foundation', joan, 'transfer_app_owner', 'foundation', { member: joanId }, /platform owner/],
       ['the platform owner removes Joan, an App owner, from the guest list', owner, 'remove_from_guest_list', null, { member: joanId }, /hand the app over/],

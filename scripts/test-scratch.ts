@@ -9,6 +9,7 @@ import { coverageAt0006, snapshotRehearsal } from './scratch-snapshot';
 import { isolationOnScratch } from './scratch-isolation';
 import { change0008 } from './scratch-change0008';
 import { reads0009 } from './scratch-reads0009';
+import { guestList11b } from './scratch-guestlist11b';
 import { declareViaRunner } from './scratch-declaration';
 import { integrity } from './scratch-integrity';
 import { defaultsInForce, supabaseDefaultsSql } from './scratch-defaults';
@@ -903,6 +904,11 @@ async function main() {
     } catch (e) {
       expect(`access0007 (${(e as Error).message})`, false);
     } finally { await db.query('rollback to savepoint access0007'); }
+    // ── guestlist11b: the guest list changes only through the change path (Ostiarch phase 1, Task 11b) ────────────────
+    // In scripts/scratch-guestlist11b.ts: the adopted live table's leftovers (VehicleComparo's three write rules and Supabase's
+    // rights for signed-in people) are put back, 0007-0009 applied over them, and everything is rolled back inside it before
+    // 0007-0009 are applied again just below.
+    await guestList11b(db, expect, { ownerSub: userId, ownerEmail: OWNER, version: VERSION });
     try {
       const rest = await applyFoundationMigrations(db, { version: VERSION, mode: 'caller' });
       expect(`0007, 0008 and 0009 applied for the checks below (${rest.applied.join(', ') || 'none'})`, rest.applied.join(',') === `${FILE_0007},0008_change_path_and_log.sql,0009_ostiarch_reads.sql`);

@@ -1,7 +1,7 @@
 // Tests for the grid's pure functions. Made-up people only; no email is written literally (built at run time).
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { NO_ROLE, squareTitle, toGridRows, viewRows, type GridView } from './grid.ts';
+import { isMe, NO_ROLE, squareChoices, squareTitle, toGridRows, viewRows, type GridView } from './grid.ts';
 import type { GridRow as Raw } from './ostiarch-core.ts';
 
 const mail = (who: string) => `${who}@example${'.'}invalid`;
@@ -110,4 +110,54 @@ test('filters combine (all must hold)', () => {
 test('squareTitle: label, date, and who set it', () => {
   assert.equal(squareTitle({ role: 'admin', label: 'Admin', setAt: '2026-03-05T10:00:00Z', setByName: 'Joan Anderson' }), 'Admin since 2026-03-05, set by Joan Anderson');
   assert.equal(squareTitle({ role: 'admin', label: 'Admin', setAt: '2026-03-05T10:00:00Z', setByName: null }), 'Admin since 2026-03-05');
+});
+
+// Your own square (Task 11b, Ruling NN): only down, never removed here, nothing for an App owner. Anyone else's: every role but App owner.
+const ROLES = [{ role: 'app_owner', label: 'App owner' }, { role: 'admin', label: 'Admin' }, { role: 'steward', label: 'Steward' }, { role: 'member', label: 'Member' }];
+const RANKS = { app_owner: 100, steward: 70, admin: 50, member: 10 };
+const square = (role: string, label: string) => ({ role, label, setAt: '', setByName: null });
+
+test("someone else's square offers every role but App owner, and Remove", () => {
+  const c = squareChoices(ROLES, square('member', 'Member'), false, RANKS);
+  assert.deepEqual(c.offered.map((r) => r.role), ['admin', 'steward', 'member']);
+  assert.equal(c.canRemove, true);
+  assert.equal(c.note, null);
+});
+
+test('your own square offers only lower roles (and the one you hold), never Remove, and says why', () => {
+  const c = squareChoices(ROLES, square('steward', 'Steward'), true, RANKS);
+  assert.deepEqual(c.offered.map((r) => r.role), ['admin', 'steward', 'member']);
+  const a = squareChoices(ROLES, square('admin', 'Admin'), true, RANKS);
+  assert.deepEqual(a.offered.map((r) => r.role), ['admin', 'member']);
+  assert.equal(a.canRemove, false);
+  assert.match(a.note ?? '', /step yourself down/);
+  assert.match(a.note ?? '', /Leave the guest list/);
+});
+
+test('your own lowest role offers nothing lower, and says so', () => {
+  const c = squareChoices(ROLES, square('member', 'Member'), true, RANKS);
+  assert.deepEqual(c.offered.map((r) => r.role), ['member']);
+  assert.equal(c.canRemove, false);
+  assert.match(c.note ?? '', /no lower role/);
+});
+
+test("an App owner's own square offers nothing: they hand the app over", () => {
+  const c = squareChoices(ROLES, square('app_owner', 'App owner'), true, RANKS);
+  assert.deepEqual(c.offered.map((r) => r.role), ['app_owner']);
+  assert.equal(c.canRemove, false);
+  assert.match(c.note ?? '', /hand the app over/);
+});
+
+test('no square of your own: you cannot give yourself one', () => {
+  const c = squareChoices(ROLES, undefined, true, RANKS);
+  assert.deepEqual(c.offered, []);
+  assert.equal(c.canRemove, false);
+  assert.match(c.note ?? '', /can't give yourself/);
+});
+
+test('isMe compares addresses ignoring capitals and spaces, and never matches a missing one', () => {
+  assert.equal(isMe(mail('jane.doe'), ` ${mail('Jane.Doe')} `), true);
+  assert.equal(isMe(null, mail('jane.doe')), false);
+  assert.equal(isMe(mail('jane.doe'), null), false);
+  assert.equal(isMe(mail('jane.doe'), mail('john.smith')), false);
 });

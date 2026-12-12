@@ -72,3 +72,32 @@ export function squareTitle(s: Square): string {
   const since = `${s.label} since ${s.setAt.slice(0, 10)}`;
   return s.setByName ? `${since}, set by ${s.setByName}` : since;
 }
+
+// Is this row the signed-in person? Their own row is the one carrying their own address (the grid shows a person their
+// own email). Capitals and spaces don't matter; a missing address on either side is never a match.
+export function isMe(rowEmail: string | null, myEmail: string | null): boolean {
+  const norm = (e: string | null) => (e ?? '').trim().toLowerCase();
+  return norm(rowEmail) !== '' && norm(rowEmail) === norm(myEmail);
+}
+
+// What a square's panel offers. A convenience only: the database checks every change and says why if it refuses.
+// Anyone else's square: every role but App owner (that is handed over, never set here), and Remove.
+// Your own square (the owner's Ruling NN, 12 Dec): only roles ranked below the one you hold (plus that one, so the picker
+// shows where you are), never Remove (leaving is "Leave the guest list"), and nothing at all for an App owner, who hands
+// the app over instead. With no square of your own, nothing: nobody gives themselves a role.
+export type RoleChoice = { role: string; label: string };
+export function squareChoices(roles: RoleChoice[], current: Square | undefined, mine: boolean, appRanks: Record<string, number> = {}):
+  { offered: RoleChoice[]; canRemove: boolean; note: string | null } {
+  if (!mine) return { offered: roles.filter((r) => r.role !== 'app_owner' || r.role === current?.role), canRemove: !!current, note: null };
+  if (!current) return { offered: [], canRemove: false, note: "This is you. You have no role here, and you can't give yourself one: someone else who manages people here can." };
+  const here = roles.filter((r) => r.role === current.role);
+  if (current.role === 'app_owner') {
+    return { offered: here, canRemove: false, note: "You are the App owner here. To step down, hand the app over to someone else first (on the Apps tab); you then become its Admin." };
+  }
+  const mineRank = appRanks[current.role] ?? 0;
+  const lower = (r: RoleChoice) => r.role !== current.role && r.role !== 'app_owner' && (appRanks[r.role] ?? 0) < mineRank;
+  const leave = 'To leave every app, use "Leave the guest list" on My account.';
+  return roles.some(lower)
+    ? { offered: roles.filter((r) => r.role === current.role || lower(r)), canRemove: false, note: `This is your own role. You can only step yourself down, to a lower role. ${leave}` }
+    : { offered: here, canRemove: false, note: `This is your own role, and there is no lower role to step down to here. ${leave}` };
+}

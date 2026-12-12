@@ -2,14 +2,15 @@
 import { useEffect, useId, useRef, useState, useTransition } from "react";
 import { setRole } from "@/app/actions";
 import type { Role } from "./PeopleGrid";
-import { squareTitle, type GridRow } from "@/lib/grid";
+import { squareChoices, squareTitle, type GridRow } from "@/lib/grid";
 
 // One person's square in one app: pick a role, or remove it. The list leaves out App owner (that is handed over,
-// never set here). It is a convenience: the database checks every change and its own words are shown if it refuses.
+// never set here). Your own square offers only lower roles and no Remove (lib/grid.ts, squareChoices). It is a
+// convenience: the database checks every change and its own words are shown if it refuses.
 export default function SquarePanel(props: {
-  person: GridRow; appId: string; appName: string; roles: Role[]; onClose: () => void;
+  person: GridRow; appId: string; appName: string; roles: Role[]; ranks: Record<string, number>; mine: boolean; onClose: () => void;
 }) {
-  const { person, appId, appName, roles, onClose } = props;
+  const { person, appId, appName, roles, ranks, mine, onClose } = props;
   const current = person.squares[appId];
   const [choice, setChoice] = useState(current?.role ?? "");
   const [error, setError] = useState<string | null>(null);
@@ -33,13 +34,14 @@ export default function SquarePanel(props: {
     if (e.shiftKey && document.activeElement === a) { e.preventDefault(); z.focus(); }
     else if (!e.shiftKey && document.activeElement === z) { e.preventDefault(); a.focus(); }
   };
-  const offered = roles.filter((r) => r.role !== "app_owner" || r.role === current?.role);
+  const { offered, canRemove, note } = squareChoices(roles, current, mine, ranks);
   return (
     <aside ref={panel} className="panel" role="dialog" aria-modal="true" aria-labelledby={titleId} onKeyDown={onKeyDown}>
       <h2 id={titleId}>{person.name} in {appName}</h2>
       <p className="muted">{current ? squareTitle(current) : "No role yet."}</p>
+      {note && <p>{note}</p>}
       <label>Role{" "}
-        <select ref={first} value={choice} onChange={(e) => setChoice(e.target.value)} disabled={pending}>
+        <select ref={first} value={choice} onChange={(e) => setChoice(e.target.value)} disabled={pending || offered.length === 0}>
           {!current && <option value="" disabled>Choose a role…</option>}
           {offered.map((r) => <option key={r.role} value={r.role}>{r.label}</option>)}
         </select>
@@ -49,7 +51,7 @@ export default function SquarePanel(props: {
         <button className="primary" disabled={pending || !choice || choice === current?.role} onClick={() => run(choice)}>
           {pending ? "Saving…" : "Save"}
         </button>
-        {current && <button className="danger" disabled={pending} onClick={() => run(null)}>Remove</button>}
+        {current && canRemove && <button className="danger" disabled={pending} onClick={() => run(null)}>Remove</button>}
         <button onClick={onClose} disabled={pending}>Cancel</button>
       </div>
     </aside>

@@ -242,6 +242,15 @@ export async function checkFoundationIdentity(db: pg.Client, member: { userId: s
   const anonHas = (await db.query(`select p from unnest($1::text[]) p
     where has_table_privilege('anon', 'foundation.members', p) or has_table_privilege('anon', 'public.members', p)`, [ALL])).rows.map((r) => r.p);
   c.expect(`signed-out visitors hold no privilege on the guest list, table or view${anonHas.length ? `: they hold ${anonHas.join(', ')}` : ''}`, anonHas.length === 0);
+  // 7c. From 0.7.0 (0008: the change path exists) the guest list changes only through request_change: signed-in people
+  //     and visitors hold no right to add, change or remove a guest, on the table or the view, column rights included.
+  //     Before 0008 the apps' own rules still decided, so there is nothing to judge.
+  if ((await one("select to_regprocedure('foundation.request_change(text, text, jsonb)') is not null as ok")).ok === true) {
+    const side = (await db.query(`select r || ' ' || p || ' on ' || t as h from unnest(array['public', 'anon', 'authenticated']) r,
+        unnest(array['foundation.members', 'public.members']) t, unnest(array['INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER']) p
+      where has_table_privilege(r, t, p) or (p in ('INSERT', 'UPDATE', 'REFERENCES') and has_any_column_privilege(r, t, p)) order by 1`)).rows.map((r) => r.h as string);
+    c.expect(`signed-in people and visitors may not add, change or remove guests directly: only request_change does${side.length ? ` (they hold: ${side.join(', ')})` : ''}`, side.length === 0);
+  }
 
   // 8. Both bouncers admit a guest and refuse a stranger; the sign-in system may run the foundation one.
   for (const fn of ['public.hook_before_user_created', 'foundation.hook_before_user_created']) {

@@ -7,9 +7,10 @@
 --      Ostiarch calls its public doorway with the signed-in person's own session (§6.4).
 --   3. foundation.declare(app, declaration): each app's migrations add their own capability and role names (§6.2a).
 --      Only that app's own database owner may call it, and only for that app.
--- Who may raise whose power (Review Focus 1, 5): nobody changes their own role; App owner is never set or taken away,
--- only handed over; nobody gives a role ranked above their own; manage_roles works only on roles ranked below the
--- caller's own (so a role can't add to itself); the platform owner counts as rank 100 in every app.
+-- Who may raise whose power (Review Focus 1, 5): nobody raises their own role (stepping yourself DOWN to a lower role is
+-- allowed, the owner's Ruling NN of 12 Dec: it grants nothing and can't lock anyone out); App owner is never set or taken
+-- away, only handed over; nobody gives or takes a role ranked at or above their own; manage_roles works only on roles ranked
+-- below the caller's own (so a role can't add to itself); the platform owner counts as rank 100 in every app.
 -- Every check here is written so that "unknown" (null) refuses: a condition that is null is never read as "allowed".
 -- Everything that writes the log, or reads who may do what, runs at READ COMMITTED only (see require_read_committed).
 -- SUNSET(leaving-supabase): the grants and revokes name Supabase's API roles anon, authenticated and service_role (register entry 6).
@@ -165,8 +166,13 @@ begin
 end $$;
 
 -- Give someone a role in an app, or (p_role null) take their square away. The rules for every caller:
--- never yourself; never to or from App owner (that is handed over, §5.1); never a role ranked above your own, and
--- never someone whose current role is ranked above your own.
+-- Your own square (Ruling NN, 12 Dec): only DOWN, to a role of that app ranked strictly below the one you hold there. An App
+-- owner never steps down (they hand over: transfer_app_owner); nobody removes their own square here (leaving is "Leave the
+-- guest list"). Raising your own role, or moving it to one of the same rank, is refused. No capability is asked for this:
+-- stepping down grants nothing (apply_set_role skips manage_people for it).
+-- Anyone else's square: never to or from App owner (that is handed over, §5.1); never a role ranked at or above your own,
+-- and never someone whose current role is ranked at or above your own (Task 11b: "at" too, as new_role and role_capability
+-- already did, so an Admin can't make or unmake a peer Admin).
 create or replace function foundation.put_square(p_app text, p_member uuid, p_role text, p_me uuid)
 returns void language plpgsql set search_path = '' as $$
 declare
@@ -176,9 +182,8 @@ declare
   new_rank integer;
 begin
   perform foundation.require_current_guest(p_member);
-  if p_me is null or p_member = p_me then
-    raise exception using errcode = '42501',
-      message = 'Not allowed: you can''t change your own role (someone else with manage_people in ' || p_app || ' must).';
+  if p_me is null then
+    raise exception using errcode = '42501', message = 'Not allowed: only a current guest can change a role.';
   end if;
   select r.role, ro.rank into now_role, now_rank
     from foundation.role_assignments r join foundation.roles ro on ro.app = r.app and ro.role = r.role
@@ -189,13 +194,29 @@ begin
       raise exception using errcode = '22023', message = 'There is no role named ' || p_role || ' in ' || p_app || '.';
     end if;
   end if;
-  if coalesce(p_role = 'app_owner', false) or coalesce(now_role = 'app_owner', false) then
-    raise exception using errcode = '42501',
-      message = 'Not allowed: the App owner is handed over, never set or taken away (transfer_app_owner, by the App owner of ' || p_app || ' or the platform owner).';
-  end if;
-  if coalesce(new_rank, 0) > mine or coalesce(now_rank, 0) > mine then
-    raise exception using errcode = '42501',
-      message = 'Not allowed: that role is ranked above your own in ' || p_app || ' (manage_people gives and takes roles up to your own rank).';
+  if coalesce(p_member = p_me, false) then
+    -- Your own square: only down.
+    if coalesce(now_role = 'app_owner', false) then
+      raise exception using errcode = '42501',
+        message = 'Not allowed: an App owner can''t step down: hand ' || p_app || ' over to someone else first (transfer_app_owner); you then become its Admin.';
+    end if;
+    if p_role is null then
+      raise exception using errcode = '42501',
+        message = 'Not allowed: you can''t remove your own role in ' || p_app || '. To leave every app, use "Leave the guest list" on My account; to lose only this one, ask someone else with manage_people in ' || p_app || '.';
+    end if;
+    if not coalesce(new_rank < now_rank, false) or coalesce(p_role = 'app_owner', false) then
+      raise exception using errcode = '42501',
+        message = 'Not allowed: you can only step yourself down, to a role ranked below your current one in ' || p_app || '. Raising your own role, or moving to one of the same rank, needs someone else with manage_people there.';
+    end if;
+  else
+    if coalesce(p_role = 'app_owner', false) or coalesce(now_role = 'app_owner', false) then
+      raise exception using errcode = '42501',
+        message = 'Not allowed: the App owner is handed over, never set or taken away (transfer_app_owner, by the App owner of ' || p_app || ' or the platform owner).';
+    end if;
+    if coalesce(new_rank, 0) >= mine or coalesce(now_rank, 0) >= mine then
+      raise exception using errcode = '42501',
+        message = 'Not allowed: that role is ranked at or above your own in ' || p_app || ' (manage_people gives and takes only roles ranked below your own).';
+    end if;
   end if;
   if p_role is null then
     delete from foundation.role_assignments r where r.member_id = p_member and r.app = p_app;
@@ -243,6 +264,10 @@ begin
     raise exception using errcode = '23505', message = 'Two guest-list rows differ only in capitals: tidy them before whitelisting this address.';
   end if;
   select m.id into who from foundation.members m where lower(trim(m.email)) = addr and m.left_at is null;
+  -- Your own address: whitelisting never changes your own role (stepping down is set_role, logged with from_role).
+  if coalesce(who = me, false) then
+    raise exception using errcode = '42501', message = 'Not allowed: whitelisting never changes your own role. To step yourself down, change your own role instead.';
+  end if;
   if who is null then
     insert into foundation.members (email, name) values (addr, person_name) returning id into who;
   end if;
@@ -253,17 +278,22 @@ end $$;
 -- set_role {member, role | null}: manage_people in the app; the rules are put_square's. The line records the role the
 -- person had before as from_role (null when they had no square in the app), so the Log can say "Member → Admin".
 -- The previous role is read before put_square changes it; a key name apart from transfer_app_owner's `from` (a member ID).
+-- Your own square needs no capability (Ruling NN): put_square lets it only go down. "Your own" is decided on the exact text
+-- of your member ID; any other spelling of it is asked for manage_people, and put_square still applies the own-square rules.
 create or replace function foundation.apply_set_role(p_app text, p_detail jsonb)
 returns bigint language plpgsql set search_path = '' as $$
 declare
+  me uuid := foundation.caller_member_id();
   who uuid;
   was text;
 begin
-  perform foundation.require_capability(p_app, 'manage_people');
+  if not coalesce(jsonb_typeof(p_detail) = 'object' and (p_detail ->> 'member') = me::text, false) then
+    perform foundation.require_capability(p_app, 'manage_people');
+  end if;
   perform foundation.require_details('set_role', p_detail, array['member', 'role']);
   who := (p_detail ->> 'member')::uuid;
   select r.role into was from foundation.role_assignments r where r.member_id = who and r.app = p_app;
-  perform foundation.put_square(p_app, who, p_detail ->> 'role', foundation.caller_member_id());
+  perform foundation.put_square(p_app, who, p_detail ->> 'role', me);
   return foundation.log_change('set_role', p_app, who, jsonb_build_object('role', p_detail -> 'role', 'from_role', was));
 end $$;
 
@@ -606,3 +636,36 @@ grant execute on function foundation.declare(text, jsonb) to palimpath_owner, ve
 -- ── The apps row: the foundation's public objects gain the doorway (as db/roles/ownership.ts does) ─────
 update foundation.apps set public_objects = public_objects || array['request_change']
  where id = 'foundation' and not ('request_change' = any (public_objects));
+
+-- ── 6. The guest list changes only through the change path (Task 11b) ───────────────────────────────────
+-- Live, the guest list is VehicleComparo's old table, adopted by the foundation (0001). It came with every right for
+-- signed-in people (Supabase's defaults) and VehicleComparo's three write rules (its 0002_access.sql: members_insert,
+-- members_update, members_delete, each "public.can_administer()"); 0001 also granted add, change and remove on the
+-- public.members view. After 0007, can_administer() is true for a foundation Admin, who could then add a guest, change a
+-- guest's name or email (moving their squares to whoever signs in with the new address), or delete a guest outright:
+-- no request_change, no log line. 0004 left these writes with the apps' rules "until step 2b"; this is that step.
+-- From here the only ways to write foundation.members are the foundation's own: request_change (whitelist, leave,
+-- remove_from_guest_list, and the role copy its squares keep), and the owner's maintenance path (master and
+-- foundation_owner: the dashboard's table editor and the Mac scripts). Signed-in people still read, by the read rule.
+-- The server (service_role) keeps its rights through the view (0002): it holds the secret key, never a visitor's
+-- session, and the identity check pins those rights. A fresh database never had the three rules: hence "if exists".
+drop policy if exists members_insert on foundation.members;
+drop policy if exists members_update on foundation.members;
+drop policy if exists members_delete on foundation.members;
+revoke insert, update, delete, truncate, references, trigger on foundation.members from public, anon, authenticated;
+revoke insert, update, delete, truncate, references, trigger on public.members from public, anon, authenticated;
+-- A revoke takes back only what this owner granted. If anyone else ever granted one of these rights, stop here, with
+-- nothing applied, rather than leave the door open: the right must be taken back by whoever gave it.
+do $check$
+declare
+  held text;
+begin
+  select string_agg(r || ' ' || p || ' on ' || t, ', ' order by t, r, p) into held
+    from unnest(array['public', 'anon', 'authenticated']) r,
+         unnest(array['foundation.members', 'public.members']) t,
+         unnest(array['INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER']) p
+   where has_table_privilege(r, t, p) or (p in ('INSERT', 'UPDATE', 'REFERENCES') and has_any_column_privilege(r, t, p));
+  if held is not null then
+    raise exception 'foundation 0008: the guest list must change only through request_change, but these rights are still held (given by someone other than the table owner): %. Take them back as whoever gave them, then run this again.', held;
+  end if;
+end $check$;

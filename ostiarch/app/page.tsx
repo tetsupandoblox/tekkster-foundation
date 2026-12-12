@@ -1,6 +1,6 @@
 // The grid tab. Anyone who manages an app lands here (the door sends everyone else to My account).
 // Everything shown is decided by the database for whoever is asking; this page only lays it out.
-import { OstiarchError, appRoles, apps, grid } from "@/lib/ostiarch";
+import { OstiarchError, appRoles, apps, grid, myAccount } from "@/lib/ostiarch";
 import { toGridRows } from "@/lib/grid";
 import type { RoleRanks } from "@/lib/grid";
 import PeopleGrid, { type Role } from "@/components/PeopleGrid";
@@ -10,7 +10,8 @@ export const dynamic = "force-dynamic";
 
 export default async function GridPage() {
   try {
-    const [raw, appList] = await Promise.all([grid(), apps()]);
+    // My account gives the signed-in person's own address: their own row's squares then offer only stepping down.
+    const [raw, appList, me] = await Promise.all([grid(), apps(), myAccount().catch(() => null)]);
     const roleLists = await Promise.all(appList.map((a) => appRoles(a.id)));
     const rolesByApp: Record<string, Role[]> = {};
     const ranks: RoleRanks = {};
@@ -22,7 +23,7 @@ export default async function GridPage() {
     return (
       <main className="wide">
         <h1>Grid</h1>
-        <PeopleGrid rows={toGridRows(raw)} apps={appList.map((a) => ({ id: a.id, name: a.name }))} rolesByApp={rolesByApp} ranks={ranks} />
+        <PeopleGrid rows={toGridRows(raw)} apps={appList.map((a) => ({ id: a.id, name: a.name }))} rolesByApp={rolesByApp} ranks={ranks} myEmail={me?.email ?? null} />
       </main>
     );
   } catch (e) {
