@@ -510,9 +510,15 @@ function dynamicSqlProblems(sql: string, code: string): string[] {
 // caller_member_id() asks current_email(), which alone reads the sign-in system, through the chokepoint. An app's
 // migration never asks the sign-in system itself: no name in the auth schema (auth.uid(), auth.jwt(), auth.role(),
 // auth.users, auth.identities, …; quoted, spaced, in any capitals, or as a name inside a string read as one), and no
-// reading of the sign-in token's claims (current_setting('request.jwt.claims'), …; setting them, as a test does, is
-// set_config's business and stays allowed: review round 2). current_setting's setting name
-// must be one whole plain literal, so a name built at run time can't spell the claims. Comments are not references.
+// reading of the sign-in token's claims (current_setting('request.jwt.claims'), …), and no SETTING of any `request.`
+// setting (fix round 1, I1): auth.uid() reads request.jwt.claims and request.jwt.claim.sub, so an app that sets them makes
+// the foundation's can(), can_use(), my_member() and current_email() answer for someone else. The whole `request.` family
+// is refused (not only request.jwt.*): they are PostgREST's per-request settings, and no app migration has a use for them.
+// Refused in every spelling: set_config('request.…', …) (also pg_catalog.-qualified, quoted, any capitals), set_config
+// with a name that is not one plain literal, and the statement or function-clause form: set [local | session] request.… or
+// "request.…". Tests that act as a person set the claims from scripts/, which the gate never judges.
+// current_setting's setting name must be one whole plain literal, so a name built at run time can't spell the claims.
+// Comments are not references.
 // Shared by the gate (every policy but the foundation's own) and checkAuthStaysInFoundation (src/checks/auth-boundary.ts).
 export const ASK_THE_FOUNDATION = 'ask the foundation (can, can_use, my_member)';
 export function whoIsAskingProblems(text: string): string[] {
@@ -523,6 +529,16 @@ export function whoIsAskingProblems(text: string): string[] {
   if (/(?:"current_setting"|\bcurrent_setting\b)\s*\(\s*'\s*request\.jwt\.claim/i.test(sql)) out.push(`reads the sign-in token's claims itself (request.jwt.claims): an app never decides who is asking; ${ASK_THE_FOUNDATION}`);
   for (const [call, literal] of sql.matchAll(/(?:"current_setting"|\bcurrent_setting\b)\s*\(\s*(?:('(?:[^']|'')*')(?=\s*[,)]))?/gi))
     if (!literal) out.push(`uses ${call.replace(/\s+/g, ' ')}… with a setting name built at run time (it could spell the sign-in token's claims); write the name as one plain literal, or ${ASK_THE_FOUNDATION}`);
+  // Setting who is asking. set_config: a literal in the request. family, or no whole plain literal at all.
+  for (const [call, literal] of sql.matchAll(/(?:"set_config"|\bset_config\b)\s*\(\s*(?:('(?:[^']|'')*')(?=\s*,))?/gi)) {
+    const name = literal?.slice(1, -1).trim().toLowerCase();
+    if (!literal) out.push(`uses ${call.replace(/\s+/g, ' ')}… with a setting name that is not one plain literal (it could spell the sign-in token's claims); an app never sets who is asking; ${ASK_THE_FOUNDATION}`);
+    else if (name!.startsWith('request.')) out.push(`sets ${literal} with set_config (the sign-in token's claims are what auth.uid() reads): an app never sets who is asking; ${ASK_THE_FOUNDATION}`);
+  }
+  // set [local | session] request.x, set "request.x" (a statement, or a function's own set clause).
+  // (read with names kept whole: the masked copy turns "request.jwt.claims" into "request_jwt_claims")
+  for (const [stmt] of readSql(text, false).matchAll(/\bset\s+(?:(?:local|session)\s+)?(?:"request\s*\.[^"]*"|request\s*\.\s*\w+)/gi))
+    out.push(`uses "${stmt.toLowerCase().replace(/\s+/g, ' ')}" (the sign-in token's claims are what auth.uid() reads): an app never sets who is asking; ${ASK_THE_FOUNDATION}`);
   return out;
 }
 

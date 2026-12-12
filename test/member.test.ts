@@ -95,3 +95,24 @@ test('accessFor: logs nothing, even when can_use fails with an email in the erro
   } finally { [console.log, console.error, console.warn, console.info, console.debug] = orig; }
   assert.deepEqual(seen, []);
 });
+
+// accessFor never rejects (fix round 1, M3): a throw from the member lookup is "signed out, not a member, cannot use".
+const NOBODY = { signedIn: false, email: null, member: null, canUse: false };
+test('accessFor: a getClaims that throws resolves to nobody, never rejects', async () => {
+  const c = { auth: { getClaims: async () => { throw new Error(`down for ${JANE}`); } }, rpc: async () => ({ data: true, error: null }) } as unknown as SupabaseClient;
+  assert.deepEqual(await accessFor(c, 'palimpath'), NOBODY);
+});
+test('accessFor: an rpc (current_email / my_member) that throws resolves to nobody, never rejects', async () => {
+  const c = { auth: { getClaims: async () => ({ data: { claims: {} } }) }, rpc: async () => { throw new Error(`down for ${JANE}`); } } as unknown as SupabaseClient;
+  assert.deepEqual(await accessFor(c, 'palimpath'), NOBODY);
+});
+test('accessFor: a lookup that throws logs nothing', async () => {
+  const seen: unknown[] = [];
+  const orig = [console.log, console.error, console.warn, console.info, console.debug];
+  console.log = console.error = console.warn = console.info = console.debug = (...a: unknown[]) => { seen.push(a); };
+  try {
+    const c = { auth: { getClaims: async () => { throw new Error(`down for ${JANE}`); } }, rpc: async () => ({}) } as unknown as SupabaseClient;
+    await accessFor(c, 'palimpath');
+  } finally { [console.log, console.error, console.warn, console.info, console.debug] = orig; }
+  assert.deepEqual(seen, []);
+});

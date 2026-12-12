@@ -319,7 +319,6 @@ for (const [what, sql] of HOSTILE_R2)
   test(`review round 2, refused: ${what}`, () => assert.ok(failuresOf(sql).length >= 1, `expected a failure for: ${sql}`));
 
 const ALLOWED_R2 = [
-  "select set_config('request.jwt.claims', '{}', true);",
   "select pg_catalog.set_config('app.x', 'y', true);",
   'refresh materialized view concurrently palimpath.mv;',
   'lock table palimpath.t, palimpath_ops.u in share mode;',
@@ -727,6 +726,25 @@ test('minor 2: the EXECUTE refusal says what to do when execute is only a name',
 // auth.jwt(), auth.users, …) or reads the sign-in token's claims itself is refused, with the words that say where to ask.
 const ASK = /ask the foundation \(can, can_use, my_member\)/;
 const WHO_IS_ASKING: [string, string][] = [
+  // Setting who is asking is as bad as reading it: auth.uid() reads these settings, so an app that sets them makes the
+  // foundation's can(), can_use(), my_member() and current_email() answer for someone else (fix round 1, I1).
+  ["set_config('request.jwt.claims') (was allowed in review round 2)", "select set_config('request.jwt.claims', '{}', true);"],
+  ["set_config('request.jwt.claim.sub')", "select set_config('request.jwt.claim.sub', 'x', false);"],
+  ["set_config of any request. setting", "select set_config('request.headers', '{}', true);"],
+  ["set_config in capitals: 'REQUEST.JWT.CLAIMS'", "select set_config('REQUEST.JWT.CLAIMS', '{}', true);"],
+  ["pg_catalog.set_config('request.jwt.claims')", "select pg_catalog.set_config('request.jwt.claims', '{}', true);"],
+  ['a quoted pg_catalog.\"set_config\"', "select \"pg_catalog\".\"set_config\"('request.jwt.claims', '{}', true);"],
+  ['set_config in a function body', "create function palimpath.f() returns void language plpgsql as $$ begin perform set_config('request.jwt.claims', '{}', true); end $$;"],
+  ['set_config with a name built at run time', "select set_config('request.jwt.' || 'claims', '{}', true);"],
+  ['set_config with a name from a variable', "select set_config(name, '{}', true) from palimpath.t;"],
+  ['set local request.jwt.claims', "set local request.jwt.claims = '{}';"],
+  ['set session request.jwt.claim.sub', "set session request.jwt.claim.sub to 'x';"],
+  ['set request.jwt.claims (no scope word)', "set request.jwt.claims = '{}';"],
+  ['a quoted name: set local "request.jwt.claims"', "set local \"request.jwt.claims\" = '{}';"],
+  ['a quoted name in capitals: SET LOCAL "REQUEST.JWT.CLAIMS"', "SET LOCAL \"REQUEST.JWT.CLAIMS\" = '{}';"],
+  ['SET LOCAL REQUEST.JWT.CLAIMS in capitals', "SET LOCAL REQUEST.JWT.CLAIMS TO '{}';"],
+  ['spaces: set local request . jwt . claims', "set local request . jwt . claims = '{}';"],
+  ["a function's own SET clause", "create function palimpath.f() returns void language sql set request.jwt.claims = '{}' as $$ select 1 $$;"],
   ['a row rule on auth.uid()', 'create table palimpath.t (owner uuid); create policy mine on palimpath.t using (auth.uid() = owner);'],
   ['select auth.jwt()', 'create function palimpath.f() returns jsonb language sql as $$ select auth.jwt() $$;'],
   ['auth.users', 'create view palimpath.v as select id from auth.users;'],
@@ -746,6 +764,12 @@ for (const [what, sql] of WHO_IS_ASKING)
       const f = failuresOf(sql.replaceAll('palimpath.', who === 'VehicleComparo' ? 'public.' : 'palimpath.'), policy);
       assert.ok(f.some((l) => ASK.test(l)), f.join('\n') || 'no failure at all');
     });
+
+test('who is asking: setting a setting of the app\'s own is still allowed (only request. is the sign-in system\'s)', () => {
+  assert.deepEqual(failuresOf("select pg_catalog.set_config('palimpath.transfer', 'on', true);"), []);
+  assert.deepEqual(failuresOf("create function palimpath.f() returns void language sql set palimpath.mode = 'x' as $$ select 1 $$;"), []);
+  assert.deepEqual(failuresOf("create table palimpath.t (request int, requests int); update palimpath.t set request = 1, requests = 2;"), []);
+});
 
 test('who is asking: one failure per reference, not a second one from rule 13', () => {
   const f = failuresOf('create table palimpath.t (owner uuid); create policy mine on palimpath.t using (auth.uid() = owner);');

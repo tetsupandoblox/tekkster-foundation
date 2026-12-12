@@ -42,9 +42,12 @@ async function readFacts(db: pg.Client) {
   return { log, owners, platform, copies, former, squares, formerGuests, untidy };
 }
 
+// What the check needs to read; exported so the scratch test can ask which path the reading takes (direct or stepped in).
+export const INTEGRITY_NEEDS = { tables: ['apps', 'role_assignments', 'members'], functions: ['verify_change_log'] };
+
 export async function checkAccessIntegrity(db: pg.Client): Promise<CheckResult> {
   const c = lineCollector();
-  const read = await readFoundation(db, { tables: ['apps', 'role_assignments', 'members'], functions: ['verify_change_log'] }, () => readFacts(db));
+  const read = await readFoundation(db, INTEGRITY_NEEDS, () => readFacts(db));
   if (!read.ok && !read.unseen) {
     c.expect(`could not read the foundation's access tables (${read.cause}); foundation.apps and the change log arrive with 0007 and 0008: run npm run db:foundation if they are not there yet`, false);
     return c.result(NAME);

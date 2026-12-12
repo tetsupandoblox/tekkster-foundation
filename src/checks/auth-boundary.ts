@@ -2,11 +2,11 @@
 // foundation does (Ostiarch design §6.7), and an app asks the foundation: can(), can_use(), my_member(), or accessFor
 // and memberFor in its code. Red, naming the file, on:
 //   in the app's judged migrations: any name in the auth schema (auth.uid(), auth.jwt(), auth.users, auth.identities, …)
-//     or the sign-in token's claims read directly, judged exactly as the gate's rule 17 judges them (whoIsAskingProblems:
+//     or the sign-in token's claims read OR SET (request. settings: set_config, set [local] request.…), judged exactly as the gate's rule 17 judges them (whoIsAskingProblems:
 //     quoted, spaced, any capitals, names inside strings; comments are not references);
 //   in its code (app/, lib/, components/ and proxy.ts): auth.uid( auth.jwt( auth.role( auth.email(, the auth schema's
 //     tables (auth.users, auth.identities, auth.sessions, …), supabase-js stepping into it (.schema('auth')), and the
-//     token's claims (request.jwt.claim…), in any capitals, quoted or spaced. The supabase-js client's own sign-in calls
+//     (createClient's db: { schema: 'auth' }, rpc('auth.…')), and the token's claims (request.jwt.claim…), in any capitals, quoted or spaced. The supabase-js client's own sign-in calls
 //     (supabase.auth.getClaims(), signOut(), …) are not the auth schema and stay green. Comments in code are read too:
 //     a comment that spells one of these is reworded, so nothing hides behind a "//" inside a string.
 // Not read: scripts/ (test scaffolding, which attacks auth on purpose), and a migration applied before the gate while its
@@ -28,6 +28,8 @@ const IN_CODE: RegExp[] = [
   new RegExp(`${AUTH}(?:uid|jwt|role|email)${Q}\\s*\\(`, 'gi'),
   new RegExp(`${AUTH}(?:users|identities|sessions|refresh_tokens|one_time_tokens|flow_state|audit_log_entries|instances|schema_migrations|mfa_\\w+|sso_\\w+|saml_\\w+)\\b`, 'gi'),
   /\.schema\s*\(\s*["'`]auth["'`]\s*\)/gi,
+  /\bschema\s*:\s*["'`]auth["'`]/gi, // createClient(url, key, { db: { schema: 'auth' } })
+  /\brpc\s*\(\s*["'`]\s*auth\s*\./gi, // rpc('auth.uid'), with or without the paren after the name
   /request\.jwt\.claim/gi,
 ];
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;

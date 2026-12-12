@@ -63,6 +63,13 @@ const PLANTS: [string, string, string][] = [
   ['spaces: auth . uid ( in lib/', 'lib/x.ts', "export const q = 'select auth . uid ()';\n"],
   ['another part of the auth schema (auth.sessions) in lib/', 'lib/x.ts', "export const q = 'select count(*) from auth.sessions';\n"],
   ["supabase-js stepping into the auth schema: .schema('auth')", 'lib/x.ts', "export const q = (s: any) => s.schema('auth').from('users').select('*');\n"],
+  ["supabase-js stepping into the auth schema: createClient db.schema", 'lib/x.ts', "export const c = (u: string, k: string) => createClient(u, k, { db: { schema: 'auth' } });\n"],
+  ['createClient db.schema with spaces and a template string', 'lib/x.ts', 'export const c = (u: string, k: string) => createClient(u, k, { db: { schema : `auth` } });\n'],
+  ["rpc('auth.uid') without a paren", 'lib/x.ts', "export const q = (s: any) => s.rpc('auth.uid');\n"],
+  ['rpc( "auth.jwt" ) with spaces and double quotes', 'lib/x.ts', 'export const q = (s: any) => s.rpc( "auth.jwt" );\n'],
+  ['set_config of the claims in a judged migration', `${MIG}/0003_planted.sql`, "select set_config('request.jwt.claims', '{}', true);\n"],
+  ['set local request.jwt.claim.sub in a judged migration', `${MIG}/0003_planted.sql`, "set local request.jwt.claim.sub = 'x';\n"],
+  ['a quoted set local "request.jwt.claims" in a judged migration', `${MIG}/0003_planted.sql`, 'SET LOCAL "REQUEST.JWT.CLAIMS" = \'{}\';\n'],
   ["the token's claims read directly in lib/", 'lib/x.ts', "export const q = \"select current_setting('request.jwt.claims', true)\";\n"],
 ];
 for (const [what, file, body] of PLANTS)
@@ -72,6 +79,10 @@ for (const [what, file, body] of PLANTS)
     const name = file.startsWith(MIG) ? file.slice(MIG.length + 1) : file;
     assert.ok(reds(r).some((l) => l.includes(name) && /ask the foundation \(can, can_use, my_member\)/.test(l)), r.lines.join('\n'));
   });
+
+test('scripts/ may set the claims (test scaffolding): a planted set_config there stays green', () => {
+  assert.equal(run({ ...CLEAN, 'scripts/as-jane.ts': "export const as = \"select set_config('request.jwt.claims', '{}', true)\";\n" }).ok, true);
+});
 
 test('a before-the-gate migration containing auth.uid() stays skipped', () => {
   const r = run({ ...CLEAN, [`${MIG}/0001_old.sql`]: 'create policy p on palimpath.places using (auth.uid() is not null);\n' });

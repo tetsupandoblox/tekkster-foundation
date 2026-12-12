@@ -13,7 +13,8 @@ import type pg from 'pg';
 import { describeDbError } from '../db/connect';
 import { asRole } from './database';
 
-export type FoundationRead<T> = { ok: true; value: T } | { ok: false; unseen: true } | { ok: false; unseen: false; cause: string };
+// `via` says which path the reading took, so a test can see a regression from the step-in to a direct read.
+export type FoundationRead<T> = { ok: true; value: T; via: 'direct' | 'stepped-in' } | { ok: false; unseen: true } | { ok: false; unseen: false; cause: string };
 
 // May this login read these foundation tables and run these foundation functions, as it is?
 async function readable(db: pg.Client, tables: string[], functions: string[]): Promise<boolean> {
@@ -31,12 +32,12 @@ async function readable(db: pg.Client, tables: string[], functions: string[]): P
 // `tables` must include 'apps' (the trap reads it). `read` runs as this login when the probe says it may, else as
 // foundation_owner. Its own queries may name only what `tables` and `functions` list.
 export async function readFoundation<T>(db: pg.Client, needs: { tables: string[]; functions?: string[] }, read: () => Promise<T>): Promise<FoundationRead<T>> {
-  const trapped = async (): Promise<FoundationRead<T>> => {
+  const trapped = async (via: 'direct' | 'stepped-in'): Promise<FoundationRead<T>> => {
     const seen = Number((await db.query(`select count(*) filter (where id = 'foundation') as f from foundation.apps`)).rows[0]?.f) > 0;
-    return seen ? { ok: true, value: await read() } : { ok: false, unseen: true };
+    return seen ? { ok: true, value: await read(), via } : { ok: false, unseen: true };
   };
   try {
-    return (await readable(db, needs.tables, needs.functions ?? [])) ? await trapped() : await asRole(db, 'foundation_owner', trapped);
+    return (await readable(db, needs.tables, needs.functions ?? [])) ? await trapped('direct') : await asRole(db, 'foundation_owner', () => trapped('stepped-in'));
   } catch (e) {
     return { ok: false, unseen: false, cause: describeDbError(e) };
   }

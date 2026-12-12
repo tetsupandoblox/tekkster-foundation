@@ -9,7 +9,8 @@
 // red line, no throw), and one subject to row-level security (the security red line, not a false verdict).
 // Runs with the Supabase-style default privileges in force. Made-up people only; addresses built at run time.
 import type pg from 'pg';
-import { checkAccessIntegrity } from '../src/checks/access-integrity';
+import { checkAccessIntegrity, INTEGRITY_NEEDS } from '../src/checks/access-integrity';
+import { readFoundation } from '../src/checks/foundation-read';
 import { describeDbError, handoverSql, OWNERSHIP, PUBLIC_WRAPPERS } from '../src/db/index';
 import { defaultsInForce } from './scratch-defaults';
 
@@ -46,14 +47,56 @@ const SABOTAGES: Sabotage[] = [
       `insert into foundation.members (email, name) values ('${at('Joan.Anderson')}', 'Joan Anderson')`] },
 ];
 
-async function stage(db: pg.Client, E: (label: string, pass: unknown) => void, name: string, owner: string | null) {
+// Which path does the check's reading take for this login: as itself ('direct') or stepped into foundation_owner?
+const pathTaken = async (db: pg.Client, needs: { tables: string[]; functions?: string[] } = INTEGRITY_NEEDS) => {
+  const r = await readFoundation(db, needs, async () => true);
+  return r.ok ? r.via : 'not read';
+};
+
+// Fix round 1, I2: an app owner's database code runs as <app>_owner. Whatever it can execute in the foundation's reach is
+// what an app's own migration could call. The reads (who am I, may I) are theirs; the one write is declare, which refuses
+// other apps. Nothing else may be executable: not request_change, not an Ostiarch write, not a leave, not a log write.
+const OWNER_ROLES = ['palimpath_owner', 'vehiclecomparo_owner'];
+const MAY_RUN = new Set(['foundation.can', 'foundation.can_use', 'foundation.is_member', 'foundation.my_member', 'foundation.current_email', 'foundation.directory', 'foundation.declare', 'public.can', 'public.can_use', 'public.current_email', 'public.my_member']);
+async function reachable(db: pg.Client, role: string) {
+  // Every function in the foundation's schemas, and every public function that is one of the foundation's doorways.
+  const rows = (await db.query(`select n.nspname || '.' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')' as sig, n.nspname || '.' || p.proname as name,
+      has_function_privilege($1, p.oid, 'execute') as can_run
+    from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+    where n.nspname in ('foundation', 'foundation_signin') or (n.nspname = 'public' and p.proname = any($2::text[]))
+    order by 1`, [role, [...PUBLIC_WRAPPERS]])).rows as { sig: string; name: string; can_run: boolean }[];
+  return { checked: rows.length, runs: rows.filter((r) => r.can_run).map((r) => r.sig), outside: rows.filter((r) => r.can_run && !MAY_RUN.has(r.name)).map((r) => r.sig) };
+}
+async function appOwnersReachNoWrite(db: pg.Client, E: (label: string, pass: unknown) => void, name: string, owner: string | null) {
+  for (const role of OWNER_ROLES) {
+    const r = await reachable(db, role);
+    E(`${name}: ${role} can run only the read doorways and declare, no foundation write (${r.checked} foundation functions checked; it runs ${r.runs.length}: ${cut(r.runs.map((x) => x.replace(/\(.*/, '')).join(', '), 200)}; outside the list: ${r.outside.length ? r.outside.join(', ') : 'none'})`,
+      r.checked >= 20 && r.runs.length >= 6 && r.outside.length === 0 && r.runs.some((x) => x.startsWith('foundation.declare(')));
+  }
+  // Sabotage: grant one write doorway to an app owner; the line must go red and name it.
+  await db.query('savepoint grant_write');
+  let seen = '', err = '';
+  try {
+    if (owner) await db.query(`set local role ${owner}`);
+    await db.query('grant execute on function public.request_change(text, text, jsonb) to palimpath_owner');
+    if (owner) await db.query('reset role');
+    seen = (await reachable(db, 'palimpath_owner')).outside.join(', ');
+  } catch (e) { err = describeDbError(e); }
+  finally { await db.query('rollback to savepoint grant_write'); }
+  E(`${name}: granting request_change to palimpath_owner is caught (${err ? `ERROR ${err}` : seen || 'nothing caught'})`, !err && /^public\.request_change\(/.test(seen));
+}
+
+async function stage(db: pg.Client, E: (label: string, pass: unknown) => void, name: string, owner: string | null, path: 'direct' | 'stepped-in') {
   const one = async (sql: string) => (await db.query(sql)).rows[0] as Record<string, unknown>;
+  const took = await pathTaken(db);
+  E(`${name}: the check's reading goes ${path === 'direct' ? 'directly, as this login' : 'through the step into foundation_owner'} (took: ${took})`, took === path);
   const green = await checkAccessIntegrity(db);
   const me = (await one('select current_user as u')).u;
   E(`${name}: checkAccessIntegrity is green (${green.lines.length} lines: ${cut(green.lines.map((l) => l.slice(2)).join('; '), 260)}); still ${me}`,
     green.ok && green.lines.length === 6 && green.lines.every((l) => l.startsWith('✅')) && me === 'postgres');
   const logLine = green.lines.find((l) => /the log chain verifies/.test(l)) ?? '';
   E(`${name}: the log-chain line is green and counted (${logLine.slice(2) || 'no line'})`, /✅ the log chain verifies \(([1-9]\d*) lines?\)/.test(logLine));
+  await appOwnersReachNoWrite(db, E, name, owner);
   const ids = { jane: '', john: '' };
   for (const s of SABOTAGES) {
     await db.query('savepoint sabotage');
@@ -86,7 +129,7 @@ export async function integrity(db: pg.Client, expect: Expect): Promise<void> {
     const lines = Number((await one('select count(*) as n from foundation.change_log')).n);
     E(`the log holds lines to verify (${lines})`, lines >= 2);
 
-    await stage(db, E, 'before the handover', null);
+    await stage(db, E, 'before the handover', null, 'direct');
 
     // ── After the handover, as live after L3: foundation_owner owns the tables and verify_change_log; master has no right ──
     const none = { foundation: [], palimpath: [], vehiclecomparo: [] };
@@ -95,7 +138,7 @@ export async function integrity(db: pg.Client, expect: Expect): Promise<void> {
     // Master may still read the tables on Supabase (it is a member of pg_read_all_data), but no longer run verify_change_log:
     // the check can't read everything it needs as master, so a green result below means it stepped in (Ruling P).
     E(`after the handover master cannot run verify_change_log (${rights.f}; reads the squares: ${rights.t}): the check must step in to verify the log`, rights.f === false);
-    await stage(db, E, 'after the handover', 'foundation_owner');
+    await stage(db, E, 'after the handover', 'foundation_owner', 'stepped-in');
 
     // ── Logins that are not master ─────────────────────────────────────────────────────────────────────────────
     const asLogin = async (login: string) => {
