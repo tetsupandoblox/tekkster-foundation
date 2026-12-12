@@ -92,7 +92,7 @@ export function squareChoices(roles: RoleChoice[], current: Square | undefined, 
   if (!current) return { offered: [], canRemove: false, note: "This is you. You have no role here, and you can't give yourself one: someone else who manages people here can." };
   const here = roles.filter((r) => r.role === current.role);
   if (current.role === 'app_owner') {
-    return { offered: here, canRemove: false, note: "You are the App owner here. To step down, hand the app over to someone else first (on the Apps tab); you then become its Admin." };
+    return { offered: here, canRemove: false, note: "You are the App owner here. To step down, hand the app over to someone else first (there is no button for that yet: the platform owner can do it for you); you then become its Admin." };
   }
   const mineRank = appRanks[current.role] ?? 0;
   const lower = (r: RoleChoice) => r.role !== current.role && r.role !== 'app_owner' && (appRanks[r.role] ?? 0) < mineRank;

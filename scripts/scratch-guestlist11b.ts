@@ -30,6 +30,34 @@ export const legacySideDoorSql = [
   'create policy members_insert on foundation.members for insert to authenticated with check (public.can_administer())',
   'create policy members_update on foundation.members for update to authenticated using (public.can_administer()) with check (public.can_administer())',
   'create policy members_delete on foundation.members for delete to authenticated using (public.can_administer())',
+  // VehicleComparo's guard (its 0008_owner_role.sql:69-119, null-safe by 0016), moved onto foundation.members with the table
+  // and named members_guard (its 0006_hardening.sql:57). Rules a-c fire whenever someone is signed in. Stand-in body: the same
+  // three rules (a: nobody removes, demotes or re-addresses themselves; b: nobody touches an owner; c: only the owner makes or
+  // removes admins). Without the flag VehicleComparo's own hand-over sets, which nothing foundation-side ever sets.
+  `create or replace function public.guard_members() returns trigger language plpgsql security definer set search_path = '' as $f$
+   declare
+     me text := foundation.current_email();
+     old_role text; new_role text; old_email text; readdressed boolean := false;
+   begin
+     if tg_op <> 'INSERT' then old_role := old.role; old_email := old.email; end if;
+     if tg_op <> 'DELETE' then new_role := new.role; end if;
+     if tg_op = 'UPDATE' then readdressed := new.email is distinct from old.email; end if;
+     if me is not null and coalesce(current_setting('vehiclecomparo.transfer', true), '') <> 'on' then
+       if old_email = me and (tg_op = 'DELETE' or readdressed or new_role is distinct from old_role) then
+         raise exception 'You can''t remove or demote yourself (the old guard).';
+       end if;
+       if (old_role = 'owner' and (new_role is distinct from 'owner' or readdressed)) or (new_role = 'owner' and old_role is distinct from 'owner') then
+         raise exception 'The owner can''t be removed, demoted or replaced (the old guard).';
+       end if;
+       if old_role is distinct from new_role and (old_role = 'admin' or new_role = 'admin')
+          and not exists (select 1 from foundation.members m where m.email = me and m.role = 'owner') then
+         raise exception 'Only the owner can make or remove admins (the old guard).';
+       end if;
+     end if;
+     if tg_op = 'DELETE' then return old; end if;
+     return new;
+   end $f$`,
+  'create trigger members_guard before insert or update or delete on foundation.members for each row execute function public.guard_members()',
 ];
 
 export async function guestList11b(db: pg.Client, expect: Expect, ctx: { ownerSub: string; ownerEmail: string; version: string }): Promise<void> {
@@ -174,6 +202,33 @@ export async function guestList11b(db: pg.Client, expect: Expect, ctx: { ownerSu
     const johnRow = await one('select email, name, former_name, left_at is not null as gone from foundation.members where id = $1', [johnId]);
     E(`John leaves through request_change('leave'): one log line, a former guest, his name kept as former_name (${left || `log ${n2} → ${await logCount()}; ${johnRow.name}, kept: ${johnRow.former_name}`})`,
       !left && (await logCount()) === n2 + 1 && johnRow.gone === true && johnRow.email === null && johnRow.former_name === 'John Smith');
+    // K1: VehicleComparo's guard sits on the table live and refuses these when someone is signed in (not master). 0008 retires it.
+    // Each is tried in its own savepoint (kept state would spoil the next), as the signed-in person, never as master.
+    const tryKept = async (who: Who, kind: string, app: string | null, detail: unknown, rowOf: string) => {
+      await db.query('savepoint k1');
+      const n = await logCount();
+      try {
+        await change(who, kind, app, detail);
+        const line = await lastLine();
+        const row = await one('select left_at is not null as gone, role from foundation.members where id = $1', [rowOf]);
+        return { ok: true as const, logged: (await logCount()) === n + 1, line, row: row as Record<string, unknown> };
+      } catch (e) { return { ok: false as const, err: describeDbError(e) }; }
+      finally { await db.query('rollback to savepoint k1'); }
+    };
+    // (the plain Member leave is John's, above; here an Admin leaves)
+    const joanLeaves = await tryKept(joan, 'leave', null, {}, joanId);
+    E(`signed in, Joan (a foundation Admin) leaves through request_change('leave'): accepted, one log line, a former guest (${joanLeaves.ok ? `logged ${joanLeaves.logged}, gone ${joanLeaves.row?.gone}` : joanLeaves.err})`,
+      joanLeaves.ok && joanLeaves.logged && joanLeaves.row?.gone === true && joanLeaves.line.kind === 'leave');
+    const joanSteps = await tryKept(joan, 'set_role', 'foundation', { member: joanId, role: 'member' }, joanId);
+    E(`signed in, Joan steps herself down in the foundation (Admin to Member): accepted, logged, her members.role copy reads member (${joanSteps.ok ? `logged ${joanSteps.logged}, copy ${joanSteps.row?.role}` : joanSteps.err})`,
+      joanSteps.ok && joanSteps.logged && joanSteps.row?.role === 'member' && joanSteps.line.kind === 'set_role');
+    const handOver = await tryKept(owner, 'transfer_app_owner', 'foundation', { member: joanId }, joanId);
+    const handedCopy = handOver.ok ? handOver.row?.role : null;
+    E(`signed in, the platform owner hands the foundation to Joan through transfer_app_owner: accepted, logged, Joan's copy reads owner (${handOver.ok ? `logged ${handOver.logged}; copy ${handedCopy}` : handOver.err})`,
+      handOver.ok && handOver.logged && handedCopy === 'owner' && handOver.line.kind === 'transfer_app_owner');
+    const guardLeft = Number((await one(`select count(*) as n from pg_trigger where tgrelid = 'foundation.members'::regclass and tgname = 'members_guard' and not tgisinternal`)).n);
+    E(`VehicleComparo's old guard (members_guard) is gone from the guest list after 0008: request_change's own rules replace it (${guardLeft} left)`, guardLeft === 0);
+
     // The maintenance path (master, as the dashboard's table editor and the Mac scripts): add, rename, remove a guest with no square.
     let maint = '';
     await db.query('savepoint maint');

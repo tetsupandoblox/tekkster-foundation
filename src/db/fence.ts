@@ -682,6 +682,10 @@ export function fence(dir: string, policy: MigrationPolicy, ctx: PolicyContext =
     }
 
     // 6. Grants and revokes: only on what it owns; never role membership. (Default privileges: rule 2.)
+    // Known quirk (fails closed, by design): this scans the text with comments stripped but string literals kept, so the word
+    // "grant" or "revoke" inside a message ('... Revoke them ...') is read as a statement and refused. Reword the message
+    // rather than teach the fence to skip strings: a gate that ignores quoted text is one a migration could hide a real
+    // statement in (0008's self-check message was reworded for this, Task 11b).
     for (const [stmt] of withoutDefaults.matchAll(/\b(?:grant|revoke)\b[^;]*/gi)) {
       const on = stmt.match(/\bon\s+([\s\S]*?)\s+(?:to|from)\b/i);
       if (!on) { fail(`a role membership grant or revoke (roles are set up by hand, never by a migration): ${stmt.slice(0, 60)}`); continue; }

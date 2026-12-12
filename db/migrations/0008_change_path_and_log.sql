@@ -9,8 +9,10 @@
 --      Only that app's own database owner may call it, and only for that app.
 -- Who may raise whose power (Review Focus 1, 5): nobody raises their own role (stepping yourself DOWN to a lower role is
 -- allowed, the owner's Ruling NN of 12 Dec: it grants nothing and can't lock anyone out); App owner is never set or taken
--- away, only handed over; nobody gives or takes a role ranked at or above their own; manage_roles works only on roles ranked
--- below the caller's own (so a role can't add to itself); the platform owner counts as rank 100 in every app.
+-- away, only handed over; nobody gives a role ranked above their own, nor takes one from someone ranked above them; nobody
+-- gives a role (to themselves or anyone) that holds powers they don't hold in that app ("you can't give what you don't have",
+-- fix round 1: rank alone doesn't bound capabilities); manage_roles works only on roles ranked below the caller's own (so a
+-- role can't add to itself); the platform owner counts as rank 100 in every app.
 -- Every check here is written so that "unknown" (null) refuses: a condition that is null is never read as "allowed".
 -- Everything that writes the log, or reads who may do what, runs at READ COMMITTED only (see require_read_committed).
 -- SUNSET(leaving-supabase): the grants and revokes name Supabase's API roles anon, authenticated and service_role (register entry 6).
@@ -170,9 +172,12 @@ end $$;
 -- owner never steps down (they hand over: transfer_app_owner); nobody removes their own square here (leaving is "Leave the
 -- guest list"). Raising your own role, or moving it to one of the same rank, is refused. No capability is asked for this:
 -- stepping down grants nothing (apply_set_role skips manage_people for it).
--- Anyone else's square: never to or from App owner (that is handed over, §5.1); never a role ranked at or above your own,
--- and never someone whose current role is ranked at or above your own (Task 11b: "at" too, as new_role and role_capability
--- already did, so an Admin can't make or unmake a peer Admin).
+-- Anyone else's square: never to or from App owner (that is handed over, §5.1); never a role ranked above your own, and never
+-- someone whose current role is ranked above your own. (An Admin may therefore make or unmake a peer Admin: the approved
+-- design says "above"; Task 11b's "at or above" was put back in fix round 1.)
+-- For both (stepping down, or giving someone a role): the role's capabilities in the app must all be ones the caller holds
+-- there, because rank and capabilities are independent (a lower-ranked role can be ticked with more than a higher one).
+-- The App owner and the platform owner hold every capability, so they are unaffected. Taking a role away (null) is not asked.
 create or replace function foundation.put_square(p_app text, p_member uuid, p_role text, p_me uuid)
 returns void language plpgsql set search_path = '' as $$
 declare
@@ -180,6 +185,7 @@ declare
   now_role text;
   now_rank integer;
   new_rank integer;
+  lacking text;
 begin
   perform foundation.require_current_guest(p_member);
   if p_me is null then
@@ -213,9 +219,19 @@ begin
       raise exception using errcode = '42501',
         message = 'Not allowed: the App owner is handed over, never set or taken away (transfer_app_owner, by the App owner of ' || p_app || ' or the platform owner).';
     end if;
-    if coalesce(new_rank, 0) >= mine or coalesce(now_rank, 0) >= mine then
+    if coalesce(new_rank, 0) > mine or coalesce(now_rank, 0) > mine then
       raise exception using errcode = '42501',
-        message = 'Not allowed: that role is ranked at or above your own in ' || p_app || ' (manage_people gives and takes only roles ranked below your own).';
+        message = 'Not allowed: that role is ranked above your own in ' || p_app || ' (manage_people gives and takes roles up to your own rank).';
+    end if;
+  end if;
+  -- You can't give what you don't have: every capability the new role holds in this app must be one the caller holds.
+  if p_role is not null then
+    select string_agg(rc.capability, ', ' order by rc.capability) into lacking
+      from foundation.role_capabilities rc
+     where rc.app = p_app and rc.role = p_role and not coalesce(foundation.can(p_app, rc.capability), false);
+    if lacking is not null then
+      raise exception using errcode = '42501',
+        message = 'Not allowed: that role has powers you don''t have in ' || p_app || ' (' || lacking || '). You can only give a role whose powers you hold yourself.';
     end if;
   end if;
   if p_role is null then
@@ -652,6 +668,14 @@ update foundation.apps set public_objects = public_objects || array['request_cha
 drop policy if exists members_insert on foundation.members;
 drop policy if exists members_update on foundation.members;
 drop policy if exists members_delete on foundation.members;
+-- VehicleComparo's guard trigger (its 0006_hardening.sql:57, rules in 0008_owner_role.sql, null-safe in 0016) rode the table
+-- over to foundation.members. Its rules a-c fire for whoever is signed in, and inside request_change that is the caller, so
+-- live it refuses: any guest leaving ("you can't remove or demote yourself"), the platform owner handing the foundation
+-- over, and an Admin stepping themselves down in the foundation. request_change's own rules now cover what it policed (the
+-- App owner hands over first, the last App owner never goes, ranks bound who gives what), and direct writes are revoked just
+-- above: an app may not police the foundation's table. The trigger belongs to the table, so the table's owner drops it; its
+-- function stays VehicleComparo's, untouched. A fresh database never had it: hence "if exists".
+drop trigger if exists members_guard on foundation.members;
 revoke insert, update, delete, truncate, references, trigger on foundation.members from public, anon, authenticated;
 revoke insert, update, delete, truncate, references, trigger on public.members from public, anon, authenticated;
 -- A revoke takes back only what this owner granted. If anyone else ever granted one of these rights, stop here, with
