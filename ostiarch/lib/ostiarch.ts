@@ -15,3 +15,4 @@ export const log = async (maxRows?: number) => (await mine()).log(maxRows);
 export const myAccount = async () => (await mine()).myAccount();
 export const requestChange = async (kind: string, app: string | null, detail: Record<string, unknown>) =>
   (await mine()).requestChange(kind, app, detail);
+export const logCheck = async () => (await mine()).logCheck();

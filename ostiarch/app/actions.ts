@@ -31,3 +31,29 @@ export async function whitelist(app: string, email: string, name: string, role: 
   revalidatePath("/");
   return { error: null, done: true };
 }
+
+// Tick or untick one capability on a role. kind "role_capability" {role, capability, on}. Never the App owner's column (the database refuses it too).
+export async function setCapability(app: string, role: string, capability: string, on: boolean): Promise<ChangeState> {
+  try { await requestChange("role_capability", app, { role, capability, on }); }
+  catch (e) { return fail(e); }
+  revalidatePath("/apps");
+  return { error: null, done: true };
+}
+
+// Add a role to an app. kind "new_role" {role, label, rank}.
+export async function newRole(app: string, role: string, label: string, rank: number): Promise<ChangeState> {
+  try { await requestChange("new_role", app, { role, label, rank }); }
+  catch (e) { return fail(e); }
+  revalidatePath("/apps");
+  revalidatePath("/");
+  return { error: null, done: true };
+}
+
+// Add an app to the foundation (platform owner only; the database decides). kind "add_app" {id, name, address}.
+export async function addApp(id: string, name: string, address: string): Promise<ChangeState> {
+  try { await requestChange("add_app", null, { id, name, address: address.trim() === "" ? null : address.trim() }); }
+  catch (e) { return fail(e); }
+  revalidatePath("/apps");
+  revalidatePath("/");
+  return { error: null, done: true };
+}

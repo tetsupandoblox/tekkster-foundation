@@ -35,6 +35,8 @@ export function doorways(supabase: Pick<SupabaseClient, 'rpc'>) {
     apps: async () => (await call<AppRow[]>('ostiarch_apps', {})) ?? [],
     appRoles: async (app: string) => (await call<AppRoleRow[]>('ostiarch_app_roles', { app })) ?? [],
     log: async (maxRows?: number) => (await call<LogRow[]>('ostiarch_log', maxRows === undefined ? {} : { max_rows: maxRows })) ?? [],
+    // One row for the platform owner, none for anyone else (so null). The database decides who is asking.
+    logCheck: async () => ((await call<{ ok: boolean; checked: number | string }[]>('log_check', {})) ?? [])[0] ?? null,
     myAccount: async () => call<MyAccount>('my_account', {}),
     requestChange: async (kind: string, app: string | null, detail: Record<string, unknown>) =>
       (await call<number>('request_change', { kind, app, detail })) as number,

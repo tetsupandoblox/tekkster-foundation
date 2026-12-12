@@ -5,8 +5,8 @@ import { usePathname } from "next/navigation";
 // ready: false until that tab's page exists (later tasks flip them).
 const TABS = [
   { href: "/", label: "Grid", ready: true },
-  { href: "/apps", label: "Apps", ready: false },
-  { href: "/log", label: "Log", ready: false },
+  { href: "/apps", label: "Apps", ready: true },
+  { href: "/log", label: "Log", ready: true },
   { href: "/account", label: "My account", ready: true },
 ];
 

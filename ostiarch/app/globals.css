@@ -48,3 +48,10 @@ details.colfilter summary:focus-visible { outline: 2px solid var(--accent); outl
 .colfilter-list button.link { justify-self: start; }
 label.datefilter { display: grid; gap: 0.15rem; font-size: 0.85rem; color: var(--muted); }
 table.people thead tr.filters th:has(details[open]) { z-index: 5; }
+.appsplit { display: grid; grid-template-columns: 14rem 1fr; gap: 2rem; align-items: start; }
+nav.applist { display: grid; gap: 0.5rem; }
+nav.applist a[aria-current="true"] { font-weight: 600; border-bottom: 2px solid var(--ink); }
+table.caps { width: auto; margin-bottom: 1rem; }
+table.caps caption { text-align: left; padding-bottom: 0.5rem; }
+table.caps td.tick { text-align: center; }
+table.caps input[type="checkbox"] { width: 1.1rem; height: 1.1rem; }

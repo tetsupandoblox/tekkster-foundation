@@ -1,0 +1,56 @@
+"use client";
+import { useState, useTransition } from "react";
+import { setCapability } from "@/app/actions";
+import type { AppRoleRow } from "@/lib/ostiarch-core";
+
+// Capabilities down, roles across; a tick means granted. Editable only when the database says this person may manage roles
+// (hiding the boxes is a convenience: the database refuses anyway and its words are shown). The App owner column never changes.
+export default function CapabilityTable(props: { appId: string; rows: AppRoleRow[]; canEdit: boolean }) {
+  const { appId, rows, canEdit } = props;
+  const [error, setError] = useState<string | null>(null);
+  const [pending, start] = useTransition();
+  const roles: { role: string; label: string }[] = [];
+  const caps: { capability: string; label: string }[] = [];
+  const granted = new Set<string>();
+  for (const r of rows) {
+    if (!roles.some((x) => x.role === r.role)) roles.push({ role: r.role, label: r.label });
+    if (!caps.some((x) => x.capability === r.capability)) caps.push({ capability: r.capability, label: r.capability_label });
+    if (r.granted) granted.add(`${r.role}:${r.capability}`);
+  }
+  const toggle = (role: string, capability: string, on: boolean) =>
+    start(async () => {
+      const res = await setCapability(appId, role, capability, on);
+      setError(res.error);
+    });
+  return (
+    <>
+      <table className="caps">
+        <caption className="muted">{canEdit ? "Tick a box to give that role the capability. The App owner always holds every capability." : "You can see these, but only the App owner changes them."}</caption>
+        <thead>
+          <tr><th scope="col">Capability</th>{roles.map((r) => <th key={r.role} scope="col">{r.label}</th>)}</tr>
+        </thead>
+        <tbody>
+          {caps.map((c) => (
+            <tr key={c.capability}>
+              <th scope="row">{c.label}<br /><span className="muted">{c.capability}</span></th>
+              {roles.map((r) => {
+                const on = granted.has(`${r.role}:${c.capability}`);
+                const fixed = r.role === "app_owner";
+                return (
+                  <td key={r.role} className="tick">
+                    {canEdit && !fixed ? (
+                      <input type="checkbox" checked={on} disabled={pending} aria-label={`${r.label}: ${c.label}`} onChange={(e) => toggle(r.role, c.capability, e.target.checked)} />
+                    ) : (
+                      <span aria-label={`${r.label}: ${c.label}: ${on ? "granted" : "not granted"}`}>{on ? "✔" : "·"}</span>
+                    )}
+                  </td>
+                );
+              })}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {error && <p className="error" role="alert">{error}</p>}
+    </>
+  );
+}

@@ -9,8 +9,8 @@
 
 export const PUBLIC_PATHS = ['/login', '/auth/callback', '/privacy'] as const;
 
-// The routes behind the door. Later tasks add theirs (/apps, /log, ...); the route check goes red until they do.
-export const DOOR_ROUTES = ['/', '/account', '/not-invited', '/auth/signout'] as const;
+// The routes behind the door. Later tasks add theirs; the route check goes red until they do.
+export const DOOR_ROUTES = ['/', '/account', '/apps', '/log', '/not-invited', '/auth/signout'] as const;
 
 export type DoorInput = { path: string; signedIn: boolean; isGuest: boolean; hasApps?: boolean };
 export type DoorDecision = { action: 'allow' } | { action: 'redirect'; to: string };
