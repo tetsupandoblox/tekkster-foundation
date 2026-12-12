@@ -6,6 +6,7 @@ import LoginButton from "./LoginButton";
 const REASONS: Record<string, string> = {
   "guest-list": "Sign-in was refused because this Google account isn't on the guest list.",
   failed: "Google sign-in didn't complete. Try again; if it keeps happening, tell the person who invited you.",
+  left: "You've left the guest list. Your roles are removed. To come back, ask to be invited again.",
   other: "Sign-in was refused before it finished. If you were invited, tell the person who invited you.",
 };
 

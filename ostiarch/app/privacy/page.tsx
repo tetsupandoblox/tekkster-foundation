@@ -12,7 +12,7 @@ export default function PrivacyPage() {
         <li><strong>Your name and roles</strong> are seen by the people who manage the apps you use.</li>
       </ul>
       <h2>The log</h2>
-      <p>Every change to the guest list or to a role is written to a log: who did it, what, to whom, and when. The log chains each line to the one before, so a line cannot be quietly altered. It never records anyone&apos;s email. If you leave, your name in the log becomes &quot;Former guest&quot;.</p>
+      <p>Every change to the guest list or to a role is written to a log: who did it, what, to whom, and when. The log chains each line to the one before, so a line cannot be quietly altered. When a line has an email entry, the database removes it from what you see unless you are allowed to see that person&apos;s email (the same people as above). If you leave, your name in the log becomes &quot;Former guest&quot;.</p>
       <h2>Keys</h2>
       <p>Ostiarch holds no secret keys and no database address. It acts only as the person signed in, and the database decides what that person may do.</p>
       <h2>Leaving</h2>

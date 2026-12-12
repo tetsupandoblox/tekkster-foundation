@@ -29,3 +29,7 @@ export function decide({ path, signedIn, isGuest, hasApps }: DoorInput): DoorDec
   if (path === '/' && !hasApps) return to('/account'); // no apps to manage: start at My account
   return allow;
 }
+
+// How a redirect is sent. A page address (GET/HEAD) is sent with the default 307. Anything else, such as a signed-out
+// POST to /auth/signout, gets 303 so the browser follows it with a GET and never re-sends the POST to /login.
+export const redirectStatus = (method: string): 303 | 307 => (method === 'GET' || method === 'HEAD' ? 307 : 303);

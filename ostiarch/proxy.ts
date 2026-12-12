@@ -1,10 +1,10 @@
 // The door. Runs before every page request. The decision itself lives in lib/door.ts (pure, tested);
 // this file only asks the foundation who is there and carries out the answer.
 // A convenience, not the lock: pages re-check, and the database's own rules are the real lock.
-import type { NextRequest } from "next/server";
+import { NextResponse, type NextRequest } from "next/server";
 import { proxySession } from "tekkster-foundation/proxy";
 import { memberFor } from "tekkster-foundation/member";
-import { decide } from "@/lib/door";
+import { decide, redirectStatus } from "@/lib/door";
 
 export async function proxy(request: NextRequest) {
   // A fresh sign-in-aware client per request, with the shared cookie for every tekkster.works app.
@@ -24,7 +24,10 @@ export async function proxy(request: NextRequest) {
   }
 
   const verdict = decide({ path, signedIn, isGuest, hasApps });
-  return verdict.action === "redirect" ? session.redirect(verdict.to) : session.next();
+  if (verdict.action !== "redirect") return session.next();
+  const redirect = session.redirect(verdict.to); // carries any refreshed sign-in cookies in its headers
+  // A non-GET (a signed-out POST to /auth/signout) must be answered 303, or the browser re-sends the POST to /login.
+  return redirectStatus(request.method) === 303 ? new NextResponse(null, { status: 303, headers: redirect.headers }) : redirect;
 }
 
 export const config = {

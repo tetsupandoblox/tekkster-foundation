@@ -1,10 +1,10 @@
 // The route-gate and no-keys checks of ostiarch/scripts, proven on small made-up app folders.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, cpSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
-import { checkRouteGate, checkNoKeys } from '../ostiarch/scripts/gate-check.ts';
+import { checkRouteGate, checkNoKeys, checkFoundationCopyFresh } from '../ostiarch/scripts/gate-check.ts';
 import { PUBLIC_PATHS, DOOR_ROUTES } from '../ostiarch/lib/door.ts';
 
 const PROXY = `import { proxySession } from "tekkster-foundation/proxy";
@@ -46,4 +46,59 @@ test('no keys: red for each forbidden word, but node_modules is not read', () =>
     mkdirSync(join(root, 'node_modules/x'), { recursive: true }); writeFileSync(join(root, 'node_modules/x/i.js'), 'SERVICE_' + 'ROLE');
     try { const r = checkNoKeys(root); assert.ok(!r.ok, w); assert.equal(r.lines.filter((l) => l.startsWith('❌')).length, 1, w); } finally { rmSync(root, { recursive: true }); }
   }
+});
+
+// M4: route kinds the check could not see before.
+const withExtra = (extra: (root: string) => void) => { const root = app(all); extra(root); return root; };
+const put = (root: string, rel: string) => { mkdirSync(dirname(join(root, rel)), { recursive: true }); writeFileSync(join(root, rel), 'export {}\n'); };
+test('route gate: red for a .js / .jsx / .mjs route file nobody listed', () => {
+  for (const f of ['app/hidden/page.jsx', 'app/hidden/page.js', 'app/hidden/route.js', 'app/hidden/route.mjs']) {
+    const root = withExtra((r) => put(r, f)); try { const r = checkRouteGate(root); assert.ok(!r.ok, f); assert.match(r.lines.join('\n'), /❌.*\/hidden/, f); } finally { rmSync(root, { recursive: true }); }
+  }
+});
+test('route gate: red on @slot and (.) (..) (...) intercepting folders, naming the folder', () => {
+  for (const f of ['app/@modal/page.tsx', 'app/account/@side/page.tsx', 'app/(.)photo/page.tsx', 'app/account/(..)login/page.tsx', 'app/(...)x/page.tsx']) {
+    const root = withExtra((r) => put(r, f)); try { const r = checkRouteGate(root); assert.ok(!r.ok, f); assert.match(r.lines.join('\n'), /❌ app\/\S*(@|\()/, f); } finally { rmSync(root, { recursive: true }); }
+  }
+});
+test('route gate: red on a pages/ directory or a middleware file, and an ordinary (group) folder stays green', () => {
+  for (const f of ['pages/index.tsx', 'src/pages/x.js', 'middleware.ts', 'src/middleware.js']) {
+    const root = withExtra((r) => put(r, f)); try { const r = checkRouteGate(root); assert.ok(!r.ok, f); } finally { rmSync(root, { recursive: true }); }
+  }
+  const root = app(all); put(root, 'app/(site)/extra/page.tsx');
+  try { const r = checkRouteGate(root); assert.match(r.lines.join('\n'), /❌ \/extra has a page/); } finally { rmSync(root, { recursive: true }); }
+});
+
+// I1: the installed copy must match the folder above.
+function repo() {
+  const top = mkdtempSync(join(tmpdir(), 'ostiarch-fresh-'));
+  for (const [rel, text] of [['src/a.ts', 'A1'], ['src/sub/b.ts', 'B1'], ['db/migrations/0001.sql', 'M1']]) { mkdirSync(dirname(join(top, rel)), { recursive: true }); writeFileSync(join(top, rel), text); }
+  const root = join(top, 'ostiarch'); mkdirSync(root);
+  const inst = join(root, 'node_modules/tekkster-foundation'); mkdirSync(inst, { recursive: true });
+  cpSync(join(top, 'src'), join(inst, 'src'), { recursive: true }); cpSync(join(top, 'db'), join(inst, 'db'), { recursive: true });
+  return { top, root, inst };
+}
+test('fresh copy: green with a count when src/ and db/ match', () => {
+  const { top, root } = repo(); try { const r = checkFoundationCopyFresh(root); assert.ok(r.ok, r.lines.join('\n')); assert.match(r.lines.join('\n'), /✅ 3 files/); } finally { rmSync(top, { recursive: true }); }
+});
+test('fresh copy: red, naming the file and "run npm install in ostiarch/", for a changed, new or deleted file', () => {
+  const edits: [string, (t: string, i: string) => void][] = [
+    ['changed', (t) => writeFileSync(join(t, 'src/sub/b.ts'), 'B2')],
+    ['new above', (t) => writeFileSync(join(t, 'db/new.sql'), 'x')],
+    ['deleted above', (t) => rmSync(join(t, 'src/a.ts'))],
+    ['stale in db', (t) => writeFileSync(join(t, 'db/migrations/0001.sql'), 'M2')],
+    ['edited copy', (_t, i) => writeFileSync(join(i, 'src/a.ts'), 'A9')],
+  ];
+  for (const [what, edit] of edits) {
+    const { top, root, inst } = repo(); edit(top, inst);
+    try { const r = checkFoundationCopyFresh(root); assert.ok(!r.ok, what); assert.match(r.lines.join('\n'), /❌ \S+\.(ts|sql) .*run npm install in ostiarch\//, what); } finally { rmSync(top, { recursive: true }); }
+  }
+});
+test('fresh copy: red when nothing is installed', () => {
+  const { top, root, inst } = repo(); rmSync(inst, { recursive: true });
+  try { const r = checkFoundationCopyFresh(root); assert.ok(!r.ok); assert.match(r.lines.join('\n'), /run npm install in ostiarch\//); } finally { rmSync(top, { recursive: true }); }
+});
+test('fresh copy: green "skipped" outside the foundation repo (no ../src)', () => {
+  const top = mkdtempSync(join(tmpdir(), 'ostiarch-alone-')); const root = join(top, 'ostiarch'); mkdirSync(root);
+  try { const r = checkFoundationCopyFresh(root); assert.ok(r.ok); assert.match(r.lines.join('\n'), /✅ skipped: not inside the foundation repo/); } finally { rmSync(top, { recursive: true }); }
 });

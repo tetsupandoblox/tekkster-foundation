@@ -1,9 +1,8 @@
-import { NextResponse } from "next/server";
 import { createServerSupabase } from "tekkster-foundation/supabase/server";
+import { handleSignOut } from "@/lib/signout-core";
 
-// Sign out (a button posts here), then back to the login page. 303 turns the POST into a GET.
+// Sign out (a button posts here), then back to the login page. POST only: a link preview or prefetch (a GET)
+// gets 405 and signs no one out. The rules live in lib/signout-core.ts (same-origin only, this browser only).
 export async function POST(request: Request) {
-  const supabase = await createServerSupabase();
-  await supabase.auth.signOut();
-  return NextResponse.redirect(new URL("/login", request.url), 303);
+  return handleSignOut(request, async () => (await createServerSupabase()).auth.signOut({ scope: "local" }));
 }

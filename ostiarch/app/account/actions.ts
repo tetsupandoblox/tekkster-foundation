@@ -14,6 +14,13 @@ export async function leaveAccount(): Promise<LeaveState> {
     if (e instanceof OstiarchError) return { error: e.message };
     return { error: "Something went wrong. Nothing was changed." };
   }
-  await (await createServerSupabase()).auth.signOut();
-  redirect("/login");
+  // The person HAS left. If signing out then fails (a network blip), that must not look like a failure:
+  // try once more to clear this browser's session, and either way show "You've left the guest list".
+  // (Leaving already removed their access; the door sends a non-guest away from every page but /not-invited.)
+  try {
+    await (await createServerSupabase()).auth.signOut({ scope: "local" });
+  } catch {
+    try { await (await createServerSupabase()).auth.signOut({ scope: "local" }); } catch { /* nothing more to clear */ }
+  }
+  redirect("/login?reason=left");
 }

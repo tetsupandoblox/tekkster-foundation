@@ -1,12 +1,13 @@
 // Ostiarch's checks: run with `npx tsx scripts/check.ts` from ostiarch/. Red (exit 1) if any line is red.
 //   1. every route is on the public list or behind the door  2. no file asks the sign-in system who is asking
 //   3. no service key and no database address anywhere  4. the types are clean (tsc --noEmit)
+//   5. the installed foundation copy matches the foundation folder above (so 1-4 ran against current code)
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { checkAuthStaysInFoundation } from 'tekkster-foundation/checks';
-import { checkNoKeys, checkRouteGate, type Result } from './gate-check.ts';
+import { checkFoundationCopyFresh, checkNoKeys, checkRouteGate, type Result } from './gate-check.ts';
 
 const root = resolve(import.meta.dirname, '..');
 
@@ -28,7 +29,7 @@ function types(): Result {
   }
 }
 
-const results = [checkRouteGate(root), authCheck(), checkNoKeys(root), types()];
+const results = [checkRouteGate(root), authCheck(), checkNoKeys(root), checkFoundationCopyFresh(root), types()];
 for (const r of results) {
   console.log(`\n${r.ok ? '✅' : '❌'} ${r.name}`);
   for (const l of r.lines) console.log(`   ${l}`);
