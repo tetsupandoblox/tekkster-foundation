@@ -1,5 +1,5 @@
 "use client";
-import { useState, useTransition } from "react";
+import { useEffect, useId, useRef, useState, useTransition } from "react";
 import { setRole } from "@/app/actions";
 import type { Role } from "./PeopleGrid";
 import { squareTitle, type GridRow } from "@/lib/grid";
@@ -18,13 +18,28 @@ export default function SquarePanel(props: {
     const res = await setRole(appId, person.memberId, role);
     if (res.error) setError(res.error); else onClose();
   });
+  const titleId = useId();
+  const panel = useRef<HTMLElement>(null);
+  const first = useRef<HTMLSelectElement>(null);
+  // Focus moves in when the panel opens (the role picker, the first control).
+  useEffect(() => { first.current?.focus(); }, []);
+  // Escape closes (unless a save is running); Tab stays inside the panel while it is open.
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === "Escape" && !pending) { e.stopPropagation(); onClose(); return; }
+    if (e.key !== "Tab" || !panel.current) return;
+    const items = [...panel.current.querySelectorAll<HTMLElement>("select, button")].filter((el) => !(el as HTMLButtonElement).disabled);
+    if (items.length === 0) return;
+    const [a, z] = [items[0], items[items.length - 1]];
+    if (e.shiftKey && document.activeElement === a) { e.preventDefault(); z.focus(); }
+    else if (!e.shiftKey && document.activeElement === z) { e.preventDefault(); a.focus(); }
+  };
   const offered = roles.filter((r) => r.role !== "app_owner" || r.role === current?.role);
   return (
-    <aside className="panel" role="dialog" aria-label={`${person.name} in ${appName}`}>
-      <h2>{person.name} in {appName}</h2>
+    <aside ref={panel} className="panel" role="dialog" aria-modal="true" aria-labelledby={titleId} onKeyDown={onKeyDown}>
+      <h2 id={titleId}>{person.name} in {appName}</h2>
       <p className="muted">{current ? squareTitle(current) : "No role yet."}</p>
       <label>Role{" "}
-        <select value={choice} onChange={(e) => setChoice(e.target.value)} disabled={pending}>
+        <select ref={first} value={choice} onChange={(e) => setChoice(e.target.value)} disabled={pending}>
           {!current && <option value="" disabled>Choose a role…</option>}
           {offered.map((r) => <option key={r.role} value={r.role}>{r.label}</option>)}
         </select>

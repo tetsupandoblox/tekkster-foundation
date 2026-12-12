@@ -24,13 +24,14 @@ th, td { text-align: left; padding: 0.4rem 0.75rem 0.4rem 0; border-bottom: 1px 
 form.inline { display: inline; }
 main.wide { max-width: none; }
 .toolbar { margin-bottom: 0.75rem; }
-.gridwrap { overflow: auto; max-height: calc(100vh - 11rem); border: 1px solid var(--line); }
+.gridwrap { --head-h: 2.4rem; overflow: auto; max-height: calc(100vh - 11rem); border: 1px solid var(--line); }
 table.people { width: max-content; min-width: 100%; border-collapse: separate; border-spacing: 0; }
 table.people th, table.people td { padding: 0.4rem 0.75rem; border-bottom: 1px solid var(--line); background: var(--bg); }
-table.people thead tr:first-child th { position: sticky; top: 0; z-index: 2; }
-table.people thead tr.filters th { position: sticky; top: 2.4rem; z-index: 2; font-weight: 400; }
+table.people thead tr:first-child th { position: sticky; top: 0; z-index: 2; height: var(--head-h); white-space: nowrap; }
+table.people thead tr.filters th { position: sticky; top: var(--head-h); z-index: 2; font-weight: 400; }
+table.people thead tr:first-child th button.link { display: block; max-width: 14rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 table.people .person { position: sticky; left: 0; z-index: 1; min-width: 14rem; border-right: 1px solid var(--line); }
-table.people thead .person { z-index: 3; }
+table.people thead tr:first-child th.person, table.people thead tr.filters th.person { z-index: 3; }
 table.people tr.nosquares th, table.people tr.nosquares td { background: #fff4c2; }
 table.people select, table.people input { font: inherit; max-width: 100%; }
 button.link { border: 0; padding: 0; background: none; font-weight: 600; }
@@ -40,3 +41,10 @@ aside.panel { position: fixed; right: 1.5rem; bottom: 1.5rem; width: 22rem; max-
 aside.panel h2 { margin-top: 0; }
 form.whitelist { display: grid; gap: 0.5rem; max-width: 24rem; padding: 0.75rem; border: 1px solid var(--line); }
 form.whitelist label { display: grid; gap: 0.15rem; }
+details.colfilter { position: relative; min-width: 6rem; }
+details.colfilter summary { cursor: pointer; padding: 0.25rem 0.5rem; border: 1px solid var(--line); border-radius: 4px; }
+details.colfilter summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.colfilter-list { position: absolute; z-index: 4; top: 100%; left: 0; display: grid; gap: 0.25rem; min-width: 11rem; padding: 0.5rem 0.75rem; background: var(--bg); border: 1px solid var(--ink); border-radius: 4px; box-shadow: 0 2px 12px rgba(0,0,0,0.2); }
+.colfilter-list button.link { justify-self: start; }
+label.datefilter { display: grid; gap: 0.15rem; font-size: 0.85rem; color: var(--muted); }
+table.people thead tr.filters th:has(details[open]) { z-index: 5; }

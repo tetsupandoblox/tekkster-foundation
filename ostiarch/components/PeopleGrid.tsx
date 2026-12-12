@@ -1,6 +1,7 @@
 "use client";
-import { useMemo, useState } from "react";
-import { squareTitle, viewRows, type GridRow, type GridView } from "@/lib/grid";
+import { useMemo, useRef, useState } from "react";
+import { squareTitle, viewRows, type GridRow, type GridView, type RoleRanks } from "@/lib/grid";
+import ColumnFilter from "./ColumnFilter";
 import SquarePanel from "./SquarePanel";
 import WhitelistForm from "./WhitelistForm";
 
@@ -9,11 +10,11 @@ export type AppCol = { id: string; name: string };
 
 // People down the side, apps across the top. Sort and filter state lives here, in the page only
 // (nothing goes into the address bar or storage, so no name or email can leak that way).
-export default function PeopleGrid(props: { rows: GridRow[]; apps: AppCol[]; rolesByApp: Record<string, Role[]> }) {
-  const { rows, apps, rolesByApp } = props;
+export default function PeopleGrid(props: { rows: GridRow[]; apps: AppCol[]; rolesByApp: Record<string, Role[]>; ranks: RoleRanks }) {
+  const { rows, apps, rolesByApp, ranks } = props;
   const [view, setView] = useState<GridView>({ sort: { column: "name", dir: "asc" }, filters: {} });
   const [picked, setPicked] = useState<{ memberId: string; appId: string } | null>(null);
-  const shown = useMemo(() => viewRows(rows, view), [rows, view]);
+  const shown = useMemo(() => viewRows(rows, view, ranks), [rows, view, ranks]);
   const setFilters = (f: Partial<GridView["filters"]>) => setView((v) => ({ ...v, filters: { ...v.filters, ...f } }));
   const sortBy = (column: string) => setView((v) => ({ ...v, sort: { column, dir: v.sort.column === column && v.sort.dir === "asc" ? "desc" : "asc" } }));
   const arrow = (c: string) => (view.sort.column === c ? (view.sort.dir === "asc" ? " ▲" : " ▼") : "");
@@ -22,6 +23,15 @@ export default function PeopleGrid(props: { rows: GridRow[]; apps: AppCol[]; rol
   // Person filter: one menu with the three choices; "name contains" has its own box.
   const personMode = view.filters.noRoles ? "none" : view.filters.hasRoleIn ? `in:${view.filters.hasRoleIn}` : "all";
   const onPersonMode = (v: string) => setFilters({ noRoles: v === "none" || undefined, hasRoleIn: v.startsWith("in:") ? v.slice(3) : undefined });
+
+  // The square that opened the panel gets focus back when the panel closes.
+  const opener = useRef<HTMLElement | null>(null);
+  const closePanel = () => {
+    setPicked(null);
+    const el = opener.current;
+    opener.current = null;
+    if (el?.isConnected) requestAnimationFrame(() => el.focus());
+  };
 
   const panelPerson = picked && rows.find((r) => r.memberId === picked.memberId);
   const panelApp = picked && apps.find((a) => a.id === picked.appId);
@@ -38,7 +48,7 @@ export default function PeopleGrid(props: { rows: GridRow[]; apps: AppCol[]; rol
             <tr>
               <th className="person" aria-sort={ariaSort("name")}><button className="link" onClick={() => sortBy("name")}>Person{arrow("name")}</button></th>
               {apps.map((a) => (
-                <th key={a.id} aria-sort={ariaSort(a.id)}><button className="link" onClick={() => sortBy(a.id)}>{a.name}{arrow(a.id)}</button></th>
+                <th key={a.id} aria-sort={ariaSort(a.id)}><button className="link" title={a.name} onClick={() => sortBy(a.id)}>{a.name}{arrow(a.id)}</button></th>
               ))}
               <th aria-sort={ariaSort("whitelisted")}><button className="link" onClick={() => sortBy("whitelisted")}>Whitelisted{arrow("whitelisted")}</button></th>
             </tr>
@@ -53,14 +63,14 @@ export default function PeopleGrid(props: { rows: GridRow[]; apps: AppCol[]; rol
               </th>
               {apps.map((a) => (
                 <th key={a.id}>
-                  <select aria-label={`${a.name}: role`} value={view.filters.byColumn?.[a.id]?.[0] ?? ""}
-                    onChange={(e) => setFilters({ byColumn: { ...view.filters.byColumn, [a.id]: e.target.value ? [e.target.value] : [] } })}>
-                    <option value="">Any role</option>
-                    {(rolesByApp[a.id] ?? []).map((r) => <option key={r.role} value={r.role}>{r.label}</option>)}
-                  </select>
+                  <ColumnFilter appName={a.name} roles={rolesByApp[a.id] ?? []} chosen={view.filters.byColumn?.[a.id] ?? []}
+                    onChange={(chosen) => setFilters({ byColumn: { ...view.filters.byColumn, [a.id]: chosen } })} />
                 </th>
               ))}
-              <th />
+              <th>
+                <label className="datefilter">on or after <input type="date" aria-label="Whitelisted on or after" value={view.filters.whitelistedFrom ?? ""}
+                  onChange={(e) => setFilters({ whitelistedFrom: e.target.value || undefined })} /></label>
+              </th>
             </tr>
           </thead>
           <tbody>
@@ -76,7 +86,7 @@ export default function PeopleGrid(props: { rows: GridRow[]; apps: AppCol[]; rol
                     <td key={a.id}>
                       <button className="square" title={s ? squareTitle(s) : undefined}
                         aria-label={s ? `${r.name}, ${a.name}: ${squareTitle(s)}` : `${r.name}, ${a.name}: no role. Give a role`}
-                        onClick={() => setPicked({ memberId: r.memberId, appId: a.id })}>
+                        onClick={(e) => { opener.current = e.currentTarget; setPicked({ memberId: r.memberId, appId: a.id }); }}>
                         {s ? s.label : "·"}
                       </button>
                     </td>
@@ -91,7 +101,7 @@ export default function PeopleGrid(props: { rows: GridRow[]; apps: AppCol[]; rol
       </div>
       {panelPerson && panelApp && (
         <SquarePanel key={`${picked.memberId}:${picked.appId}`} person={panelPerson} appId={panelApp.id} appName={panelApp.name}
-          roles={rolesByApp[panelApp.id] ?? []} onClose={() => setPicked(null)} />
+          roles={rolesByApp[panelApp.id] ?? []} onClose={closePanel} />
       )}
     </>
   );

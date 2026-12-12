@@ -2,6 +2,7 @@
 // Everything shown is decided by the database for whoever is asking; this page only lays it out.
 import { OstiarchError, appRoles, apps, grid } from "@/lib/ostiarch";
 import { toGridRows } from "@/lib/grid";
+import type { RoleRanks } from "@/lib/grid";
 import PeopleGrid, { type Role } from "@/components/PeopleGrid";
 
 export const metadata = { title: "Grid - Ostiarch" };
@@ -12,14 +13,16 @@ export default async function GridPage() {
     const [raw, appList] = await Promise.all([grid(), apps()]);
     const roleLists = await Promise.all(appList.map((a) => appRoles(a.id)));
     const rolesByApp: Record<string, Role[]> = {};
+    const ranks: RoleRanks = {};
     appList.forEach((a, i) => {
+      ranks[a.id] = Object.fromEntries(roleLists[i].map((r) => [r.role, r.rank]));
       const seen = new Set<string>();
       rolesByApp[a.id] = roleLists[i].flatMap((r) => (seen.has(r.role) ? [] : (seen.add(r.role), [{ role: r.role, label: r.label }])));
     });
     return (
       <main className="wide">
         <h1>Grid</h1>
-        <PeopleGrid rows={toGridRows(raw)} apps={appList.map((a) => ({ id: a.id, name: a.name }))} rolesByApp={rolesByApp} />
+        <PeopleGrid rows={toGridRows(raw)} apps={appList.map((a) => ({ id: a.id, name: a.name }))} rolesByApp={rolesByApp} ranks={ranks} />
       </main>
     );
   } catch (e) {

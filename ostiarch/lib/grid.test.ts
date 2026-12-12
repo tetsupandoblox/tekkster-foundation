@@ -1,7 +1,7 @@
 // Tests for the grid's pure functions. Made-up people only; no email is written literally (built at run time).
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { squareTitle, toGridRows, viewRows, type GridView } from './grid.ts';
+import { NO_ROLE, squareTitle, toGridRows, viewRows, type GridView } from './grid.ts';
 import type { GridRow as Raw } from './ostiarch-core.ts';
 
 const mail = (who: string) => `${who}@example${'.'}invalid`;
@@ -47,9 +47,36 @@ test('sort by Whitelisted, both directions', () => {
   assert.deepEqual(names(viewRows(rows, view({}, { column: 'whitelisted', dir: 'desc' }))), ['joan anderson', 'Jane Doe', 'John Smith']);
 });
 
-test('sort by an app column: by role label, people without a square last in both directions', () => {
-  assert.deepEqual(names(viewRows(rows, view({}, { column: 'vc', dir: 'asc' }))), ['Jane Doe', 'John Smith', 'joan anderson']);
-  assert.deepEqual(names(viewRows(rows, view({}, { column: 'vc', dir: 'desc' }))), ['John Smith', 'Jane Doe', 'joan anderson']);
+
+// Ranks as the page builds them from each app's role list: higher rank = more power (owner 90, admin 50, member 10).
+const ranks = { vc: { app_owner: 90, admin: 50, member: 10 }, pp: { admin: 50, member: 10 } };
+const sqr = (id: string, name: string, app: string, role: string, label: string) => sq(id, name, app, role, label);
+const ranked = toGridRows([
+  sqr('o', 'Owen Owner', 'vc', 'app_owner', 'App owner'), sqr('z', 'Zed Admin', 'vc', 'admin', 'Admin'),
+  sqr('a', 'Abe Admin', 'vc', 'admin', 'Admin'), sqr('m', 'Mia Member', 'vc', 'member', 'Member'),
+  raw({ member_id: 'n', name: 'Nobody' }),
+]);
+
+test('sort by an app column is by role rank (owner first when ascending), ties by name, no square last both ways', () => {
+  assert.deepEqual(names(viewRows(ranked, view({}, { column: 'vc', dir: 'asc' }), ranks)), ['Owen Owner', 'Abe Admin', 'Zed Admin', 'Mia Member', 'Nobody']);
+  assert.deepEqual(names(viewRows(ranked, view({}, { column: 'vc', dir: 'desc' }), ranks)), ['Mia Member', 'Abe Admin', 'Zed Admin', 'Owen Owner', 'Nobody']);
+});
+
+test('sort by an app column: people without a square last in both directions', () => {
+  assert.deepEqual(names(viewRows(rows, view({}, { column: 'vc', dir: 'asc' }), ranks)), ['Jane Doe', 'John Smith', 'joan anderson']);
+  assert.deepEqual(names(viewRows(rows, view({}, { column: 'vc', dir: 'desc' }), ranks)), ['John Smith', 'Jane Doe', 'joan anderson']);
+});
+
+test('a column filter can pick "No role" (alone or with roles)', () => {
+  assert.deepEqual(names(viewRows(rows, view({ byColumn: { pp: [NO_ROLE] } }))), ['joan anderson', 'John Smith']);
+  assert.deepEqual(names(viewRows(rows, view({ byColumn: { pp: [NO_ROLE, 'member'] } }))), ['Jane Doe', 'joan anderson', 'John Smith']);
+});
+
+test('whitelistedFrom keeps people whitelisted on or after that date; blank or invalid means no filter', () => {
+  assert.deepEqual(names(viewRows(rows, view({ whitelistedFrom: '2026-02-01' }))), ['Jane Doe', 'joan anderson']);
+  assert.deepEqual(names(viewRows(rows, view({ whitelistedFrom: '2026-02-02' }))), ['joan anderson']);
+  assert.equal(viewRows(rows, view({ whitelistedFrom: '' })).length, 3);
+  assert.equal(viewRows(rows, view({ whitelistedFrom: 'soon' })).length, 3);
 });
 
 test('viewRows does not change the rows it is given', () => {
