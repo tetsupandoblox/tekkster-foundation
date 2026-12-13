@@ -87,7 +87,7 @@ test('the new rules hold for the foundation too', () => {
   assert.ok(failuresOf('create function foundation.f() returns int language sql security definer as $$ select 1 $$;', FOUNDATION_POLICY).length >= 1);
   assert.ok(failuresOf("create function foundation_signin.f() returns int language sql set search_path = '' as $$ select 1 $$;", FOUNDATION_POLICY).length >= 1);
   const leaver = failuresOf("create function palimpath.f() returns trigger language plpgsql set search_path = '' as $$ begin delete from auth.users u where u.email = old.email; return null; end $$;", PAL);
-  assert.ok(leaver.some((m) => /auth\.users/.test(m)), "the leaver's deletion is the foundation's exception only");
+  assert.ok(leaver.some((m) => /auth\.users/.test(m)), "no policy may delete from auth.users, not even in a leaver trigger");
 });
 
 test('a master-owned schema stays outside even if a policy lists it as its own (since M5: the policy itself is refused)', () => {
@@ -385,8 +385,8 @@ const ALLOWED_R4 = [
 for (const sql of ALLOWED_R4)
   test(`review round 4, allowed: ${sql}`, () => assert.deepEqual(failuresOf(sql), []));
 
-// Found while fixing round 4: the leaver's deletion is allowed only from a function body, never a DO block; a quoted
-// language name, or a long gap before the body, must not make a DO block look like a function body.
+// Found while fixing round 4: a quoted language name, or a long gap before the body, must not hide a delete from
+// auth.users in a DO block (refused for every policy, the foundation's too, since fix round 5 H).
 const LEAVER_IN_DO = [
   'do language "plpgsql" $$ begin delete from auth.users where id = old.id; end $$;',
   'do language\n\n\n                                                plpgsql $$ begin delete from auth.users where id = old.id; end $$;',

@@ -1,5 +1,5 @@
-// The fence around the foundation's own database migrations (spec §15.2): they may touch only schema
-// foundation, plus five named public wrappers that keep today's apps working.
+// The foundation's own fence (spec §15.2; foundationFence = fence(dir, FOUNDATION_POLICY)): its migrations may touch only
+// schema foundation and the named public wrappers, doorways and adopted rules.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync } from 'node:fs';
@@ -19,7 +19,7 @@ test('allows objects in schema foundation', () => {
   assert.deepEqual(r.failures, []);
 });
 
-test('allows the five named public wrappers', () => {
+test('allows the original five public wrappers', () => {
   const r = foundationFence(dir({ '0001_a.sql': [
     'alter table public.members set schema foundation;',
     'create or replace view public.members with (security_invoker = true) as select 1;',
@@ -130,8 +130,7 @@ test("the foundation's real migrations pass their own fence", async () => {
   assert.deepEqual(r.failures, []);
 });
 
-// foundation 0.3.0: trigger timing ("before update on t") is not a data change; leaving may delete sign-in
-// records (auth.users), and nothing else outside foundation.
+// foundation 0.3.0: trigger timing ("before update on t") is not a data change.
 test('trigger events are not data changes', () => {
   assert.deepEqual(refused('create trigger t before insert or update or delete on foundation.members for each row execute function foundation.f();'), []);
   assert.deepEqual(refused('create trigger t after update on foundation.members for each row execute function foundation.f();'), []);
@@ -158,8 +157,8 @@ test('a sign-in deletion in a DO block, or one not tied to the row being changed
   assert.ok(refused('create function foundation.f() returns void language sql as $$ delete from auth.users where id is not null $$; select foundation.f();').length >= 1);
 });
 
-// foundation 0.5.0 (M5): leaving deletes the leaver's own logins (auth.identities) where an account also holds
-// another login, under exactly the same rule as auth.users: a function body, a where clause naming old./new.
+// foundation 0.5.0 (M5): the leaver's own logins (auth.identities) get the same refusal as auth.users, in every shape
+// (leaving deletes them through the master-owned chokepoint, never through a migration).
 test("the leaver's own logins (auth.identities) are never changed by a migration either", () => {
   const body = (stmt: string) => `create function foundation.f() returns trigger language plpgsql as $$ begin ${stmt}; return null; end $$;`;
   assert.ok(refused(body("delete from auth.identities i where lower(i.identity_data ->> 'email') = old.email")).length >= 1);

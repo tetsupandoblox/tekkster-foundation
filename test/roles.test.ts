@@ -421,7 +421,8 @@ for (const [name, sql] of WRITES) {
   });
 
   test(`db:roles ${name}: an error part-way rolls back and commits nothing`, async () => {
-    // Fail on the last statement: begin, search_path, then n statements, so the last one is call n + 3.
+    // Fail on the last statement: begin, search_path, then n statements, so the last statement is call n + 2 (commit
+    // would be n + 3).
     const r = recorder(sql.length + 2);
     await assert.rejects(runAsOneTransaction(r.db, async () => ({ sql }), OPTS(false)), /boom/);
     assert.equal(control(r.calls, 'commit'), 0, 'nothing committed');

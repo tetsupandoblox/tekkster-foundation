@@ -2,7 +2,7 @@
 // Strings that the release check itself would flag are assembled at run time, so this file stays clean.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { appCodeFiles } from '../src/checks/files.ts';
@@ -70,13 +70,40 @@ test('app files: data, public and assets are skipped only at the app root', () =
   assert.deepEqual(appCodeFiles(root).sort(), ['lib/data/d.ts', 'src/assets/e.tsx']);
 });
 
-// ── 5. /checks never loads the database half at run time ───────────────────────────────────────────────
-test('checks: nothing under src/checks imports src/db at run time (so /checks never needs pg loaded)', () => {
-  for (const f of ['database.ts', 'files.ts', 'history.ts', 'index.ts', 'install.ts', 'personal.ts', 'types.ts']) {
-    const src = readFileSync(join('src/checks', f), 'utf8');
-    const runtime = [...src.matchAll(/^import\s+(?!type\b)[^;]*from\s+'([^']+)'/gm)].map((m) => m[1]);
-    assert.ok(!runtime.some((p) => p.includes('/db/')), `${f} imports ${runtime.join(', ')}`);
+// ── 5. Where /checks loads pg at run time ────────────────────────────────────────────────────────────────
+// Until 0.6.0 nothing under src/checks loaded pg. Since then two check files reach it through src/db/connect.ts:
+// snapshot.ts (addMadeUpSignIn, via src/db/scratch.ts) and foundation-read.ts (describeDbError), and every file that
+// imports one of those. That is fine: pg is a peer dependency, so every app that installs the foundation has it.
+// The guard: the set of check files that load pg is exactly this list, only connect.ts loads pg itself, and pg stays
+// a peer dependency. A new path to pg turns this red until someone looks and updates the list on purpose.
+const LOADS_PG = ['access-integrity.ts', 'declaration.ts', 'foundation-read.ts', 'index.ts', 'snapshot.ts'];
+function runtimeImports(file: string): string[] {
+  const src = readFileSync(file, 'utf8');
+  return [...src.matchAll(/^(?:import|export)\s+(?!type\b)[^;]*?from\s+'([^']+)'/gm)].map((m) => m[1]);
+}
+// Every module a file loads at run time (relative imports followed, .ts added), and which of them import pg by name.
+function pgLoaders(start: string, seen = new Set<string>()): string[] {
+  if (seen.has(start)) return [];
+  seen.add(start);
+  const found: string[] = [];
+  for (const spec of runtimeImports(start)) {
+    if (spec === 'pg') found.push(start);
+    else if (spec.startsWith('.')) {
+      const next = join(dirname(start), spec).replace(/(\.ts)?$/, '.ts');
+      found.push(...pgLoaders(next, seen));
+    }
   }
+  return found;
+}
+test('checks: only the listed check files load pg at run time, and only through src/db/connect.ts', () => {
+  const files = readdirSync('src/checks').filter((f) => f.endsWith('.ts')).sort();
+  assert.ok(files.length >= 16, `read ${files.length} check files`);
+  const loading = files.filter((f) => pgLoaders(join('src/checks', f)).length > 0);
+  assert.deepEqual(loading, LOADS_PG);
+  const loaders = new Set(files.flatMap((f) => pgLoaders(join('src/checks', f))));
+  assert.deepEqual([...loaders], [join('src/db', 'connect.ts')], 'pg is imported by name only in src/db/connect.ts');
+  const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
+  assert.ok(pkg.peerDependencies?.pg, 'pg stays a peer dependency, so every app that uses /checks has it');
 });
 
 // ── 8. The scratch guard's project-ID rule never goes silently off ─────────────────────────────────────

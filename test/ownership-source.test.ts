@@ -58,7 +58,7 @@ test('setup grants the standard bridges to every non-foundation app, only when a
   }
 });
 
-test('standardBridges: usage on foundation and execute on the eight listed, all to <app>_owner', () => {
+test('standardBridges: usage on foundation and execute on the seven listed (eight bridges), all to <app>_owner', () => {
   const b = standardBridges('filemakerclone');
   assert.deepEqual(b.map(key).sort(), [
     'filemakerclone_owner schema foundation USAGE',

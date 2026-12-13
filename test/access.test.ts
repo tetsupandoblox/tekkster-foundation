@@ -149,6 +149,8 @@ function dbOf(n: Names) {
   } };
   return db as unknown as pg.Client & { log: string[]; state: { role: string | null } };
 }
+// What 0007 seeds for an ordinary app: the four built-in capabilities every app has (manage_apps and manage_guest_list
+// are the foundation app's only, so an app's rows never hold them).
 const BUILT_CAPS = ['use', 'manage_people', 'manage_roles', 'read_log'], BUILT_ROLES = ['app_owner', 'admin', 'member'];
 
 test('checkDeclaration: green when the file and the database hold the same names, with counts', async () => {

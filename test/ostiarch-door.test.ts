@@ -36,8 +36,8 @@ test('a guest who lands on /not-invited is sent home', () => {
   assert.deepEqual(decide({ path: '/not-invited', ...guest, hasApps: true }), go('/'));
 });
 
-test('a guest reaches account, sign-out and unknown pages (the page itself 404s)', () => {
-  for (const path of ['/account', '/auth/signout', '/apps']) assert.deepEqual(decide({ path, ...guest }), allow, path);
+test('a guest reaches account, apps, sign-out and unknown pages (the page itself 404s)', () => {
+  for (const path of ['/account', '/auth/signout', '/apps', '/anything-new']) assert.deepEqual(decide({ path, ...guest }), allow, path);
 });
 
 test('"/" with apps goes to the grid; without apps (or not known) goes to /account', () => {

@@ -126,7 +126,7 @@ test("I2: the live map without both apps' probes is refused, naming the missing 
   assert.equal(suitesProblem(OWNERSHIP, ALL3), null);
 });
 
-test('I2: each suite runs in a savepoint: owners step down, world, before, trial handover, after, then all rolled back', async () => {
+test('I2: each suite runs in a savepoint: owners step down (a database before 0007; from 0007, see ownership-source.test.ts), world, before, trial handover, after, then all rolled back', async () => {
   const r = recorder();
   const lines = await verifyHandover(r.db, { map: OWNERSHIP, suites: ALL3, showValues: false, snapshotFn: same });
   assert.equal(lines.length, 3);

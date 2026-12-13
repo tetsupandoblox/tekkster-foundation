@@ -61,7 +61,7 @@ test('route gate: red on @slot and (.) (..) (...) intercepting folders, naming t
     const root = withExtra((r) => put(r, f)); try { const r = checkRouteGate(root); assert.ok(!r.ok, f); assert.match(r.lines.join('\n'), /❌ app\/\S*(@|\()/, f); } finally { rmSync(root, { recursive: true }); }
   }
 });
-test('route gate: red on a pages/ directory or a middleware file, and an ordinary (group) folder stays green', () => {
+test('route gate: red on a pages/ directory or a middleware file, and an ordinary (group) folder is read as its plain route', () => {
   for (const f of ['pages/index.tsx', 'src/pages/x.js', 'middleware.ts', 'src/middleware.js']) {
     const root = withExtra((r) => put(r, f)); try { const r = checkRouteGate(root); assert.ok(!r.ok, f); } finally { rmSync(root, { recursive: true }); }
   }
