@@ -56,6 +56,9 @@ test('set_app_address says what the address became and what it was (0010), as pl
   assert.equal(d('set_app_address', { address: b, from_address: a }, null), `address set to ${b} (was ${a})`);
   assert.equal(d('set_app_address', { address: null, from_address: a }, null), `address cleared (was ${a})`);
   assert.equal(d('set_app_address', {}, null), 'address cleared');
+  // An address that is there but can't be shown (not text, or it holds an @) is "changed", never "cleared".
+  assert.equal(d('set_app_address', { address: 42, from_address: a }, null), `address changed (was ${a})`);
+  assert.equal(d('set_app_address', { address: `https://x${'@'}y.example.invalid`, from_address: null }, null), 'address changed');
   // Text only: no markup is added around the address (the Log table prints the sentence as text, never as a link).
   assert.ok(!/<|href/i.test(d('set_app_address', { address: a, from_address: b }, null)));
 });

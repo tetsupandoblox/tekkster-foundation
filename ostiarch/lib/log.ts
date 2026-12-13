@@ -33,9 +33,11 @@ export function describeChange(line: { kind: string; detail: Record<string, unkn
     case 'add_app': return `app added${text(d.name) ? `: ${text(d.name)}` : ''}${text(d.address) ? ` (${text(d.address)})` : ''}`;
     case 'set_app_address': {
       // 0010 logs {address, from_address}; null is "no address". Printed as text only, never as a link.
+      // "Cleared" only when the new address really is empty; one that is there but can't be shown is just "changed".
       const now = text(d.address), was = text(d.from_address);
       const before = was ? ` (was ${was})` : '';
-      return now ? `address set to ${now}${before || ' (was empty)'}` : `address cleared${before}`;
+      if (d.address == null) return `address cleared${before}`;
+      return now ? `address set to ${now}${before || ' (was empty)'}` : `address changed${before}`;
     }
     case 'transfer_app_owner': return subject ? `App owner handed to ${subject}` : 'App owner handed over';
     case 'declare': return 'declared its roles and capabilities';
