@@ -65,5 +65,6 @@ export async function setAppAddress(app: string, address: string): Promise<Chang
   catch (e) { return fail(e); }
   revalidatePath("/settings");
   revalidatePath("/account");
+  revalidatePath("/"); // the Apps launch pad links each app's address
   return { error: null, done: true };
 }
