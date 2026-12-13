@@ -4,7 +4,7 @@ import { redirect } from "next/navigation";
 import { createServerSupabase } from "tekkster-foundation/supabase/server";
 import { memberFor } from "tekkster-foundation/member";
 import { OstiarchError, requestChange } from "@/lib/ostiarch";
-import { leaveAppFor, stepDownFor } from "@/lib/account";
+import { cancelRequestFor, leaveAppFor, requestAdminFor, stepDownFor } from "@/lib/account";
 import { fail, type ChangeState } from "@/lib/change-state";
 
 export type LeaveState = { error: string | null };
@@ -56,6 +56,30 @@ export async function leaveApp(app: string): Promise<ChangeState> {
     revalidatePath("/people");
     revalidatePath("/");
     revalidatePath("/", "layout");
+  }
+  return result;
+}
+
+// "Request Admin rights" (0.8.1): kind "request_role", for Admin, with an optional short note. The browser sends the app
+// and the note only; who is asking is the database's caller (lib/account.ts requestAdminFor). If the database refuses
+// (a second ask, too soon after a decline, or a note it won't take), its own words come back.
+// People & Roles is refreshed too: the request shows there for whoever can decide it.
+export async function requestAdmin(app: string, note: string): Promise<ChangeState> {
+  const result = await requestAdminFor(app, note, requestChange);
+  if (result.done) {
+    revalidatePath("/account");
+    revalidatePath("/people");
+  }
+  return result;
+}
+
+// Cancel a waiting request (0.8.1): kind "cancel_request". The database looks the request up by id, app and caller,
+// so only the caller's own request can be cancelled (lib/account.ts cancelRequestFor).
+export async function cancelRequest(app: string, request: number): Promise<ChangeState> {
+  const result = await cancelRequestFor(app, request, requestChange);
+  if (result.done) {
+    revalidatePath("/account");
+    revalidatePath("/people");
   }
   return result;
 }

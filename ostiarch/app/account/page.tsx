@@ -1,8 +1,11 @@
 import Link from "next/link";
 import { OstiarchError, myAccount, type MyAccount } from "@/lib/ostiarch";
-import { HAND_OVER_FIRST, placeActions, type PlaceAction } from "@/lib/account";
+import { HAND_OVER_FIRST, placeActions, requestStatusWords, type PlaceAction } from "@/lib/account";
 import StepDownForm from "@/components/StepDownForm";
 import LeaveAppForm from "@/components/LeaveAppForm";
+import RequestAdminForm from "@/components/RequestAdminForm";
+import CancelRequestForm from "@/components/CancelRequestForm";
+import When from "@/components/When";
 import YourAppsRedirect from "@/components/YourAppsRedirect";
 import LeaveForm from "./LeaveForm";
 
@@ -23,8 +26,15 @@ function PlaceActionView({ action, app }: { action: PlaceAction; app: MyAccount[
     case "platform_owner_row":
       return <>{action.text}</>;
     case "request_admin":
+      return <RequestAdminForm appId={app.id} />;
     case "request_status":
-      return null; // Task 6 draws these.
+      // The status line's words (lib/account.ts requestStatusWords), each time drawn by <When> in the viewer's zone.
+      return (
+        <>
+          <span>{requestStatusWords(action.request).map((w, i) => (typeof w === "string" ? w : <When key={i} iso={w.iso} withTime={w.withTime} />))}</span>
+          {action.request.status === "waiting" && <CancelRequestForm appId={app.id} requestId={action.request.id} />}
+        </>
+      );
   }
 }
 

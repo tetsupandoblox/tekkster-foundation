@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { dayIn, formatWhen, wordsText } from './when.ts';
+import { dayIn, formatWhen, WHEN_PENDING, whenText, wordsText } from './when.ts';
 
 const lateUtc = '2026-12-13T23:59:00Z';
 
@@ -57,10 +57,11 @@ test('useViewerZone: the server renders in UTC; the browser value is a real zone
   assert.ok(src.startsWith('"use client";'));
   assert.ok(/useSyncExternalStore\(subscribe, browserZone, serverZone\)/.test(src), 'the hook is not useSyncExternalStore(subscribe, browserZone, serverZone)');
 });
-test('<When> and LogTable both take their zone from useViewerZone, and nothing asks the browser directly', () => {
+test('<When> and LogTable both take their zone from the shared hooks file, and nothing asks the browser directly', () => {
   for (const f of ['When.tsx', 'LogTable.tsx']) {
     const src = readFileSync(new URL(`../components/${f}`, import.meta.url), 'utf8');
-    assert.ok(src.includes('from "./useViewerZone"') && src.includes('useViewerZone()'), `${f} does not use useViewerZone`);
+    const hook = f === 'When.tsx' ? 'useKnownZone()' : 'useViewerZone()';
+    assert.ok(src.includes('from "./useViewerZone"') && src.includes(hook), `${f} does not use ${hook}`);
     assert.ok(!src.includes('resolvedOptions()'), `${f} asks the browser for its zone itself`);
     assert.ok(!src.includes('suppressHydrationWarning'), `${f} relies on suppressHydrationWarning`);
   }
@@ -68,4 +69,33 @@ test('<When> and LogTable both take their zone from useViewerZone, and nothing a
   assert.ok(when.startsWith('"use client";'));
   assert.ok(when.includes('dateTime={iso}'));
   assert.ok(readFileSync(new URL('../components/LogTable.tsx', import.meta.url), 'utf8').includes('viewLog(lines, view, zone)'));
+});
+
+// No UTC-day flash (owner's decision 2, Task 6): a time with no zone label never shows a UTC day before the viewer's zone
+// is known. The server's pass (zone null) draws a neutral placeholder; a labelled time may show UTC, since it says so.
+test('whenText: an unlabelled time is the neutral placeholder until the zone is known, never a UTC day', () => {
+  const late = '2026-12-13T23:30:00Z';
+  assert.equal(WHEN_PENDING, '\u2026');
+  for (const withTime of [false, true]) {
+    const out = whenText(late, null, withTime, false);
+    assert.equal(out, WHEN_PENDING);
+    assert.doesNotMatch(out, /\d/);
+  }
+});
+test('whenText: a labelled time may show UTC on the server pass, because it says UTC', () => {
+  assert.equal(whenText('2026-12-13T23:30:00Z', null, true, true), '13 Dec 2026, 23:30 UTC');
+});
+test('whenText: once the zone is known, the day is the viewer\'s day', () => {
+  assert.equal(whenText('2026-12-13T23:30:00Z', 'Pacific/Auckland', false, false), '14 Dec 2026');
+  assert.equal(whenText('2026-12-13T23:30:00Z', 'UTC', false, false), '13 Dec 2026');
+  assert.equal(whenText('2026-12-13T23:30:00Z', 'Pacific/Auckland', true, true), '14 Dec 2026, 12:30 GMT+13');
+});
+test('useKnownZone: null on the server, the browser zone after; <When> draws whenText with it', async () => {
+  const { unknownZone } = await import('../components/useViewerZone.ts');
+  assert.equal(unknownZone(), null);
+  const hooks = readFileSync(new URL('../components/useViewerZone.ts', import.meta.url), 'utf8');
+  assert.ok(/useSyncExternalStore\(subscribe, browserZone, unknownZone\)/.test(hooks));
+  const when = readFileSync(new URL('../components/When.tsx', import.meta.url), 'utf8');
+  assert.ok(when.includes('whenText(iso, zone, withTime, zoneName)'));
+  assert.ok(!when.includes('formatWhen('), 'When.tsx formats without the placeholder rule');
 });

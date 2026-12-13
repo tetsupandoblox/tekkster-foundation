@@ -14,3 +14,11 @@ const subscribe = () => () => {};
 export function useViewerZone(): string {
   return useSyncExternalStore(subscribe, browserZone, serverZone);
 }
+
+// The browser's zone, or null until it is known (the server's pass and hydration). <When> uses this, so an unlabelled
+// time shows a placeholder rather than a UTC day first (lib/when.ts whenText; owner's decision, Task 6).
+export const unknownZone = (): string | null => null;
+
+export function useKnownZone(): string | null {
+  return useSyncExternalStore(subscribe, browserZone, unknownZone);
+}

@@ -43,3 +43,17 @@ export function dayIn(iso: string, timeZone: string): string {
 export function wordsText(words: Words, timeZone: string): string {
   return words.map((w) => (typeof w === 'string' ? w : formatWhen(w.iso, timeZone, w.withTime))).join('');
 }
+
+// What a <When> shows before the viewer's zone is known (the server's pass, and hydration): a neutral ellipsis.
+// A time with no zone label must never show a UTC day first (owner's decision, Task 6): "13 Dec" in UTC may be the
+// 14th where the viewer is, and an unlabelled wrong day would be a quiet lie, however brief.
+export const WHEN_PENDING = '\u2026';
+
+// The text of a <When>: zone is null until the browser's zone is known (useKnownZone).
+// - Known: the time in the viewer's zone.
+// - Not yet known, with the zone's name shown: UTC, labelled "UTC", which is true as it stands (the Log's column).
+// - Not yet known, with no label: the placeholder.
+export function whenText(iso: string, zone: string | null, withTime: boolean, zoneName: boolean): string {
+  if (zone !== null) return formatWhen(iso, zone, withTime, zoneName);
+  return zoneName ? formatWhen(iso, 'UTC', withTime, true) : WHEN_PENDING;
+}
