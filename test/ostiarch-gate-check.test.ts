@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, cpSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
-import { checkRouteGate, checkNoKeys, checkFoundationCopyFresh, checkSecurityHeaders } from '../ostiarch/scripts/gate-check.ts';
+import { checkRouteGate, checkNoKeys, checkFoundationCopyFresh, checkSecurityHeaders, checkStepDownTakesOnlyApp } from '../ostiarch/scripts/gate-check.ts';
 import { PUBLIC_PATHS, DOOR_ROUTES } from '../ostiarch/lib/door.ts';
 
 const PROXY = `import { proxySession } from "tekkster-foundation/proxy";
@@ -137,4 +137,12 @@ test('security headers: sabotage: red without includeSubDomains, with a shorter 
     writeFileSync(join(root, 'next.config.ts'), bad);
     try { const r = checkSecurityHeaders(root); assert.ok(!r.ok); assert.match(r.lines.join('\n'), /❌.*Strict-Transport-Security/); } finally { rmSync(root, { recursive: true }); }
   }
+});
+
+// Final review minor 5: check 7 against the real file, so dropping it from scripts/check.ts is not the only guard.
+// The red cases are in ostiarch/lib/step-down-scan.test.ts (made-up sources).
+test('step down: the real ostiarch/app/account/actions.ts passes check 7', () => {
+  const r = checkStepDownTakesOnlyApp(join(import.meta.dirname, '..', 'ostiarch'));
+  assert.ok(r.ok, r.lines.join('\n'));
+  assert.ok(r.lines.length > 1, 'the scan found lines to check');
 });
