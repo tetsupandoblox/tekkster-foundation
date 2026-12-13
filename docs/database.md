@@ -390,7 +390,7 @@ The fingerprints stay in the ledgers; the old runners ignore them. Then `git che
 
 ## Ostiarch phase 1 (0.7.0): the live steps
 
-**What this is:** foundation 0.7.0 gives every person a role in each app, instead of one guest list that opens every app. It adds Ostiarch, the admin site where you see and change who may use which app. These are the steps to put it live, in order. Nothing here has run on live yet.
+**What this is:** foundation 0.7.0 gives every person a role in each app, instead of one guest list that opens every app. It adds Ostiarch, the admin site where you see and change who may use which app. These are the steps that put it live, in order. They ran on live on 13 Dec 2026.
 
 **Words used below:**
 - **Worktree:** a second folder holding one branch of the same app. `VehicleComparo-ostiarch` and `MapsInteractiveFun-ostiarch` hold each app's `ostiarch-phase-1` branch. The live steps run from them, because that branch is where 0.7.0 lives. Your usual folders stay on their own branches and are not touched.
@@ -583,7 +583,7 @@ Supabase gives every new function in `public` a run right for signed-out visitor
 
 ## Foundation 0.7.1: the live steps
 
-**What this is:** foundation 0.7.1 lets Ostiarch launch your apps. Migration 0010 gives each app its address, renames the foundation app to Ostiarch, and adds one new kind of change: setting an app's address. Ostiarch's My account then shows each app as an "Open … ↗" button. Nothing here has run on live yet.
+**What this is:** foundation 0.7.1 lets Ostiarch launch your apps. Migration 0010 gives each app its address, renames the foundation app to Ostiarch, and adds one new kind of change: setting an app's address. Ostiarch's My account then shows each app as an "Open … ↗" button. These steps ran on live on 13 Dec 2026.
 
 **First, check the two worktrees still have their live settings.** Steps B and C need them:
 
