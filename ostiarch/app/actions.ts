@@ -2,6 +2,7 @@
 import { revalidatePath } from "next/cache";
 import { requestChange } from "@/lib/ostiarch";
 import { fail, type ChangeState } from "@/lib/change-state";
+import { abstainFor, decideFor } from "@/lib/requests";
 
 // Give someone a role in an app, or (role null) take their square away. kind "set_role" {member, role}.
 // The database decides; its own words come back if it refuses. The grid is then re-read from the server.
@@ -55,4 +56,27 @@ export async function setAppAddress(app: string, address: string): Promise<Chang
   revalidatePath("/account");
   revalidatePath("/"); // the Apps launch pad links each app's address
   return { error: null, done: true };
+}
+
+// Approve or Decline a waiting request for Admin (0.8.1): kind "decide_request" (lib/requests.ts decideFor). Only the app,
+// the request's id and the decision come from the browser; who decides is the database's caller.
+// The screens are refreshed whether the answer was accepted or refused: a refusal ("Already answered", "No longer
+// needed") means the row is stale, so it must go. People & Roles, My account (the requester's status) and the layout
+// (the tab's count) are all refreshed. The gate test keeps these calls at the top of the body (lib/answer-scan.ts).
+export async function decideRequest(app: string, request: number, decision: "approve" | "decline"): Promise<ChangeState> {
+  const result = await decideFor(app, request, decision, requestChange);
+  revalidatePath("/people");
+  revalidatePath("/account");
+  revalidatePath("/", "layout");
+  return result;
+}
+
+// Abstain from a waiting request (0.8.1): kind "abstain_request" (lib/requests.ts abstainFor). Final for the caller.
+// Refreshed whether accepted or refused, as decideRequest is.
+export async function abstainRequest(app: string, request: number): Promise<ChangeState> {
+  const result = await abstainFor(app, request, requestChange);
+  revalidatePath("/people");
+  revalidatePath("/account");
+  revalidatePath("/", "layout");
+  return result;
 }

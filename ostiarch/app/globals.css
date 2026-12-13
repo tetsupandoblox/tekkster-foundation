@@ -72,3 +72,7 @@ a.appcard:focus-visible { outline: 2px solid var(--shape); outline-offset: 2px; 
 .appcard .noaddress { font-size: 0.85rem; font-style: italic; }
 @media (max-width: 599px) { ul.shelf { grid-template-columns: 1fr; } }
 @media (prefers-reduced-motion: reduce) { .appcard { transition: none; } a.appcard:hover, a.appcard:focus-visible { transform: none; } }
+ul.requests { list-style: none; margin: 0 0 1.5rem; padding: 0; display: grid; gap: 0.5rem; }
+ul.requests > li { display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem; flex-wrap: wrap; padding: 0.5rem 1rem; border: 1px solid var(--line); border-radius: 4px; background: #fff4c2; /* the grid's highlight (tr.nosquares) */ }
+ul.requests > li p { margin: 0.25rem 0; }
+ul.requests .note { white-space: pre-wrap; overflow-wrap: anywhere; }

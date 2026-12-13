@@ -32,7 +32,7 @@ export function stripComments(src: string): string {
 }
 
 // The text between the function's opening brace and its matching closing brace, or null if not found.
-function bodyAfter(src: string, from: number): string | null {
+export function bodyAfter(src: string, from: number): string | null {
   const open = src.indexOf('{', from);
   if (open === -1) return null;
   let depth = 0;

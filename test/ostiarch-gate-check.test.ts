@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { checkRouteGate, checkNoKeys, checkFoundationCopyFresh, checkSecurityHeaders, checkStepDownTakesOnlyApp } from '../ostiarch/scripts/gate-check.ts';
 import { PUBLIC_PATHS, DOOR_ROUTES } from '../ostiarch/lib/door.ts';
+import { scanAnswers } from '../ostiarch/lib/answer-scan.ts';
 
 const PROXY = `import { proxySession } from "tekkster-foundation/proxy";
 import { memberFor } from "tekkster-foundation/member";
@@ -145,4 +146,12 @@ test('step down: the real ostiarch/app/account/actions.ts passes check 7', () =>
   const r = checkStepDownTakesOnlyApp(join(import.meta.dirname, '..', 'ostiarch'));
   assert.ok(r.ok, r.lines.join('\n'));
   assert.ok(r.lines.length > 1, 'the scan found lines to check');
+});
+
+// Answering a request always refreshes People & Roles, My account and the tab count, accepted or refused (F11).
+// The red cases are in ostiarch/lib/answer-scan.test.ts (made-up sources).
+test('answers: the real ostiarch/app/actions.ts revalidates at the top of decideRequest and abstainRequest', () => {
+  const lines = scanAnswers(readFileSync(join(import.meta.dirname, '..', 'ostiarch', 'app', 'actions.ts'), 'utf8'));
+  assert.equal(lines.length, 4);
+  for (const l of lines) assert.ok(l.ok, l.label);
 });
