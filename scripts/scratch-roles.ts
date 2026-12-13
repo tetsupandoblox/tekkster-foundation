@@ -223,7 +223,7 @@ async function safetyCheckRehearsal(db: pg.Client, map: OwnershipMap, expect: Ex
 }
 
 // map: the whole ownership map as loadOwnership reads it from foundation.apps (this rehearsal runs on 0001-0011, the
-// table's own content: 0007's, 0008's and 0009's doorways are in it).
+// table's own content: 0007's, 0008's, 0009's and 0011's doorways are in it).
 export async function rolesRehearsal(db: pg.Client, expect: Expect, map: OwnershipMap): Promise<void> {
   const total = MAP_ENTRIES(map);
   await db.query('savepoint fullmap');

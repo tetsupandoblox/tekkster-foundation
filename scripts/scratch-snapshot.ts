@@ -37,7 +37,7 @@ export const DEFINERS_0007_TO_0011: Record<string, 'access0007' | 'change0008' |
 const blockCounts = () => ['access0007', 'change0008', 'reads0009', 'requests0011'].map((b) => `${Object.values(DEFINERS_0007_TO_0011).filter((x) => x === b).length} by ${b}`).join(', ');
 
 // After 0011: the functions no probe names must be exactly the listed 0007-0011 ones (and every 0006 one is named).
-export function definerCoverageAfter0009(cov: { found: string[]; uncovered: string[] }, definersAt0006: string[], listed: string[] = Object.keys(DEFINERS_0007_TO_0011)) {
+export function definerCoverageAfter0011(cov: { found: string[]; uncovered: string[] }, definersAt0006: string[], listed: string[] = Object.keys(DEFINERS_0007_TO_0011)) {
   const uncovered0006 = cov.uncovered.filter((f) => definersAt0006.includes(f));
   const extra = cov.uncovered.filter((f) => !definersAt0006.includes(f) && !listed.includes(f));
   const missing = listed.filter((f) => !cov.uncovered.includes(f));
@@ -105,7 +105,7 @@ export async function snapshotRehearsal(db: pg.Client, expect: Expect, definersA
     // behaviour is proved by their own blocks, named in DEFINERS_0007_TO_0011). So the unprobed set must EQUAL that list:
     // a new definer nobody listed, or one of the 0006 set gone unprobed, is red. (The strict 0006 claim is asserted at the
     // 0006 position, in scripts/test-scratch.ts.)
-    const held = definerCoverageAfter0009(cov, definersAt0006);
+    const held = definerCoverageAfter0011(cov, definersAt0006);
     expect(`every security-definer function that 0006 had is named by a probe (${definersAt0006.length - held.uncovered0006.length}/${definersAt0006.length}${held.uncovered0006.length ? `; not covered: ${held.uncovered0006.join(', ')}` : ''}; adopted names not on scratch: ${cov.notFound.join(', ')}), and the ${held.expected.length} that 0007-0011 added are exactly the ones no probe names (${held.extra.length} unlisted, ${held.missing.length} listed but now probed or gone), each proved by its own block: ${blockCounts()}; the coverage line is ${line.ok ? 'green' : 'red'} because it names those ${cov.uncovered.length}`,
       definersAt0006.length >= 10 && held.ok && held.expected.length === Object.keys(DEFINERS_0007_TO_0011).length && cov.found.length === definersAt0006.length + held.expected.length && line.ok === false);
     // Sabotage: a dummy security-definer function, in a savepoint, that nobody listed and no probe names, turns the claim red .
@@ -115,14 +115,14 @@ export async function snapshotRehearsal(db: pg.Client, expect: Expect, definersA
       await db.query('set local role foundation_owner');
       await db.query(`create function foundation.dummy_definer_for_coverage() returns int language sql security definer set search_path = '' as $f$ select 1 $f$`);
       await db.query('reset role');
-      const dummy = definerCoverageAfter0009(await snapshotCoverage(db, FOUNDATION_PROBES), definersAt0006);
+      const dummy = definerCoverageAfter0011(await snapshotCoverage(db, FOUNDATION_PROBES), definersAt0006);
       expect(`...sabotage: a new security-definer function (foundation.dummy_definer_for_coverage) that no probe names and no list holds turns the 0007-0011 coverage claim red (${dummy.extra.length} unlisted: ${dummy.extra.join(', ') || 'none'})`,
         !dummy.ok && dummy.extra.length === 1 && dummy.extra[0] === 'foundation.dummy_definer_for_coverage');
     } catch (e) { expect(`...sabotage: a dummy definer (${(e as Error).message})`, false); }
     finally { await db.query('rollback to savepoint dummy_definer'); await db.query('reset role'); }
     // And the other direction: a 0007-0011 definer dropped from the list (as if forgotten) is red as well.
     {
-      const trimmed = definerCoverageAfter0009(cov, definersAt0006, Object.keys(DEFINERS_0007_TO_0011).filter((f) => f !== 'foundation.declare'));
+      const trimmed = definerCoverageAfter0011(cov, definersAt0006, Object.keys(DEFINERS_0007_TO_0011).filter((f) => f !== 'foundation.declare'));
       expect(`...sabotage: a 0007-0011 definer missing from the list (foundation.declare) turns the claim red (${trimmed.extra.length} unlisted: ${trimmed.extra.join(', ') || 'none'})`, !trimmed.ok && trimmed.extra.join() === 'foundation.declare');
     }
     // Sabotage of the coverage line itself: drop the probes that name one function → red; look at nothing → red.

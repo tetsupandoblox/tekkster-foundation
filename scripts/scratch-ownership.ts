@@ -1,7 +1,7 @@
 // Where the app list comes from (Ostiarch phase 1, Task 4), on scratch. Two blocks, both called by scripts/test-scratch.ts
 // inside its one rolled-back transaction, and each inside a savepoint it rolls back:
 //   ownershipAt0006   live sits at 0006 until the owner applies 0007. On a database that old foundation.apps is not there,
-//                     the app list comes from the code, and the migration-safety check must be GREEN (not red for 0007-0009
+//                     the app list comes from the code, and the migration-safety check must be GREEN (not red for 0007-0011
 //                     objects that cannot exist yet) while still red for anything 0006 should have.
 //   ownershipFromTable   after 0007: loadOwnership reads foundation.apps; the seed rows equal the code; the statements built
 //                     from the table equal the code's; the check goes red when a 0007+ object is missing or a seed row
@@ -50,7 +50,7 @@ export async function ownershipAt0006(db: pg.Client, expect: Expect): Promise<vo
     const r = await checkMigrationSafety(db, OWNERSHIP);
     const listLine = r.lines.find((l) => /app list/.test(l)) ?? 'no app list line';
     const bridgeLine = r.lines.find((l) => /the bridges are exactly/.test(l)) ?? '';
-    expect(`ownership0006: on a database at 0006 the migration-safety check is green, not red for 0007-0009 objects that cannot exist yet (${r.lines.length} lines, ${reds(r).length} red; "${brief(listLine)}")`,
+    expect(`ownership0006: on a database at 0006 the migration-safety check is green, not red for 0007-0011 objects that cannot exist yet (${r.lines.length} lines, ${reds(r).length} red; "${brief(listLine)}")`,
       r.ok && reds(r).length === 0 && /^✅ the app list comes from the code map \(3 apps\), because foundation\.apps does not exist yet: 0007 is not applied$/.test(listLine)
       && /0007's not applied yet, 0008's not applied yet/.test(bridgeLine) && r.lines.length === PINNED_LINES_0006);
     // Sabotage (once): the green is not blanket forgiveness. What 0006 itself made must still be there.

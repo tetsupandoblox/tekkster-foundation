@@ -3,7 +3,12 @@
 -- and asking for more responsibility happened outside the system, by message. This adds:
 --   1. Two locked tables: the requests (foundation.role_requests) and the abstentions (foundation.request_abstentions).
 --      One waiting request per person and app, enforced by a unique rule, not only by the code.
---   2. The note rule (request_note_problem): a short, one-line, plain-text note, with no direction marks.
+--   2. The shared rules each kind and each read asks, so they can't disagree. The note rule (request_note_problem): a
+--      short, one-line, plain-text note, with no direction marks. request_problem (may the caller ask now?),
+--      request_still_needed (has the requester's place changed since they asked?) and take_request (find a request by
+--      id and app, lock it, and refuse one already answered or no longer needed). Every refusal that names a time says
+--      it in UTC, to the minute (when_words): the database can't know the reader's own time zone. And (2b) the deciding
+--      rules: may_decide (the one "who decides" rule, held to set_role's), deciders_left and abstain_problem.
 --   3. Five new change kinds on the one change path, each logged as one line, like every other change:
 --        request_role   {role, note}  a guest ranked below Admin in an app asks to be its Admin. The note stays with the
 --                                     request; the Log line carries only its SHA-256 fingerprint, never the text.
@@ -13,12 +18,7 @@
 --                                     gives it through set_role's own rules, and its one line holds the role change.
 --        abstain_request {request}    a decider steps out, for good. Never the platform owner (the final stop), and never
 --                                     the last decider left ("It's on you"), so someone always decides.
---   4. The shared rules each kind and each read asks, so they can't disagree: request_problem (may the caller ask now?),
---      request_still_needed (has the requester's place changed since they asked?) and take_request (find a request by
---      id and app, lock it, and refuse one already answered or no longer needed). Every refusal that names a time says
---      it in UTC, to the minute (when_words): the database can't know the reader's own time zone. And the deciding
---      rules: may_decide (the one "who decides" rule, held to set_role's), deciders_left and abstain_problem.
---   5. Ostiarch's reads: ostiarch_requests() (a new public doorway: the waiting requests the signed-in person could
+--   4. Ostiarch's reads: ostiarch_requests() (a new public doorway: the waiting requests the signed-in person could
 --      decide, with who abstained), and my_account() re-created with each app's request state (request, may_request).
 --      Both ask the shared rules above, never a copy of them, so a screen and a refusal can't disagree.
 -- 0001-0010 are applied live and never change: request_change and my_account are re-created here whole, with everything
@@ -34,6 +34,9 @@
 -- when a request is read, decided or asked again (request_still_needed), never stored by a trigger.
 -- decided_at and decided_by: when it was answered and by whom (approved, declined), or cancelled and by whom; a request
 -- closed as no longer needed has a time and no one.
+-- Every time here is clock_timestamp(): the moment the row is written, inside request_change's lock, so the times follow
+-- the real order of the changes. now() is when the transaction began, which can be before another change took the lock
+-- first (and in one long transaction, such as the scratch suite, every now() is the same).
 create table foundation.role_requests (
   id            bigint generated always as identity primary key,
   member_id     uuid not null references foundation.members (id),
@@ -43,7 +46,7 @@ create table foundation.role_requests (
   from_role     text not null,
   square_set_at timestamptz not null,
   status        text not null default 'waiting' check (status in ('waiting', 'approved', 'declined', 'cancelled', 'no_longer_needed')),
-  asked_at      timestamptz not null default now(),
+  asked_at      timestamptz not null default clock_timestamp(),
   decided_at    timestamptz,
   decided_by    uuid references foundation.members (id),
   foreign key (app, role) references foundation.roles (app, role)
@@ -55,7 +58,7 @@ create unique index one_waiting_request on foundation.role_requests (member_id, 
 create table foundation.request_abstentions (
   request_id bigint references foundation.role_requests (id),
   member_id  uuid references foundation.members (id),
-  at         timestamptz not null default now(),
+  at         timestamptz not null default clock_timestamp(),
   primary key (request_id, member_id)
 );
 
@@ -130,7 +133,8 @@ $$;
 --   - the caller ranks below the app's Admin role there (so the platform owner, rank 100 everywhere, never asks), and
 --     holds a square there (asking to join an app is not this);
 --   - one waiting request per person and app: a still-needed waiting one is refused, naming when it was asked;
---   - after a decline, ask again only 7 days after it was decided: exact time, compared as instants, never days.
+--   - after a decline, ask again only 7 days after it was decided: exact time, compared as instants, never days. Compared
+--     with now(), the asking transaction's start, which is always after the decline was written and saved.
 -- Writes nothing. request_role raises with its answer; my_account asks it too (may_request), so the two can't disagree.
 create or replace function foundation.request_problem(p_app text, p_role text)
 returns jsonb language plpgsql stable set search_path = '' as $$
@@ -347,7 +351,7 @@ begin
   end if;
   select q.id into stale from foundation.role_requests q where q.member_id = me and q.app = p_app and q.status = 'waiting' for update;
   if stale is not null and not coalesce(foundation.request_still_needed(stale), false) then
-    update foundation.role_requests q set status = 'no_longer_needed', decided_at = now(), decided_by = null where q.id = stale;
+    update foundation.role_requests q set status = 'no_longer_needed', decided_at = clock_timestamp(), decided_by = null where q.id = stale;
     closed := stale;
   end if;
   insert into foundation.role_requests (member_id, app, role, note, from_role, square_set_at)
@@ -375,7 +379,7 @@ begin
     raise exception using errcode = '22023', message = 'cancel_request names a request by its number.';
   end if;
   q := foundation.take_request(p_app, (p_detail ->> 'request')::bigint, true);
-  update foundation.role_requests r set status = 'cancelled', decided_at = now(), decided_by = me where r.id = q.id;
+  update foundation.role_requests r set status = 'cancelled', decided_at = clock_timestamp(), decided_by = me where r.id = q.id;
   return foundation.log_change('cancel_request', p_app, me, jsonb_build_object('request', q.id));
 end $$;
 
@@ -404,7 +408,7 @@ begin
       message = 'Not allowed: the App owner can''t leave ' || p_app || ': hand it over to someone else first, then leave as its Admin.';
   end if;
   delete from foundation.role_assignments r where r.member_id = me and r.app = p_app;
-  update foundation.role_requests q set status = 'cancelled', decided_at = now(), decided_by = me
+  update foundation.role_requests q set status = 'cancelled', decided_at = clock_timestamp(), decided_by = me
    where q.member_id = me and q.app = p_app and q.status = 'waiting'
   returning q.id into cancelled;
   return foundation.log_change('leave_app', p_app, me, jsonb_build_object('from_role', was, 'cancelled', cancelled));
@@ -452,11 +456,11 @@ begin
   if decision = 'approve' then
     select r.role into was from foundation.role_assignments r where r.member_id = q.member_id and r.app = p_app;
     perform foundation.put_square(p_app, q.member_id, q.role, me);
-    update foundation.role_requests r set status = 'approved', decided_at = now(), decided_by = me where r.id = q.id;
+    update foundation.role_requests r set status = 'approved', decided_at = clock_timestamp(), decided_by = me where r.id = q.id;
     return foundation.log_change('decide_request', p_app, q.member_id,
       jsonb_build_object('request', q.id, 'decision', 'approve', 'role', q.role, 'from_role', was));
   end if;
-  update foundation.role_requests r set status = 'declined', decided_at = now(), decided_by = me where r.id = q.id;
+  update foundation.role_requests r set status = 'declined', decided_at = clock_timestamp(), decided_by = me where r.id = q.id;
   return foundation.log_change('decide_request', p_app, q.member_id,
     jsonb_build_object('request', q.id, 'decision', 'decline', 'role', q.role));
 end $$;
@@ -499,7 +503,10 @@ end $$;
 --   may_abstain: abstain_problem says yes for the caller now (the same rule abstain_request refuses with).
 -- No new eyes: may_decide asks for the app to be active and for manage_people there (or the platform owner), and a
 -- still-needed request's requester has a square there; so may_see_member(requester) is already true for every row's
--- caller. The abstainers are deciders, with a square there too. (Block requests0011 holds that, row by row.)
+-- caller. Each abstainer was a decider, with a square there, when they abstained; block requests0011 holds both, row by
+-- row. An abstainer who later loses their place (removed, or left the app) still shows by name: names are kept in
+-- history, as on the Log's lines (the owner's ruling of 11 Dec 2026), and display_name says "(left)" for a former guest.
+-- That name may be one the caller can't otherwise see; it is nothing more than the Log already shows.
 create or replace function foundation.ostiarch_requests()
 returns table (id bigint, app text, app_name text, requester_name text, note text, asked_at timestamptz, abstained text[],
                i_abstained boolean, on_you boolean, may_abstain boolean)
@@ -514,7 +521,10 @@ language sql stable security definer set search_path = '' as $$
      where me.member_id is not null
        and q.status = 'waiting'
        and coalesce(foundation.request_still_needed(q.id), false)
-       and coalesce(foundation.may_decide(me.member_id, q.id), false))
+       -- only those who could decide it: begin
+       and coalesce(foundation.may_decide(me.member_id, q.id), false)
+       -- only those who could decide it: end
+       )
   select r.id, r.app, r.app_name, foundation.display_name(r.member_id), r.note, r.asked_at,
          coalesce((select array_agg(foundation.display_name(x.member_id) order by x.at, foundation.display_name(x.member_id))
                      from foundation.request_abstentions x where x.request_id = r.id), '{}'::text[]),

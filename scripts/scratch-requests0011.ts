@@ -375,16 +375,33 @@ export async function requests0011(db: pg.Client, expect: Expect, ctx: { ownerSu
     const ASK_NOTE = 'Ready to look after the volunteers';
     const callers = [owner, jane, joan, john, yuri, vera, rita, stranger];
     const rowOf = async (w: Who) => (await read(w)).find((r) => Number(r.id) === reqId);
-    const seen = new Map<Who, Row[]>();
-    for (const w of callers) seen.set(w, await read(w));
     const deciders = [owner, jane, joan];
-    const readsRight = deciders.every((w) => {
-      const r = seen.get(w)?.find((x) => Number(x.id) === reqId);
-      return !!r && r.note === ASK_NOTE && r.requester_name === 'John Smith' && r.app === 'palimpath' && Array.isArray(r.abstained) && (r.abstained as string[]).length === 0
-        && r.i_abstained === false && r.on_you === false;
-    }) && callers.filter((w) => !deciders.includes(w)).every((w) => seen.get(w)?.length === 0);
-    E(`who sees which request (ostiarch_requests): the platform owner, Jane and Joan see John's, with his note; John (the requester), Yuri (helper, no decider), Vera, Rita (read_log only) and a stranger see none (${callers.map((w) => `${short(w)}: ${seen.get(w)?.length}`).join(', ')})`,
-      readsRight);
+    // Who sees which row: the counts, and who sees what they shouldn't (a decider without John's row as it should read,
+    // or anyone else with any row at all).
+    const whoSees = async () => {
+      const seen = new Map<Who, Row[]>();
+      for (const w of callers) seen.set(w, await read(w));
+      const wrong = callers.filter((w) => {
+        if (!deciders.includes(w)) return seen.get(w)?.length !== 0;
+        const r = seen.get(w)?.find((x) => Number(x.id) === reqId);
+        return !(r && r.note === ASK_NOTE && r.requester_name === 'John Smith' && r.app === 'palimpath' && Array.isArray(r.abstained)
+          && (r.abstained as string[]).length === 0 && r.i_abstained === false && r.on_you === false);
+      }).map(short);
+      return { wrong, counts: callers.map((w) => `${short(w)}: ${seen.get(w)?.length}`).join(', ') };
+    };
+    const audience = await whoSees();
+    E(`who sees which request (ostiarch_requests): the platform owner, Jane and Joan see John's, with his note; John (the requester), Yuri (helper, no decider), Vera, Rita (read_log only) and a stranger see none (${audience.counts}${audience.wrong.length ? `; wrong: ${audience.wrong.join(', ')}` : ''})`,
+      audience.wrong.length === 0);
+    // Sabotage: the read's own audience filter (may_decide) cut out of ostiarch_requests, and the line above goes red,
+    // naming who now sees a request that isn't theirs to decide: John, the requester, among them.
+    await db.query('savepoint no_audience_filter');
+    try {
+      const done = await cutOut('foundation.ostiarch_requests()', 'only those who could decide it');
+      const leaky = await whoSees();
+      E(`...sabotage: with "only those who could decide it" cut out of ostiarch_requests (${done ? 'cut' : 'NOT cut: markers missing'}), the who-sees line goes red, naming John (${leaky.counts}; wrong: ${leaky.wrong.join(', ') || 'none'})`,
+        audience.wrong.length === 0 && done && leaky.wrong.includes('John') && !leaky.wrong.some((n) => ['the platform owner', 'Jane', 'Joan'].includes(n)));
+    } catch (e) { E(`...sabotage: the audience filter cut (${describeDbError(e)})`, false); }
+    finally { await db.query('rollback to savepoint no_audience_filter'); }
     // No new eyes: for every row any caller gets, that caller may already see the requester and every abstainer
     // (may_see_member, asked with that caller's sign-in, as master). Run at three moments; one line after the last.
     const eyesWrong: string[] = [];
@@ -515,8 +532,9 @@ export async function requests0011(db: pg.Client, expect: Expect, ctx: { ownerSu
       janeOut.ok && flat(janeOut.line?.detail) === flat({ request: reqId }) && oneLeft === 1);
     {
       const ownerRow = await rowOf(owner);
-      E(`...and the platform owner's row says it's on him, and still never offers abstaining (on_you ${ownerRow?.on_you}, may_abstain ${ownerRow?.may_abstain}, abstained ${JSON.stringify(ownerRow?.abstained)})`,
-        ownerRow?.on_you === true && ownerRow?.may_abstain === false && ownerRow?.i_abstained === false && (ownerRow?.abstained as string[] | undefined)?.length === 2);
+      E(`...and the platform owner's row says it's on him, still never offers abstaining, and names who abstained in the order they did (on_you ${ownerRow?.on_you}, may_abstain ${ownerRow?.may_abstain}, abstained ${JSON.stringify(ownerRow?.abstained)})`,
+        ownerRow?.on_you === true && ownerRow?.may_abstain === false && ownerRow?.i_abstained === false
+        && JSON.stringify(ownerRow?.abstained) === JSON.stringify(['Joan Anderson', 'Jane Doe']));
     }
     await noNewEyes('after Jane abstained');
     await abstainAgreement('after Jane abstained');
