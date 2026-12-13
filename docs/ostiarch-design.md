@@ -170,7 +170,7 @@ Each app's Rules tab may raise it to "everyone" (§5.5).
   - their sign-ins (Google, Microsoft), and adding a second one;
   - **the authenticator-app switch;**
   - which apps they can use;
-  - **"delete my account"** (the existing former-guest tombstone, design.md §7.6).
+  - **"Leave the guest list"** (the existing former-guest tombstone, design.md §7.6). It goes through the one change path (kind `leave`, the caller only) and is logged. History keeps the name as "Jane Doe (left)". An App owner hands the app over first. (Was "delete my account" until 12 Dec 2026, when the owner named it.)
 
 ### 5.8 Each app checks its own door
 - Signed in, but without that app? The person sees a polite page: *"You don't have access to SlowLifeBuilder. Ask its admin."*
@@ -316,6 +316,18 @@ Each app's Rules tab may raise it to "everyone" (§5.5).
 - design.md §10 listed this as "a security-event log (failed sign-ins, refused requests)", designed-later; this is where it lands.
 
 Each phase gets its own plan, built on this design. Each ends with live steps in the usual phrasebook style.
+
+### 7.1 The owner's roadmap additions (12 Dec 2026)
+
+Four requests the owner added after phase 1 was built. Each is its own later plan. The order below is his; the timings are his estimates.
+
+| When | What | Security notes (Boswell's, for that plan) |
+|---|---|---|
+| **Soon-ish** | **Account request.** From an app's "not invited" page, a person asks to join that app. An Admin of that app accepts, denies, or **provisionally approves** for a higher Admin or the owner to confirm. The provisional path is §9's "restricted admins whose changes wait for approval". | The requester signs in with Google (or Microsoft) **first**, so the address is proven theirs. Requests are rate-limited, so the queue can't be flooded. Every request, answer and provisional approval is a Log line. The reply never says whether an address is already on the guest list (Review Focus 4). |
+| **About 3 months** | **Create account.** Self sign-up, per app: fully open, or open only to whitelisted domains. | This reverses today's rule that strangers are refused at sign-up (the sign-up hook). So it is a **per-app switch, off by default**, with a default role for newcomers (never above Member). Before it is switched on: the privacy pages, Supabase's user limits, and abuse (fake sign-ups, spam). |
+| **6+ months** | **Domain whitelist.** The owner whitelists whole domains for an app (useful when an organisation installs an app for its own people). | A domain counts only from a **verified identity**: the provider must vouch for the address, never a typed one. For Microsoft, check the tenant as well as the domain: an email domain alone can be claimed by another tenant (design.md G8, takeover safety). |
+| **After the domain whitelist** | **Guests for domain-whitelisted apps.** Individual outside addresses added to such an app, with limited access. | A guest is an ordinary square with a limited role, so this needs no new power model. The grid marks guests apart from the domain's own people. Guests never inherit the domain rule. |
+
 
 ---
 

@@ -10,6 +10,7 @@ import { isolationOnScratch } from './scratch-isolation';
 import { change0008 } from './scratch-change0008';
 import { reads0009 } from './scratch-reads0009';
 import { guestList11b } from './scratch-guestlist11b';
+import { phase1Rehearsal } from './scratch-phase1';
 import { declareViaRunner } from './scratch-declaration';
 import { integrity } from './scratch-integrity';
 import { defaultsInForce, supabaseDefaultsSql } from './scratch-defaults';
@@ -909,6 +910,10 @@ async function main() {
     // rights for signed-in people) are put back, 0007-0009 applied over them, and everything is rolled back inside it before
     // 0007-0009 are applied again just below.
     await guestList11b(db, expect, { ownerSub: userId, ownerEmail: OWNER, version: VERSION });
+    // ── phase1Rehearsal: the whole of phase 1 in live's order, with stand-ins for the apps (Ostiarch phase 1, Task 13) ─────────
+    // In scripts/scratch-phase1.ts: live today (0001-0006, the handover with its own check, the fingerprints), then P2 (0007-0009 as
+    // foundation_deploy) and P3 (each app's declaration as its deploy login), then the checks. Rolled back inside it; step timings printed.
+    await phase1Rehearsal(db, expect, { ownerSub: userId, ownerEmail: OWNER, version: VERSION });
     try {
       const rest = await applyFoundationMigrations(db, { version: VERSION, mode: 'caller' });
       expect(`0007, 0008 and 0009 applied for the checks below (${rest.applied.join(', ') || 'none'})`, rest.applied.join(',') === `${FILE_0007},0008_change_path_and_log.sql,0009_ostiarch_reads.sql`);

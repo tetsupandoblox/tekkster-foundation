@@ -386,6 +386,201 @@ The fingerprints stay in the ledgers; the old runners ignore them. Then `git che
 - `the gate refused …` → a migration file reaches outside its own area. Nothing was applied.
 - `policy: own lists …` or `policy: reads lists …` → an app's `scripts/migration-policy.ts` names a schema no app may own or read. Nothing was applied. That's a mistake in the app; tell Boswell.
 
+## Ostiarch phase 1 (0.7.0): the live steps
+
+**What this is:** foundation 0.7.0 gives every person a role in each app, instead of one guest list that opens every app. It adds Ostiarch, the admin site where you see and change who may use which app. These are the steps to put it live, in order. Nothing here has run on live yet.
+
+**Words used below:**
+- **Worktree:** a second folder holding one branch of the same app. `VehicleComparo-ostiarch` and `MapsInteractiveFun-ostiarch` hold each app's `ostiarch-phase-1` branch. The live steps run from them, because that branch is where 0.7.0 lives. Your usual folders stay on their own branches and are not touched.
+- **Square:** one person's role in one app (a square in Ostiarch's grid).
+- **Declaration:** an app telling the foundation the names of its own powers (VehicleComparo: "edit values", "set the AI cap"). It lives in the app's `access.ts`.
+- **Deploy login, master, preflight, pin, ledger:** as in the migration-safety section above.
+
+**The order at a glance:**
+
+| Step | What happens | Where |
+|---|---|---|
+| 0 | Rehearse on scratch | the foundation, and both apps |
+| P1 | Release the foundation (tag `v0.7.0`), pin both app branches to it | the foundation, then both worktrees |
+| P2 | The foundation's 0007, 0008 and 0009, as its own login | VehicleComparo's worktree |
+| P3 | Each app's migrate: VehicleComparo's 0020 and both declarations | both worktrees |
+| P4 | Both preflights, all green | both worktrees |
+| P5 | Create Ostiarch on Vercel, and tell Supabase its address | Vercel and Supabase dashboards |
+| P6 | Your first sign-in to Ostiarch, and one harmless change | the browser |
+| P7 | `ostiarch.com` points at Ostiarch | Vercel |
+| P8 | Merge both apps and push (VehicleComparo's `/admin` goes away) | both worktrees |
+
+**Keep P2 to P8 short, one sitting if you can.** From P2 on, the guest list changes only through Ostiarch's one logged path. So live VehicleComparo's old `/admin` page can no longer add guests or change roles, and its "hand over ownership" button is refused. Ostiarch takes over at P5 and P6. The gap is safe, only inconvenient.
+
+**After every step:** look at both live sites yourself before the next step.
+
+### 0. First, rehearse on scratch
+
+```
+! cd ~/tetsuapps/tekkster-foundation && npm run test:scratch
+! cd ~/tetsuapps/VehicleComparo-ostiarch && npm run rehearse
+! cd ~/tetsuapps/MapsInteractiveFun-ostiarch && npm run rehearse
+```
+
+*What this does:* each builds a whole database on scratch, plays the live steps in order, runs every check, then undoes everything. The foundation's run includes `phase1Rehearsal`: phase 1 end to end, with stand-ins for both apps, printing how long each step took. VehicleComparo's uses its real migrations and takes about 90 minutes. Palimpath's takes about 8 minutes.
+*What to look for:* `SCRATCH TESTS PASS`, then `REHEARSAL PASS` twice. Any red cross outside a line that says `sabotage` means stop.
+*Needs:* `SCRATCH_DATABASE_URL` in each worktree's `.env.local` (Palimpath's needed it added by hand on 12 Dec 2026).
+*Undo:* none needed. Nothing was saved.
+
+### P1. Release the foundation, then pin both apps to it
+
+First, check the release:
+
+```
+! cd ~/tetsuapps/tekkster-foundation && npm run release:check
+```
+
+Then merge, tag and push, **with your go**:
+
+```
+cd ~/tetsuapps/tekkster-foundation && git checkout main && git merge --ff-only ostiarch-phase-1 && git tag v0.7.0 && git push origin main v0.7.0
+```
+
+Then pin each app's branch to the release. Each line also deletes that worktree's `.npmrc`, a development-only file that made npm copy the foundation from the folder next door:
+
+```
+! cd ~/tetsuapps/VehicleComparo-ostiarch && rm .npmrc && npm install github:tetsupandoblox/tekkster-foundation#v0.7.0 && git commit -m "Foundation 0.7.0" package.json package-lock.json .npmrc
+! cd ~/tetsuapps/MapsInteractiveFun-ostiarch && rm .npmrc && npm install github:tetsupandoblox/tekkster-foundation#v0.7.0 && git commit -m "Foundation 0.7.0" package.json package-lock.json .npmrc
+```
+
+*What this does:* the check confirms the foundation is ready to publish. The merge moves the foundation's `main` to the branch (it refuses if `main` has moved on), names that point `v0.7.0`, and sends both to GitHub. The foundation repository is public. Each pin line changes that app's `package.json` from the folder copy to the published `#v0.7.0`, installs it, and commits the change on the app's branch (not pushed).
+*What to look for:* `RELEASE CHECK PASS — ready to tag v0.7.0`; the push lists `main` and `v0.7.0`; each `npm install` ends without an error; each commit reports `3 files changed`.
+*Undo:* a pushed tag is never moved: a fix would be 0.7.1. The pin commits can be undone with `git reset --hard HEAD~1` in that worktree (nothing was pushed).
+
+**What visitors run:** both live sites are built from each app's `main`, which still pins 0.6.1. They stay on it until P8. That is fine: 0.7.0's database changes keep every answer the apps ask for today.
+
+### P2. The foundation's 0007, 0008 and 0009, as its own login
+
+```
+! cd ~/tetsuapps/VehicleComparo-ostiarch && npm run db:foundation -- --until 0009_ostiarch_reads.sql
+```
+
+*Why `--until`:* the runner applies one live step at a time. With three files waiting it refuses (`nothing applied: 3 migrations are waiting`) unless the command names the last one to apply. Naming 0009 makes these three files one step. Each file still runs in its own transaction, so if 0008 failed, 0007 would stay applied and the run would stop there; then tell Boswell.
+
+*What this does:* applies the three new foundation migrations, logged in as `foundation_deploy` (the foundation's own login, from `FOUNDATION_MIGRATE_DATABASE_URL`). 0007 adds the apps, roles, powers and squares, and gives everyone their day-one squares: you become App owner of every app, and every current guest becomes a Member of VehicleComparo and Palimpath. 0008 adds the one change path and its log. It takes back every direct write to the guest list, and drops VehicleComparo's old guard from it. 0009 adds Ostiarch's read doorways and keeps a leaver's name for history.
+*What to look for:* `✅ applied` for `0007_apps_roles_capabilities.sql`, `0008_change_path_and_log.sql` and `0009_ostiarch_reads.sql`. Then the last line: `Done: 3 applied now, … already there. Ran as the foundation's own login; database foundation version: 0.7.0 or newer.`
+*What changes for you right away (Ruling J):* live VehicleComparo's `/admin` page still exists until P8, but its role changes, its "add a guest" and the old `transfer_ownership` hand-over are now refused (`42501`, "permission denied"). That is expected. Keep this gap short.
+*Before any `db:roles handover` re-run:* 0007 must already be applied. The handover now reads the list of apps from the database (`foundation.apps`), and that table arrives with 0007. No re-run is planned. Rehearsed: after phase 1, a re-run is refused by its own check, `handover refused, nothing written: … permission denied for table role_assignments`. It is safe, but it means a re-run needs a small foundation fix first: ask Boswell before ever running one.
+*Undo:* none in one line. P2's tables and functions only add, and every app answer stays as it was (rehearsed: every made-up person's access is identical before and after). If something must go back, stop and tell Boswell; a new migration would be written and rehearsed.
+
+### P3. Each app's migrate: VehicleComparo's 0020, and both declarations
+
+```
+! cd ~/tetsuapps/VehicleComparo-ostiarch && npm run db:migrate
+! cd ~/tetsuapps/MapsInteractiveFun-ostiarch && npm run db:migrate
+```
+
+*What this does:* for VehicleComparo, applies its migration 0020 and sends its `access.ts`, in **one** transaction: either both land, or neither does. 0020 moves VehicleComparo's 12 read rules from "on the guest list" to "has a square in VehicleComparo". It also makes "edit values" and "set the AI cap" ask the foundation, and lets only the server read this month's AI spend. For Palimpath, there is no migration: it sends its `access.ts` alone (Palimpath adds no names of its own).
+*What to look for:* VehicleComparo: `✅ applied          0020_access_per_app.sql`, then `✅ declared         2 new for vehiclecomparo (2 capabilities, 0 roles in access.ts), in the same transaction as the files`. Palimpath: `✅ declared         nothing new for palimpath (0 capabilities, 0 roles in access.ts), in the same transaction as the files`. Then `Done: …` for each.
+*A first on live:* this is the first time `declare()` runs for real. It checks the login the connection was made with (`session_user`): it must be the app's own deploy login. If it says `Not allowed: only vehiclecomparo_owner declares names for vehiclecomparo.`, then nothing was applied, not even 0020. Check that `MIGRATE_DATABASE_URL` in that worktree's `.env.local` is that app's own deploy line, then run it again. (Rehearsed: the rule itself is asked by name, and a refused declaration leaves nothing behind.)
+*Undo:* for VehicleComparo's 0020, a ready undo exists: `supabase/undo/0020_undo.sql` in VehicleComparo's repository. It puts back the rules exactly as they were before 0020. To use it, copy it into `supabase/migrations` as the next number, commit, and migrate:
+
+```
+! cd ~/tetsuapps/VehicleComparo-ostiarch && cp supabase/undo/0020_undo.sql supabase/migrations/0021_undo_0020.sql && git add supabase/migrations/0021_undo_0020.sql && git commit -m "0021: undo 0020" && npm run db:migrate
+```
+
+It was rehearsed (the gate accepts it as 0021, and the old answers come back). The declarations need no undo: a declared name is only a row, and nothing asks it once 0020 is undone.
+
+### P4. Both preflights, all green
+
+```
+! cd ~/tetsuapps/VehicleComparo-ostiarch && npm run preflight
+! cd ~/tetsuapps/MapsInteractiveFun-ostiarch && npm run preflight
+```
+
+*What this does:* each app's read-only live checks. Nothing is saved.
+*What to look for:* every line green in both, including the foundation version line (`0.7.0`), the declaration line, the access-integrity line and the migration-safety line. In VehicleComparo's database rules, the rewritten lines say "refused 42501, permission denied (was: …)": that is the new path working, not a failure. Any red line means stop and tell Boswell, copying the line. (Not verified on live yet: the rehearsals show these lines green on scratch, and live has never run a 0.7.0 preflight.)
+*Undo:* none needed. Nothing was saved.
+
+### P5. Create Ostiarch on Vercel, and tell Supabase its address
+
+In Vercel's dashboard, add a new project from the foundation's GitHub repository:
+1. **Project name:** `ostiarch`.
+2. **Root Directory:** `ostiarch` (the folder inside the foundation repository).
+3. **Include source files outside of the Root Directory in the Build Step:** must be **on**. Ostiarch is built from its folder but installs the foundation from the folder above it.
+4. **Environment variables:** exactly two, the same values the apps use: `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`. **No service key**, and no database address. Ostiarch acts only as the signed-in person.
+5. **Domain:** add `ostiarch.tekkster.works`.
+
+Then in Supabase's dashboard, Authentication, URL Configuration, add this to **Redirect URLs**:
+
+```
+https://ostiarch.tekkster.works/**
+```
+
+*What this does:* builds and serves Ostiarch at its own address. The Redirect URL lets Google sign-in send people back to Ostiarch. (On the laptop, Ostiarch runs on port 3200: `npm run dev` in `ostiarch/`.)
+*What to look for:* Vercel's build ends "Ready". Visiting `https://ostiarch.tekkster.works` shows Ostiarch's sign-in page.
+*Undo:* delete the Vercel project and remove the Redirect URL. Nothing in the database depends on them.
+
+### P6. Your first sign-in to Ostiarch, and one harmless change
+
+1. Open `https://ostiarch.tekkster.works` and sign in with Google.
+2. The grid shows you as **App owner** in every column: Foundation, VehicleComparo and Palimpath. Every current guest shows as Member in VehicleComparo and Palimpath.
+3. Whitelist a spare test account of yours into `palimpath` as **Member**.
+4. Open the **Log** tab: one new line says you whitelisted that person into Palimpath.
+5. Remove that square again: click it, then **Remove**. The Log gains a second line.
+
+*What this does:* the first real use of the change path, the log and the grid, with a change that affects nobody.
+*What to look for:* the grid as described, and one Log line per change, each naming you.
+*Undo:* step 5 is the undo of step 3. The test account stays on the guest list with no square, so it can use no app. To take it off the list entirely, sign in to Ostiarch as that account and use **Leave the guest list** on My account.
+
+### P7. `ostiarch.com` points at Ostiarch
+
+In Vercel, on the `ostiarch` project, add the domain `ostiarch.com` and choose **Redirect to** `ostiarch.tekkster.works`.
+
+*What this does:* anyone typing `ostiarch.com` lands on Ostiarch's real address. Sign-in stays on one address, the one Supabase knows.
+*What to look for:* visiting `https://ostiarch.com` ends on `https://ostiarch.tekkster.works`.
+*Undo:* remove the domain from the project.
+
+### P8. Merge both apps and push
+
+First bring each branch up to date with its `main`, in case `main` moved since (Palimpath's often does):
+
+```
+! cd ~/tetsuapps/VehicleComparo-ostiarch && git fetch origin && git merge origin/main
+! cd ~/tetsuapps/MapsInteractiveFun-ostiarch && git fetch origin && git merge origin/main
+```
+
+If either merge reports a conflict, stop and tell Boswell. If either brought anything new, run that app's rehearsal again before going on.
+
+Then, **with your go**, send each branch to GitHub as the new `main`:
+
+```
+cd ~/tetsuapps/VehicleComparo-ostiarch && git push origin ostiarch-phase-1:main
+cd ~/tetsuapps/MapsInteractiveFun-ostiarch && git push origin ostiarch-phase-1:main
+```
+
+*What this does:* each push moves GitHub's `main` to the branch, and Vercel builds it. It refuses if `main` has commits the branch lacks (that is what the merge above prevents). Your usual folders are not touched; run `git pull` in them when convenient. After the deploy, VehicleComparo's `/admin` page is gone (Ostiarch does its job), each app lets in only people with a square in it, and both apps' "⌂ Your apps" button opens Ostiarch's My account. Palimpath's `/apps` page now sends people there too.
+*What to look for:* both Vercel builds "Ready". Sign in to each site: it works as before. `/admin` on VehicleComparo shows "not found".
+*Undo:* push the previous `main` back (Boswell prepares it: the commit ID is in GitHub's history). The database stays on 0.7.0, which the old code also works with.
+
+### After going live
+
+**Bake-in checks, over the first few days:**
+- Sign out of Ostiarch. A signed-out "sign out" request answers 303 and lands on the sign-in page. Sign in, sign out, and (with a test account) "Leave the guest list" all work end to end.
+- In the grid, scroll sideways: the Person column and the corner stay crisp on top. The filter pop-up sits under its column. A square's panel takes the keyboard focus, closes with Escape, and gives the focus back.
+- VehicleComparo's AI spend display still shows this month's spend (only the server reads it now).
+- From either app, "⌂ Your apps" when signed out of Ostiarch: after signing in, does the page still scroll to "Your apps" (`#your-apps`)? If not, tell Boswell; it is cosmetic.
+
+**Your open choice:** `tekkster.works` itself (the bare address) now ends on Ostiarch's My account, through Palimpath's old `/apps` page, which redirects there. Keep that, or point `tekkster.works` somewhere else in Vercel. Your call; nothing depends on it.
+
+**When everything is done, delete the two copies of the live settings** the worktrees hold (your usual folders keep theirs):
+
+```
+! rm ~/tetsuapps/VehicleComparo-ostiarch/.env.local
+! rm ~/tetsuapps/MapsInteractiveFun-ostiarch/.env.local
+```
+
+*What this does:* removes the second copy of each app's live database addresses and deploy logins. Nothing is lost: the originals stay in `~/tetsuapps/VehicleComparo` and `~/tetsuapps/MapsInteractiveFun`. **This cannot be undone,** except by copying the file again from those folders.
+
+### A note on what the scratch rehearsal assumes about new functions
+
+Supabase gives every new function in `public` a run right for signed-out visitors, signed-in people and the server, unless the creating role's defaults say otherwise. Live's defaults for master in `public` are **already narrowed** (read 11 Dec 2026). The foundation's scratch suite nevertheless puts the **stock** Supabase defaults back before 0007 (`scripts/scratch-defaults.ts`). So scratch models the **worst case**, not live: every "take back the run right" line in 0007 to 0009 is proved to matter even on a project with Supabase's original defaults. That is deliberate, and it is why the rehearsal is stricter than live, never looser.
+
 ## If something says no
 
 - `nothing applied: … different projects` → one of the two addresses in `.env.local` was pasted from another project. Fix it, and never share the file.
