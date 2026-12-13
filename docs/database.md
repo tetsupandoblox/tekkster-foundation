@@ -633,13 +633,21 @@ cd ~/tetsuapps/tekkster-foundation && git tag v0.7.1 ostiarch-0.7.1 && git push 
 
 ### B. Apply 0010, as the foundation's own login
 
+This changes the live database. **With your go:**
+
 ```
 ! cd ~/tetsuapps/VehicleComparo-ostiarch && npm install --no-save github:tetsupandoblox/tekkster-foundation#v0.7.1 && npm run db:foundation -- --until 0010_app_addresses.sql
 ```
 
 *What this does:* puts 0.7.1 into VehicleComparo's worktree for this one command, without changing its `package.json` (`--no-save`). Then it applies 0010, logged in as `foundation_deploy` (from `FOUNDATION_MIGRATE_DATABASE_URL`), and records 0.7.1 as the database's foundation version. Only one file waits, so `--until` is not strictly needed; naming it keeps the step exact.
 *What to look for:* `✅ applied` for `0010_app_addresses.sql`, then `Done: 1 applied now, …`.
-*Then put the worktree back on its own pin:* `! cd ~/tetsuapps/VehicleComparo-ostiarch && npm install`. The app stays pinned to `#v0.7.0`. That is fine: an app works with a newer foundation database.
+*Then put the worktree back on its own pin:*
+
+```
+! cd ~/tetsuapps/VehicleComparo-ostiarch && npm install
+```
+
+The app stays pinned to `#v0.7.0`. That is fine: an app works with a newer foundation database.
 *Undo:* none in one line. 0010 only adds a kind of change and fills empty addresses. If something must go back, stop and tell Boswell; a new migration would be written and rehearsed.
 
 ### C. Both preflights, all green
