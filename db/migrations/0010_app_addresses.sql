@@ -17,11 +17,17 @@
 -- link, and agrees with this). Null when the address is fine, else the plain words of the problem. The address is the
 -- trimmed text; the caller turns an empty one into "clear it" before asking.
 --   - at most 300 characters;
---   - no spaces, tabs or other invisible characters anywhere, no backslash, and no @ at all (so never a user@ part: a
---     link that hides a different site behind a name before the @);
+--   - only plain printable ASCII characters (! to ~): so no spaces, tabs or line breaks, and no accented, look-alike or
+--     invisible characters anywhere (a right-to-left override or a zero-width space could make the shown text lie);
+--   - no backslash, and no @ at all (so never a user@ part: a link that hides a different site behind a name before the @);
 --   - either https:// and an internet name with at least one dot (an optional :port, then an optional path), or, for the
 --     laptop, http://localhost:<port> or http://127.0.0.1:<port>. Nothing else: no javascript:, no plain http to anywhere.
+--     The scheme, localhost and 127.0.0.1 are written in lower case; a site name may use capitals.
 --   - a port, when given, is 1 to 65535.
+-- Every character class below is a plain ASCII range (compared by code point), never a locale class such as [:space:],
+-- so the answer is the same on every database whatever its locale: the function is truly immutable.
+-- Ostiarch's lib/links.ts (addressProblem) applies the same rule; ostiarch/lib/address-cases.ts lists the cases both are
+-- held to (its unit test, and block addresses0010 of the scratch suite against this function).
 create or replace function foundation.app_address_problem(p_address text)
 returns text language plpgsql immutable set search_path = '' as $$
 declare
@@ -33,11 +39,14 @@ begin
   if length(p_address) > 300 then
     return 'An app''s address is at most 300 characters.';
   end if;
-  if p_address ~ '[[:space:][:cntrl:]\\@]' then
-    return 'An app''s address has no spaces, no backslash and no at sign (never a name before the site).';
+  if p_address !~ '^[!-~]+$' then
+    return 'An app''s address has no spaces, and only plain characters (no accented or invisible ones).';
   end if;
-  if not (p_address ~* '^https://([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]*[a-z0-9])?(:[0-9]{1,5})?([/?#].*)?$'
-          or p_address ~* '^http://(localhost|127\.0\.0\.1):[0-9]{1,5}([/?#].*)?$') then
+  if p_address ~ '[\\@]' then
+    return 'An app''s address has no backslash and no at sign (never a name before the site).';
+  end if;
+  if not (p_address ~ '^https://([A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?\.)+[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(:[0-9]{1,5})?([/?#].*)?$'
+          or p_address ~ '^http://(localhost|127\.0\.0\.1):[0-9]{1,5}([/?#].*)?$') then
     return 'An app''s address starts with https:// and a site name (or, on the laptop, http://localhost:<port> or http://127.0.0.1:<port>).';
   end if;
   port := substring(p_address from '^[A-Za-z]+://[^/:?#]+:([0-9]+)');
@@ -69,6 +78,7 @@ begin
   allowed := me is not null and (coalesce(foundation.is_platform_owner(), false)
     or exists (select 1 from foundation.role_assignments r where r.app = p_app and r.role = 'app_owner' and r.member_id = me));
   if not coalesce(allowed, false) then
+    -- Names a role, not a capability (review M10): no capability grants this, on purpose, so there is none to name.
     raise exception using errcode = '42501',
       message = 'Not allowed: only the App owner of ' || coalesce(p_app, '(no app named)') || ', or the platform owner, sets its address.';
   end if;

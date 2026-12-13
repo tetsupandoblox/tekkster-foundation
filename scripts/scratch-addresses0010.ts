@@ -7,6 +7,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type pg from 'pg';
 import { addMadeUpSignIn, describeDbError, FOUNDATION_DIR } from '../src/db/index';
+import { ADDRESS_CASES } from '../ostiarch/lib/address-cases';
 
 type Expect = (label: string, pass: boolean) => void;
 type Who = { label: string; sub: string; email: string };
@@ -131,6 +132,16 @@ export async function addresses0010(db: pg.Client, expect: Expect, ctx: { ownerS
       ['John, for an app that does not exist', john, 'no_such_app', { address: site('john') }, NOT_OWNER, '42501'],
       ['John, naming no app', john, null, { address: site('john') }, NOT_OWNER, '42501'],
     ]);
+    // A former guest (review M6): Yuri leaves the guest list through the change path, then asks, still signed in with the same
+    // claims. Refused, nothing written or logged. Rolled back, so Yuri is a Member again below.
+    await db.query('savepoint former');
+    try {
+      const left = await act(yuri, 'leave', null, {});
+      const gone = (await one('select left_at is not null as gone from foundation.members where id = $1', [yuriId])).gone;
+      const w = await refusal('Yuri, a former guest', yuri, 'palimpath', { address: site('yuri') }, /only a current guest/, '42501');
+      E(`a former guest's set_app_address is refused (left: ${left.id ? 'yes' : `NO: ${left.code}`}, gone: ${gone}; ${w || 'refused 42501, nothing written, nothing logged'})`, !!left.id && gone === true && w === '');
+    } catch (e) { E(`a former guest (${describeDbError(e)})`, false); }
+    finally { await db.query('rollback to savepoint former'); }
     // Sabotage: the permission check weakened (any Admin of the app may), and Joan's refusal line goes red: she gets through.
     await db.query('savepoint weak_check');
     try {
@@ -155,10 +166,21 @@ export async function addresses0010(db: pg.Client, expect: Expect, ctx: { ownerS
       ['a backslash', owner, 'palimpath', { address: 'https://palimpath.example.invalid\\evil' }, /no backslash/, '22023'],
       ['301 characters', owner, 'palimpath', { address: `https://${'a'.repeat(301 - 'https://'.length - '.invalid'.length)}.invalid` }, /at most 300 characters/, '22023'],
       ['port 70000', owner, 'palimpath', { address: 'https://palimpath.example.invalid:70000' }, /port from 1 to 65535/, '22023'],
+      ['a right-to-left override in the path', owner, 'palimpath', { address: 'https://palimpath.example.invalid/\u202Efdp.exe' }, /only plain characters/, '22023'],
+      ['a zero-width space in the path', owner, 'palimpath', { address: 'https://palimpath.example.invalid/a\u200Bb' }, /only plain characters/, '22023'],
       ['a number, not text', owner, 'palimpath', { address: 5 }, /is text, or null/, '22023'],
       ['a detail too many', owner, 'palimpath', { address: site('x'), name: 'x' }, /takes exactly these details: address/, '22023'],
       ['no address key', owner, 'palimpath', {}, /takes exactly these details: address/, '22023'],
     ]);
+    // The same table Ostiarch's safeLink is unit-tested with (ostiarch/lib/address-cases.ts): the database's rule must
+    // accept and refuse exactly those cases, so the two can't drift apart (review M4).
+    const differ: string[] = [];
+    for (const [address, ok] of ADDRESS_CASES) {
+      const problem = (await one('select foundation.app_address_problem($1) as p', [address])).p as string | null;
+      if ((problem === null) !== ok) differ.push(`${JSON.stringify(address).slice(0, 60)}: ${problem ?? 'accepted'}`);
+    }
+    E(`the database's address rule agrees with Ostiarch's on every shared case (${ADDRESS_CASES.length - differ.length}/${ADDRESS_CASES.length}${differ.length ? `; differ: ${differ.join('; ')}` : ''})`,
+      ADDRESS_CASES.length >= 20 && differ.length === 0);
     const exactly300 = `https://${'a'.repeat(300 - 'https://'.length - '.invalid'.length)}.invalid`;
     await db.query('savepoint at_limit');
     try {
