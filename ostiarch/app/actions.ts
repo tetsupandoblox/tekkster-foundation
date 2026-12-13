@@ -3,6 +3,7 @@ import { revalidatePath } from "next/cache";
 import { requestChange } from "@/lib/ostiarch";
 import { fail, type ChangeState } from "@/lib/change-state";
 import { abstainFor, decideFor } from "@/lib/requests";
+import { handOverFor } from "@/lib/handover";
 
 // Give someone a role in an app, or (role null) take their square away. kind "set_role" {member, role}.
 // The database decides; its own words come back if it refuses. The grid is then re-read from the server.
@@ -75,6 +76,21 @@ export async function decideRequest(app: string, request: number, decision: "app
 // Refreshed whether accepted or refused, as decideRequest is.
 export async function abstainRequest(app: string, request: number): Promise<ChangeState> {
   const result = await abstainFor(app, request, requestChange);
+  revalidatePath("/people");
+  revalidatePath("/account");
+  revalidatePath("/", "layout");
+  return result;
+}
+
+// Hand an app over to someone already in it (0.8.1): kind "transfer_app_owner" {member} (lib/handover.ts handOverFor).
+// Only the app and the receiver come from the browser; who hands over is the database's caller. Never for Ostiarch itself
+// (the box isn't shown, and the database refuses anyone but the platform owner there).
+// Refreshed whether accepted or refused: a refusal can mean the page was stale (handed over already, or the person left).
+// App settings (the App owner line), People & Roles (the squares), My account (the roles) and the layout (the tab count,
+// since the old App owner becomes Admin) are all refreshed.
+export async function handOver(app: string, member: string): Promise<ChangeState> {
+  const result = await handOverFor(app, member, requestChange);
+  revalidatePath("/settings");
   revalidatePath("/people");
   revalidatePath("/account");
   revalidatePath("/", "layout");
