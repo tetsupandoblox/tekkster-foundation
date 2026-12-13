@@ -1,22 +1,28 @@
-// The header's tab decision (final review I2): a plain member sees only My account.
+// The header's tab decision (final review I2): a plain member sees only Your apps and My account (Your apps since 0.7.1).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { visibleTabs } from '../ostiarch/lib/tabs.ts';
 
 const labels = (managesAnApp: boolean, readsALogLine: boolean) => visibleTabs({ managesAnApp, readsALogLine }).map((t) => t.label).join(',');
 
-test('tabs: a plain member (manages nothing, reads no log) sees only My account', () => {
-  assert.equal(labels(false, false), 'My account');
+test('tabs: a plain member (manages nothing, reads no log) sees only Your apps and My account', () => {
+  assert.equal(labels(false, false), 'Your apps,My account');
 });
-test('tabs: someone who manages an app and reads its log sees all four', () => {
-  assert.equal(labels(true, true), 'Grid,Apps,Log,My account');
+test('tabs: someone who manages an app and reads its log sees all five, Your apps after Log', () => {
+  assert.equal(labels(true, true), 'Grid,Apps,Log,Your apps,My account');
 });
 test('tabs: a manager with no log lines to read gets Grid and Apps, not Log', () => {
-  assert.equal(labels(true, false), 'Grid,Apps,My account');
+  assert.equal(labels(true, false), 'Grid,Apps,Your apps,My account');
 });
 test('tabs: a custom role with only read_log keeps its Log tab', () => {
-  assert.equal(labels(false, true), 'Log,My account');
+  assert.equal(labels(false, true), 'Log,Your apps,My account');
 });
 test('tabs: every tab points at a page the door knows', () => {
-  assert.deepEqual(visibleTabs({ managesAnApp: true, readsALogLine: true }).map((t) => t.href), ['/', '/apps', '/log', '/account']);
+  assert.deepEqual(visibleTabs({ managesAnApp: true, readsALogLine: true }).map((t) => t.href), ['/', '/apps', '/log', '/account#your-apps', '/account']);
+});
+test('tabs: Your apps is there for everyone, always just before My account, and opens My account at its Your apps list', () => {
+  for (const [m, l] of [[false, false], [true, false], [false, true], [true, true]] as const) {
+    const t = visibleTabs({ managesAnApp: m, readsALogLine: l });
+    assert.deepEqual(t.slice(-2), [{ href: '/account#your-apps', label: 'Your apps' }, { href: '/account', label: 'My account' }]);
+  }
 });

@@ -101,3 +101,15 @@ export function squareChoices(roles: RoleChoice[], current: Square | undefined, 
     ? { offered: roles.filter((r) => r.role === current.role || lower(r)), canRemove: false, note: `This is your own role. You can only step yourself down, to a lower role. ${leave}` }
     : { offered: here, canRemove: false, note: `This is your own role, and there is no lower role to step down to here. ${leave}` };
 }
+
+// "via … Admin" in the platform's own column (foundation 0.7.1; the owner, 13 Dec 2026: anyone who is an Admin of any app
+// should show as a member of Ostiarch). SHOWN, never stored: no square is written. For a person with no square of their
+// own in the platform's column (platformId, the hidden id "foundation", shown as Ostiarch) who holds Admin or App owner in
+// any other app the caller can see: "Member · via Palimpath Admin", or "Member · via Palimpath, VehicleComparo Admin"
+// (apps in the order given, by their shown names). Null otherwise: a real square there wins, and someone with only Member
+// squares, or none (a former guest never has any), gets no label. Clicking still opens the normal panel to give a real role.
+export function viaAdminLabel(row: GridRow, apps: { id: string; name: string }[], platformId = 'foundation'): string | null {
+  if (row.squares[platformId]) return null;
+  const via = apps.filter((a) => a.id !== platformId && ['admin', 'app_owner'].includes(row.squares[a.id]?.role ?? '')).map((a) => a.name);
+  return via.length ? `Member · via ${via.join(', ')} Admin` : null;
+}

@@ -1,10 +1,11 @@
 // The Apps tab: the apps you manage on the left, the chosen app's capability table on the right.
 // Which app is chosen is the ?app= id in the address (an app id, never a person). The database decides what is shown.
 import { OstiarchError, appRoles, apps, myAccount } from "@/lib/ostiarch";
-import { safeLink } from "@/lib/links";
+import { mayEditAddress, safeLink } from "@/lib/links";
 import CapabilityTable from "@/components/CapabilityTable";
 import NewRoleForm from "@/components/NewRoleForm";
 import AddAppForm from "@/components/AddAppForm";
+import AppAddressForm from "@/components/AppAddressForm";
 import Link from "next/link";
 
 export const metadata = { title: "Apps - Ostiarch" };
@@ -13,13 +14,14 @@ export const dynamic = "force-dynamic";
 export default async function AppsPage({ searchParams }: { searchParams: Promise<{ app?: string }> }) {
   const { app: wanted } = await searchParams;
   try {
-    // The platform-owner flag only decides whether "+ Add an app" is shown (the database refuses anyone else anyway),
-    // so if it can't be read the page still loads, without the button.
+    // The platform-owner flag and the caller's own roles only decide whether "+ Add an app" and the address box are shown
+    // (the database refuses anyone else anyway), so if they can't be read the page still loads, without them.
     const [list, me] = await Promise.all([apps(), myAccount().catch(() => null)]);
     const owner = me?.is_platform_owner === true;
     const chosen = list.find((a) => a.id === wanted) ?? list[0];
     const rows = chosen ? await appRoles(chosen.id) : [];
     const link = safeLink(chosen?.address);
+    const editAddress = !!chosen && mayEditAddress(owner, me?.apps.find((a) => a.id === chosen.id)?.role);
     return (
       <main className="wide">
         <h1>Apps</h1>
@@ -41,6 +43,7 @@ export default async function AppsPage({ searchParams }: { searchParams: Promise
                   Address: {chosen.address ? (link ? <a href={link}>{chosen.address}</a> : <span>{chosen.address}</span>) : <span className="muted">none</span>}<br />
                   App owner: {chosen.app_owner_name ?? <span className="muted">none</span>}
                 </p>
+                {editAddress && <AppAddressForm key={`${chosen.id}:${chosen.address ?? ""}`} appId={chosen.id} current={chosen.address} />}
                 <CapabilityTable key={chosen.id} appId={chosen.id} rows={rows} canEdit={chosen.may_manage_roles} />
                 {chosen.may_manage_roles && <div className="toolbar"><NewRoleForm key={chosen.id} appId={chosen.id} /></div>}
               </>

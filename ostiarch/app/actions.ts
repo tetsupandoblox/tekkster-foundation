@@ -57,3 +57,13 @@ export async function addApp(id: string, name: string, address: string): Promise
   revalidatePath("/");
   return { error: null, done: true };
 }
+
+// Set or clear an app's address (foundation 0.7.1). kind "set_app_address" {address}: an empty box clears it (null).
+// Only the platform owner or that app's App owner; the database checks who, and what counts as an address, and says why.
+export async function setAppAddress(app: string, address: string): Promise<ChangeState> {
+  try { await requestChange("set_app_address", app, { address: address.trim() === "" ? null : address.trim() }); }
+  catch (e) { return fail(e); }
+  revalidatePath("/apps");
+  revalidatePath("/account");
+  return { error: null, done: true };
+}

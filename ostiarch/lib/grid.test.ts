@@ -1,7 +1,7 @@
 // Tests for the grid's pure functions. Made-up people only; no email is written literally (built at run time).
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { isMe, NO_ROLE, squareChoices, squareTitle, toGridRows, viewRows, type GridView } from './grid.ts';
+import { isMe, NO_ROLE, squareChoices, squareTitle, toGridRows, viaAdminLabel, viewRows, type GridRow, type GridView } from './grid.ts';
 import type { GridRow as Raw } from './ostiarch-core.ts';
 
 const mail = (who: string) => `${who}@example${'.'}invalid`;
@@ -161,4 +161,35 @@ test('isMe compares addresses ignoring capitals and spaces, and never matches a 
   assert.equal(isMe(null, mail('jane.doe')), false);
   assert.equal(isMe(mail('jane.doe'), null), false);
   assert.equal(isMe(mail('jane.doe'), mail('john.smith')), false);
+});
+
+// "via … Admin" in the Ostiarch column (0.7.1): shown, not stored.
+const person = (squares: Record<string, string>): GridRow => ({
+  memberId: 'x', name: 'Jane Doe', email: null, whitelistedAt: '2026-01-01T00:00:00Z',
+  squares: Object.fromEntries(Object.entries(squares).map(([app, role]) => [app, { role, label: role, setAt: '2026-01-01T00:00:00Z', setByName: null }])),
+});
+const cols = [{ id: 'foundation', name: 'Ostiarch' }, { id: 'pp', name: 'Palimpath' }, { id: 'vc', name: 'VehicleComparo' }];
+
+test('viaAdminLabel: no squares, or only Member squares: no label', () => {
+  assert.equal(viaAdminLabel(person({}), cols), null);
+  assert.equal(viaAdminLabel(person({ pp: 'member', vc: 'member' }), cols), null);
+});
+test('viaAdminLabel: Admin of one app', () => {
+  assert.equal(viaAdminLabel(person({ pp: 'admin', vc: 'member' }), cols), 'Member · via Palimpath Admin');
+});
+test('viaAdminLabel: Admin of two apps, in column order', () => {
+  assert.equal(viaAdminLabel(person({ vc: 'admin', pp: 'admin' }), cols), 'Member · via Palimpath, VehicleComparo Admin');
+});
+test('viaAdminLabel: App owner counts', () => {
+  assert.equal(viaAdminLabel(person({ vc: 'app_owner' }), cols), 'Member · via VehicleComparo Admin');
+});
+test('viaAdminLabel: a real square in the platform column wins: no label', () => {
+  assert.equal(viaAdminLabel(person({ foundation: 'member', pp: 'admin' }), cols), null);
+  assert.equal(viaAdminLabel(person({ foundation: 'admin', vc: 'app_owner' }), cols), null);
+});
+test('viaAdminLabel: a former guest (no squares, the name kept) gets none', () => {
+  assert.equal(viaAdminLabel({ ...person({}), name: 'Jane Doe (left)' }, cols), null);
+});
+test('viaAdminLabel: an app the caller cannot see is not named', () => {
+  assert.equal(viaAdminLabel(person({ hidden: 'admin' }), cols), null);
 });

@@ -1,12 +1,14 @@
 "use client";
 import { useMemo, useRef, useState } from "react";
-import { isMe, squareTitle, viewRows, type GridRow, type GridView, type RoleRanks } from "@/lib/grid";
+import { isMe, squareTitle, viaAdminLabel, viewRows, type GridRow, type GridView, type RoleRanks } from "@/lib/grid";
 import ColumnFilter from "./ColumnFilter";
 import SquarePanel from "./SquarePanel";
 import WhitelistForm from "./WhitelistForm";
 
 export type Role = { role: string; label: string };
 export type AppCol = { id: string; name: string };
+// The platform's own app: its hidden id stays "foundation" (shown as Ostiarch since foundation 0.7.1).
+const PLATFORM_ID = "foundation";
 
 // People down the side, apps across the top. Sort and filter state lives here, in the page only
 // (nothing goes into the address bar or storage, so no name or email can leak that way).
@@ -83,12 +85,16 @@ export default function PeopleGrid(props: { rows: GridRow[]; apps: AppCol[]; rol
                 </th>
                 {apps.map((a) => {
                   const s = r.squares[a.id];
+                  // In the platform's column only: "Member · via <App> Admin", shown and never stored (lib/grid.ts viaAdminLabel).
+                  // A label, not a square: the button still opens the normal panel, to give a real role.
+                  const via = !s && a.id === PLATFORM_ID ? viaAdminLabel(r, apps, PLATFORM_ID) : null;
                   return (
                     <td key={a.id}>
-                      <button className="square" title={s ? squareTitle(s) : undefined}
-                        aria-label={s ? `${r.name}, ${a.name}: ${squareTitle(s)}` : `${r.name}, ${a.name}: no role. Give a role`}
+                      <button className="square" title={s ? squareTitle(s) : via ? `${via} (shown, not a role of their own here)` : undefined}
+                        aria-label={s ? `${r.name}, ${a.name}: ${squareTitle(s)}` : via ? `${r.name}, ${a.name}: no role of their own; ${via}, derived from their role there. Give a role`
+                          : `${r.name}, ${a.name}: no role. Give a role`}
                         onClick={(e) => { opener.current = e.currentTarget; setPicked({ memberId: r.memberId, appId: a.id }); }}>
-                        {s ? s.label : "·"}
+                        {s ? s.label : via ? <span className="via">{via}<span className="sr-only"> (derived, not a role of their own)</span></span> : "·"}
                       </button>
                     </td>
                   );
