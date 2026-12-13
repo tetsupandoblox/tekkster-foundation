@@ -2,13 +2,17 @@
 // Pure, so the rule is tested without a database (account.test.ts). The page draws what this returns.
 import { fail, type ChangeState } from './change-state';
 
-export type PlaceAction = { kind: 'step_down' } | { kind: 'hand_over_first' } | { kind: 'none' };
+export type PlaceAction = { kind: 'step_down' } | { kind: 'hand_over_first'; text: string } | { kind: 'none' };
 
-// An Admin may step down to Member. An App owner must hand the app over first.
+// What an App owner reads (final review I1). No link: App settings has no hand-over control, and today only the
+// platform owner can hand an app over (the same thing the grid tells them, lib/grid.ts squareChoices).
+export const HAND_OVER_FIRST = 'To step down, the app has to be handed over to someone else first. For now, the platform owner does that for you.';
+
+// An Admin may step down to Member. An App owner must hand the app over first, which the platform owner does today.
 // Any other role, and the platform-owner row with no role, offers nothing.
 export function placeAction(role: string | null | undefined): PlaceAction {
   if (role === 'admin') return { kind: 'step_down' };
-  if (role === 'app_owner') return { kind: 'hand_over_first' };
+  if (role === 'app_owner') return { kind: 'hand_over_first', text: HAND_OVER_FIRST };
   return { kind: 'none' };
 }
 

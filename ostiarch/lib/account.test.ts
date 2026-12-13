@@ -1,15 +1,18 @@
 // My account (0.8.0): which action each app row offers, from the role key alone.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { placeAction, stepDownDetail, stepDownFor } from './account.ts';
+import { HAND_OVER_FIRST, placeAction, stepDownDetail, stepDownFor } from './account.ts';
 import { OstiarchError } from './ostiarch-core.ts';
 
 test('placeAction: an Admin may step down', () => {
   assert.deepEqual(placeAction('admin'), { kind: 'step_down' });
 });
 
-test('placeAction: an App owner must hand the app over first', () => {
-  assert.deepEqual(placeAction('app_owner'), { kind: 'hand_over_first' });
+test('placeAction: an App owner must hand the app over first, and the platform owner does that today', () => {
+  assert.deepEqual(placeAction('app_owner'), { kind: 'hand_over_first', text: HAND_OVER_FIRST });
+  assert.equal(HAND_OVER_FIRST, 'To step down, the app has to be handed over to someone else first. For now, the platform owner does that for you.');
+  // Final review I1: App settings has no hand-over control, so the line never sends anyone there.
+  assert.doesNotMatch(HAND_OVER_FIRST, /App settings|\/settings/);
 });
 
 test('placeAction: any other role, or no role (the platform owner), offers nothing', () => {

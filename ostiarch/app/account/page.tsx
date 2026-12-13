@@ -1,4 +1,3 @@
-import Link from "next/link";
 import { OstiarchError, myAccount } from "@/lib/ostiarch";
 import { placeAction } from "@/lib/account";
 import StepDownForm from "@/components/StepDownForm";
@@ -14,7 +13,7 @@ function PlaceActionCell({ id, name, role }: { id: string; name: string; role?: 
     case "step_down":
       return <StepDownForm appId={id} appName={name} />;
     case "hand_over_first":
-      return <>To step down, hand the app over first (<Link href={`/settings?app=${encodeURIComponent(id)}`}>App settings</Link>).</>;
+      return <>{action.text}</>;
     case "none":
       return null;
   }
