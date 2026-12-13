@@ -153,6 +153,58 @@ export async function reads0009(db: pg.Client, expect: Expect, ctx: { ownerSub: 
     }
     E(`a signed-in stranger, no sign-in, and a former guest signed in again get nothing from any doorway: no rows, and my_account null (${3 * DOORS.length - empties.length}/${3 * DOORS.length}${empties.length ? `; wrong: ${empties.join('; ')}` : ''})`, empties.length === 0);
 
+    // ── may_see_member, asked directly (final review, Task 4 minor): it is the email gate, and C1 leans on the same idea ───
+    // Asked as master with the visitor's claims set, since nobody may call it but the foundation's own functions.
+    const sees = async (who: Who, member: string | null) => {
+      await db.query("select set_config('request.jwt.claims', $1, true)", [who.sub ? JSON.stringify({ sub: who.sub, email: who.email }) : '']);
+      try { return (await one('select foundation.may_see_member($1::uuid) as s', [member])).s; }
+      finally { await db.query("select set_config('request.jwt.claims', '', true)"); }
+    };
+    const seeCases: [string, Who, string | null, boolean][] = [
+      ['Joan sees herself', joan, joanId, true],
+      ['the platform owner sees John (VehicleComparo only)', owner, johnId, true],
+      ['Joan (Admin of Palimpath) sees Jane, who is in Palimpath', joan, janeId, true],
+      ['Joan does not see John, who is only in VehicleComparo', joan, johnId, false],
+      ['Jane (a Member, no manage_people) does not see John', jane, johnId, false],
+      ['Joan does not see Fred, a former guest (he still holds a leftover Palimpath square)', joan, fredId, false],
+      ['...nor does the platform owner', owner, fredId, false],
+      ['nobody is seen for a null member', owner, null, false],
+    ];
+    const seeWrong: string[] = [];
+    for (const [l, who, member, want] of seeCases) { const got = await sees(who, member); if (got !== want) seeWrong.push(`${l}: ${String(got)}`); }
+    E(`may_see_member, asked directly: yourself; the platform owner, any current guest; an Admin, people in her app only; a former guest or null, nobody (${seeCases.length - seeWrong.length}/${seeCases.length}${seeWrong.length ? `; wrong: ${seeWrong.join('; ')}` : ''})`, seeWrong.length === 0);
+    const fredShown = (await one('select foundation.display_name($1::uuid) as n', [fredId])).n;
+    E(`display_name, asked directly, says "<name> (left)" for someone who has left (${fredShown})`, fredShown === 'Fred Leaver (left)');
+
+    // ── "Whitelisted" says nothing about other apps (final review M2) ──────────────────────────────────────────
+    // Only the platform owner gets the date the person joined the guest list. Anyone else gets the earliest date a square they
+    // can see was set: otherwise a just-whitelisted address would show it had been on the guest list since long before.
+    await db.query('savepoint whitelisted9');
+    try {
+      await db.query(`update foundation.members set created_at = '2020-01-01T00:00:00Z' where id = $1`, [janeId]);
+      const janeSet = (await one(`select set_at from foundation.role_assignments where member_id = $1 and app = 'palimpath'`, [janeId])).set_at as Date;
+      const ownerSees = (await rows(owner, 'select * from public.ostiarch_grid()')).filter((r) => r.member_id === janeId);
+      const joanSees = (await rows(joan, 'select * from public.ostiarch_grid()')).filter((r) => r.member_id === janeId);
+      const day = (d: unknown) => (d instanceof Date ? d.toISOString() : String(d));
+      E(`the owner's grid says when Jane joined the guest list (${ownerSees.map((r) => day(r.whitelisted_at)).join(',')}); Joan's says when Jane got her first square Joan can see (${joanSees.map((r) => day(r.whitelisted_at)).join(',')}), never the earlier date`,
+        ownerSees.length > 0 && ownerSees.every((r) => day(r.whitelisted_at) === '2020-01-01T00:00:00.000Z')
+        && joanSees.length === 1 && day(joanSees[0].whitelisted_at) === day(janeSet) && day(janeSet) !== '2020-01-01T00:00:00.000Z');
+    } catch (e) { E(`"Whitelisted" for an Admin (${describeDbError(e)})`, false); }
+    finally { await db.query('rollback to savepoint whitelisted9'); }
+
+    // ── Leaving keeps the name, and only the name it leaves with (final review, Task 9 minor) ─────────────────────
+    // A stray former_name on the row (written as master) must not outlive a leaving with a blank name: it is replaced, by null.
+    await db.query('savepoint blankleaver9');
+    try {
+      const blank = (await one(`insert into foundation.members (email, name, former_name) values ($1, '  ', 'Stale Name') returning id`, [at('blank.leaver')])).id as string;
+      await db.query('select public.leave_guest_list($1)', [blank]);
+      const row = await one('select former_name from foundation.members where id = $1', [blank]);
+      const shown = (await one('select foundation.display_name($1::uuid) as n', [blank])).n;
+      E(`someone with a blank name who leaves keeps no name, whatever stood in former_name before (${JSON.stringify(row?.former_name)}; shown as ${shown})`,
+        row?.former_name === null && shown === 'Former guest');
+    } catch (e) { E(`a blank-named leaver (${describeDbError(e)})`, false); }
+    finally { await db.query('rollback to savepoint blankleaver9'); }
+
     // ── The apps and their roles (§5.3) ───────────────────────────────────────────────────────────────────────
     const ownerName = (await one('select name from foundation.members where id = $1', [ownerId])).name as string;
     const appsOf = async (who: Who) => (await rows(who, 'select * from public.ostiarch_apps() order by id'));

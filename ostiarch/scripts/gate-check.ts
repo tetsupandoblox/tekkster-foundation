@@ -114,6 +114,19 @@ export function checkNoKeys(root: string): Result {
   return c.result();
 }
 
+// The browser is told "always HTTPS, for every sub-address" (HSTS). The shared sign-in cookie reaches every *.tekkster.works
+// address, so one plain-HTTP sub-address would be enough to expose it; includeSubDomains closes that. Palimpath sends the
+// same header and its preflight pins it. A regex on next.config.ts, exactly as written there (double quotes).
+const HSTS = /"Strict-Transport-Security", value: "max-age=63072000; includeSubDomains"/;
+export function checkSecurityHeaders(root: string): Result {
+  const c = collector('next.config.ts sends the security headers');
+  const file = join(root, 'next.config.ts');
+  const text = existsSync(file) ? readFileSync(file, 'utf8') : '';
+  c.expect('next.config.ts exists', text !== '');
+  c.expect('next.config.ts sends always-HTTPS for every sub-address (Strict-Transport-Security: max-age=63072000; includeSubDomains)', HSTS.test(text));
+  return c.result();
+}
+
 // The installed foundation (ostiarch/node_modules/tekkster-foundation) is a COPY of the folder above (install-links),
 // and the checks, tsc and the build all run against that copy. If the foundation's src or db changed since the last
 // install, a green result would describe old code. Compare every file the foundation ships and Ostiarch can import

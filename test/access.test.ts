@@ -69,7 +69,7 @@ test('accessProblems: defaultRoles may only be member or admin', () => {
   assert.ok(accessProblems(a).some((p) => /defaultRoles/.test(p) && p.includes('app_owner')));
 });
 
-test('accessProblems: parts and settings must be empty (phase 2 and later)', () => {
+test('accessProblems: parts and settings must be empty (parts come in phase 3, settings later)', () => {
   const a = good(); (a as { parts: unknown[] }).parts = [{ x: 1 }];
   assert.ok(accessProblems(a).some((p) => /parts/.test(p)));
   const b = good(); (b as { settings: unknown[] }).settings = [{ x: 1 }];

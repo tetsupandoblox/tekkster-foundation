@@ -410,6 +410,8 @@ Existing checks are moved into the foundation. New ones are marked ★.
 
 Each step gets its own plan, one at a time.
 
+> **The current order lives in [ostiarch-design.md §7](ostiarch-design.md#7-phases-each-one-useful-on-its-own)** (the owner's order of 12 Dec 2026). Steps 3–5 below land there as "labels, then foundation 1.0", after Ostiarch's two-step sign-in and a clean install release. This table is kept as the original plan.
+
 | Step | What | Why this order |
 |---|---|---|
 | **1. Foundation skeleton** | The public repository, the install pipeline, the release ritual, and the move of what already exists and works (shared cookie, Supabase clients, gate helper) into it. Both apps install foundation 0.1 and behave exactly as today. | Proves the pipeline end to end with known-good code before anything new. |
@@ -456,7 +458,7 @@ Both apps use the shared database. At every step, the database must serve both t
 3. **VehicleComparo's tables move to their own schema** during step 6.
 4. **Labels live in a database table**, not in Postgres comments.
 5. **Minimum crowd for anonymous counts: at least 5 people.**
-6. **Foundation 1.0 = steps 1–5 together.** The apps move onto 1.0, not onto partial versions. The exception is 0.1, which only proves the pipeline.
+6. **Foundation 1.0 = steps 1–5 together** (now after Ostiarch's phase 2 and the clean install release: see ostiarch-design.md §7). The apps move onto 1.0, not onto partial versions. The exception is 0.1, which only proves the pipeline.
 7. **Roles and capabilities carry the app's name from day one** (§15.3).
 8. **A re-invited former guest gets a new member ID**; old history stays "former guest" (§15.5).
 9. **No new credentials.** No database secret in CI, no Vercel token (§15.1, §15.7).

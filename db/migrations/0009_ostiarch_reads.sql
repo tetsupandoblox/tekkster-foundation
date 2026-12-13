@@ -47,8 +47,10 @@ alter table foundation.members add column if not exists former_name text;
 create or replace function foundation.keep_name_on_leaving()
 returns trigger language plpgsql set search_path = '' as $$
 begin
-  if old.left_at is null and new.left_at is not null and nullif(trim(old.name), '') is not null then
-    new.former_name := trim(old.name);
+  -- Always set on the leaving transition (final review, Task 9 minor): a blank name keeps nothing, and nothing written to
+  -- former_name before, or in the same update, survives.
+  if old.left_at is null and new.left_at is not null then
+    new.former_name := nullif(trim(old.name), '');
   end if;
   return new;
 end $$;
@@ -71,9 +73,12 @@ $$;
 
 -- ── 2. The grid (§5.2) ──────────────────────────────────────────────────────────────────────────────────
 -- One row per square the caller may see, then one row (app null) per current guest with no square at all, for the
--- platform owner only (yellow rows, §5.1). via_group is always null in phase 1 (groups are phase 2).
+-- platform owner only (yellow rows, §5.1). via_group is always null in phase 1 (groups come in phase 3, design §7).
 -- The email is shown only where may_see_member says so: for every row an Admin can see that is always true (the
 -- person has a square in the Admin's app), and it is asked anyway, so the email rule lives in one place.
+-- whitelisted_at (final review M2): the date the person joined the guest list, for the platform owner only. Anyone else
+-- gets the earliest set_at among the squares they can see, so a just-whitelisted address doesn't show how long it has
+-- been on the guest list (design call 12: an Admin isn't told whether someone was already there).
 create or replace function foundation.ostiarch_grid()
 returns table (member_id uuid, name text, email text, whitelisted_at timestamptz, app text, role text, role_label text,
                set_at timestamptz, set_by_name text, via_group text)
@@ -82,9 +87,13 @@ language sql stable security definer set search_path = '' as $$
   seen as (select a.id from foundation.apps a, caller c
             where c.platform_owner or coalesce(foundation.can(a.id, 'manage_people'), false)),
   people as (select m.id, m.name, m.email, m.created_at from foundation.members m where m.left_at is null)
-  select p.id, p.name, case when foundation.may_see_member(p.id) then p.email end, p.created_at,
+  select p.id, p.name, case when foundation.may_see_member(p.id) then p.email end,
+         case when c.platform_owner then p.created_at
+              else (select min(mine.set_at) from foundation.role_assignments mine join seen s2 on s2.id = mine.app
+                     where mine.member_id = p.id) end,
          r.app, r.role, ro.label, r.set_at, foundation.display_name(r.set_by), null::text
     from people p
+    cross join caller c
     join foundation.role_assignments r on r.member_id = p.id
     join seen s on s.id = r.app
     join foundation.roles ro on ro.app = r.app and ro.role = r.role

@@ -1,7 +1,14 @@
 import { OstiarchError, myAccount } from "@/lib/ostiarch";
+import { safeLink } from "@/lib/links";
 import LeaveForm from "./LeaveForm";
 
 export const metadata = { title: "My account - Ostiarch" };
+
+// An app's name, linked only when its address is a plain http(s) one (lib/links.ts, as on the Apps tab); else plain text.
+const appLink = (address: string | null, name: string) => {
+  const href = safeLink(address);
+  return href ? <a href={href}>{name}</a> : name;
+};
 
 export default async function AccountPage() {
   let me;
@@ -17,7 +24,7 @@ export default async function AccountPage() {
         <table>
           <thead><tr><th>App</th><th>Your role</th></tr></thead>
           <tbody>{me.apps.map((a) => (
-            <tr key={a.id}><td>{a.address ? <a href={a.address}>{a.name}</a> : a.name}</td><td>{a.role_label ?? "Platform owner"}</td></tr>
+            <tr key={a.id}><td>{appLink(a.address, a.name)}</td><td>{a.role_label ?? "Platform owner"}</td></tr>
           ))}</tbody>
         </table>
       )}

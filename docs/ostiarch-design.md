@@ -121,6 +121,7 @@ Each app's Rules tab may raise it to "everyone" (§5.5).
 - **When there are delegated admins, they become Admin of the apps they're given, never of the guest list itself** (the owner chose this over "exactly today's powers", which would have made them global admins).
 - **Admins and the shared guest list** (settled after the builder review; Boswell's calls):
   - The guest list is shared by all apps. When an Admin whitelists an email that's already on it, the person simply gets the role in the Admin's app. **The Admin isn't told whether they were already there,** so nothing leaks about other apps.
+  - **An Admin adds an existing guest by typing their email (Whitelist), never by picking a name** (final review C1, 12 Dec 2026). Every guest can read every guest's member ID from the directory, so a first role "by ID" would let any Admin pull any guest into their app and then see their email. So the database gives a first role in an app by ID only to someone the caller can already see: the platform owner does, and so does an Admin who manages another app the person is in. Anyone else is refused (42501, *"whitelist them by email"*). The grid only ever shows people the caller can see, so its empty squares stay usable.
   - An Admin sees the names and emails of people **who have something in the Admin's apps**, and nothing about what else those people have.
   - **An Admin can only take away roles and grants in their own apps.** Removing someone from the guest list itself (the former-guest tombstone, which affects every app) is the **platform owner's** alone.
   - Yellow rows (whitelisted, no roles anywhere) are visible only to the platform owner. An Admin's whitelisting always comes with a role in their app, so an Admin never creates one.
@@ -132,7 +133,7 @@ Each app's Rules tab may raise it to "everyone" (§5.5).
 - **Sort and filter on every column,** like a spreadsheet.
 - **The header row and the name column are frozen** while scrolling right or down.
 - **Yellow row = whitelisted but no roles yet.** The Person filter also offers "No roles yet", "Has a role in…", "In group…" and "name contains…".
-- **The last column is "Whitelisted",** the date.
+- **The last column is "Whitelisted",** the date. The platform owner sees the date the person joined the guest list; an Admin sees the earliest date a square in their own apps was set (final review M2), so the date tells nothing about other apps.
 - **Hovering a square** shows when it was set, and by whom ("Admin since 2 Dec 2026, set by the owner").
 - **A role that comes from a group** shows "via Sales team".
 - **Clicking a square** opens a panel for *that person in that app*: their role, their grants, their groups, and that square's history.
@@ -151,7 +152,7 @@ Each app's Rules tab may raise it to "everyone" (§5.5).
 
 ### 5.5 Rules tab (ABAC), per app
 - Conditions that apply to everyone in an app, not to one person. So there are a handful per app, not one per square.
-- **First real rule, built in phase 3:** *people using admin capabilities must have signed in with the authenticator app.* It applies in every app and in Ostiarch.
+- **First real rule, built in phase 2, as a built-in database rule; the Rules tab itself comes later (§7):** *people using admin capabilities must have signed in with the authenticator app.* It applies in every app and in Ostiarch.
 - An app may add *"everyone must use the authenticator app"*.
 - **Grants with an end date stop by themselves** on that date. That's a rule every app gets.
 
@@ -231,11 +232,11 @@ Each app's Rules tab may raise it to "everyone" (§5.5).
 | `foundation.role_capabilities` | (app, role, capability) | 1 |
 | `foundation.role_assignments` | (member, app, role, set_at, set_by). **Replaces `members.role`.** The migration writes one row per app for every current member, keeping today's access identical. | 1 |
 | `foundation.change_log` | every change (§6.5). Append-only. | 1 |
-| `foundation.groups`, `group_members` | design.md §8's reserved shape | 2 |
-| `foundation.app_parts` | (app, part, label): what grants can point at | 2 |
-| `foundation.grants` | design.md §8's reserved shape: (resource, grantee, action, granted_by, expires). The grantee is a member or a group. Share links come later. | 2 |
-| `foundation.identities` | (member, provider, subject): 2a-ii | 3 |
-| `foundation.app_rules` | per app: which rules are on | 3 |
+| `foundation.groups`, `group_members` | design.md §8's reserved shape | 3 |
+| `foundation.app_parts` | (app, part, label): what grants can point at | 3 |
+| `foundation.grants` | design.md §8's reserved shape: (resource, grantee, action, granted_by, expires). The grantee is a member or a group. Share links come later. | 3 |
+| `foundation.identities` | (member, provider, subject): 2a-ii | 2 |
+| `foundation.app_rules` | per app: which rules are on | later (Rules tab). Phase 2's "admins must use the authenticator app" is a built-in rule and needs no table. |
 
 - **VehicleComparo's own capabilities** (`edit_values`, `set_ai_cap`, and so on) move into the tables in phase 1. Its `/admin` page retires once Ostiarch covers it.
 - **`members.role` stays, as a read-only copy, until both apps have moved** (Boswell's call). Nothing an app calls is removed in version 0.x (design.md §6.3). `my_member()`, the `public.members` view and VehicleComparo's existing checks keep working. The column is filled from `role_assignments` (the person's role in `foundation`). It's removed in its own later step, as the `public` wrappers were.
@@ -301,14 +302,19 @@ Each app's Rules tab may raise it to "everyone" (§5.5).
 
 ## 7. Phases (each one useful on its own)
 
-| Phase | Delivers |
-|---|---|
-| **1** | Apps as rows (plus migration safety reading them); per-app roles, capabilities, `can()`; per-app access ("you don't have access to…"); Ostiarch: People × Apps grid, Apps & their roles, Log, basic My account; Admins scoped to their apps; VehicleComparo's `/admin` retires; the "who is asking stays inside the foundation" check (§6.7). |
-| **2** | Groups, app parts, grants, the square's panel. |
-| **3** | 2a-ii provider-account link; the authenticator app; the Rules tab and its first rule (admins must use the authenticator app); adding a second sign-in in My account; **Security events** (below). |
-| **4** | The Microsoft button, its phrasebook, and the privacy pages. |
+**The order, as the owner set it on 12 Dec 2026** (§11 call 7 has the why). Phase numbers after 1 are names, not promises: the order is what counts.
 
-**Security events (phase 3; the owner asked, 11 Dec 2026).** The Log records *changes*. Failed and refused attempts are a separate record, shown as a **Security events** view beside the Log:
+| Step | Delivers |
+|---|---|
+| **1. Phase 1, then go live** | Apps as rows (plus migration safety reading them); per-app roles, capabilities, `can()`; per-app access ("you don't have access to…"); Ostiarch: People × Apps grid, Apps & their roles, Log, basic My account; Admins scoped to their apps; VehicleComparo's `/admin` retires; the "who is asking stays inside the foundation" check (§6.7). |
+| **2. Phase 2: two-step sign-in** | The authenticator app (TOTP); **required for admins**, as a built-in database rule (not yet the Rules tab); 2a-ii provider-account linking; adding a second sign-in in My account; **Security events** (below). |
+| **3. A clean install release** | Others install their own copy in their own GitHub: a configurable domain (`WORKSHOP_DOMAIN`, `src/cookie.ts`); a configurable app list and seed rows (`0007`'s seeds); owners not hard-wired (`OWNERS`, `src/db/roles.ts`); a one-command first owner; an example app; a limited "checker" login for preflight's live checks and the outsider probe (S12). **Plus Task 3's deferred revokes:** 0001–0006's `current_email`, `my_member`, `member_directory` and `leave_guest_list` are callable by `service_role` under stock Supabase defaults. **Plus a note on Ruling C3:** `service_role` keeps its guest-list writes, and those writes bypass the change log, so a self-installer knows. |
+| **4. Labels, then foundation 1.0** | Classification labels; an app-data audit log; the full S1–S18 security baseline; `docs/company-ready.md`. |
+| **5. Phase 3: groups** | Groups, app parts, grants, the square's panel. |
+| **6. Microsoft, then email** | The Microsoft button, its phrasebook, and the privacy pages; then general email sign-in. |
+| **7. Later** | The Rules tab (ABAC); admin and user page layout work (including person-first and app-first views, §9); the four roadmap additions in §7.1 (account request, create account, domain whitelist, guests). |
+
+**Security events (phase 2; the owner asked, 11 Dec 2026).** The Log records *changes*. Failed and refused attempts are a separate record, shown as a **Security events** view beside the Log:
 - what it records: a stranger refused by the sign-up hook; a signed-in person refused at an app's door ("no access"); a refused Ostiarch change (42501); a failed two-step code;
 - passwords are never ours: Google and Microsoft keep their own failed-password records;
 - **the wrinkle:** a refused change is rolled back, log line included. So refusals are recorded outside the refused transaction (for example, the hook and the doors record before refusing, and Ostiarch's server records a refusal after the database says no). Builder's choice, rehearsed on scratch;
@@ -319,7 +325,7 @@ Each phase gets its own plan, built on this design. Each ends with live steps in
 
 ### 7.1 The owner's roadmap additions (12 Dec 2026)
 
-Four requests the owner added after phase 1 was built. Each is its own later plan. The order below is his; the timings are his estimates.
+Four requests the owner added after phase 1 was built. All four sit in step 7 ("later") of the order above. Each is its own later plan. The order below is his; the timings are his estimates, written before the 12 Dec order put security and the clean install first.
 
 | When | What | Security notes (Boswell's, for that plan) |
 |---|---|---|
@@ -333,8 +339,8 @@ Four requests the owner added after phase 1 was built. Each is its own later pla
 
 ## 8. Privacy and compliance
 - **New personal data:**
-  - provider account IDs (phase 3);
-  - the authenticator-app factor (phase 3; Supabase stores it, we store only "has one");
+  - provider account IDs (phase 2);
+  - the authenticator-app factor (phase 2; Supabase stores it, we store only "has one");
   - the change log (it names people by member ID).
   - Each gets its label and data-inventory line, and the privacy pages update in the same change.
 - **Microsoft** is a new vendor and a new sign-in method, so it gets a vendor list entry and the privacy-pages tripwire.
@@ -371,7 +377,7 @@ Four requests the owner added after phase 1 was built. Each is its own later pla
 4. "Add an app" doesn't create the database area; that stays a `db:roles` command (§6.1).
 5. Migration safety's code-written owner list moves to the apps table in phase 1 (§6.1).
 6. Grants with end dates expire by themselves (§5.5).
-7. The order of phases 2 and 3 could swap; groups first because the colleague's 80 users need them most.
+7. **The order after phase 1 (the owner's decision, 12 Dec 2026; replaces Boswell's "groups first").** Security first: two-step sign-in, required for admins, is phase 2, because phase 1 makes Admins real and an Admin's sign-in is now worth stealing. Then a clean install release, before groups, so others can install their own copy. Then labels and foundation 1.0, after the clean install (option B), so 1.0 describes the installable thing. Groups (phase 3) follow; the colleague's 80 users wait for them. The earlier call, groups first, lost because it put a bigger surface ahead of protecting the one being shipped.
 8. Migration safety: the online commands and preflight read `foundation.apps`, while the offline gate keeps judging each app by its own policy. Bridges become one standard set per app (§6.1).
 9. Apps declare their capabilities in a file in their own repository. It reaches the database through one narrow function that can add names but never give rights (§6.2a).
 10. Per-app access is locked by the database: each app's row rules move to `can_use('<app>')`. So phase 1 has live steps in both apps (§6.2b).

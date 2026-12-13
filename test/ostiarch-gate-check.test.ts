@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, cpSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
-import { checkRouteGate, checkNoKeys, checkFoundationCopyFresh } from '../ostiarch/scripts/gate-check.ts';
+import { checkRouteGate, checkNoKeys, checkFoundationCopyFresh, checkSecurityHeaders } from '../ostiarch/scripts/gate-check.ts';
 import { PUBLIC_PATHS, DOOR_ROUTES } from '../ostiarch/lib/door.ts';
 
 const PROXY = `import { proxySession } from "tekkster-foundation/proxy";
@@ -122,4 +122,19 @@ test('refresh-foundation: removes the installed copy and nothing else, then inst
     assert.equal(installedCopy(root), inst);
     assert.equal(refreshFoundation(root, () => 7), 7, 'a copy that is already gone is fine, and the install code is passed on');
   } finally { rmSync(top, { recursive: true }); }
+});
+
+// Final review I3: HSTS, as Palimpath sends it. Green on Ostiarch's real next.config.ts; red once the header is weakened or gone.
+test('security headers: the real ostiarch/next.config.ts sends HSTS with includeSubDomains', () => {
+  const r = checkSecurityHeaders(join(import.meta.dirname, '..', 'ostiarch'));
+  assert.ok(r.ok, r.lines.join('\n'));
+});
+test('security headers: sabotage: red without includeSubDomains, with a shorter max-age, or with no header', () => {
+  const real = readFileSync(join(import.meta.dirname, '..', 'ostiarch', 'next.config.ts'), 'utf8');
+  for (const bad of [real.replace('; includeSubDomains', ''), real.replace('63072000', '300'), real.replace(/.*Strict-Transport-Security.*\n/, '')]) {
+    assert.notEqual(bad, real);
+    const root = mkdtempSync(join(tmpdir(), 'ostiarch-hsts-'));
+    writeFileSync(join(root, 'next.config.ts'), bad);
+    try { const r = checkSecurityHeaders(root); assert.ok(!r.ok); assert.match(r.lines.join('\n'), /❌.*Strict-Transport-Security/); } finally { rmSync(root, { recursive: true }); }
+  }
 });

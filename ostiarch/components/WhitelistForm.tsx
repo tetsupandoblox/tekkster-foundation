@@ -4,6 +4,8 @@ import { whitelist } from "@/app/actions";
 import type { Role } from "./PeopleGrid";
 
 // "+ Whitelist": email, name, app and role. The email is typed here and sent once; it is never kept in the page address.
+// It is also how an Admin adds someone already on the guest list (final review C1): a first role by member ID is refused
+// unless the caller can already see that person, so typing the email is the way in.
 export default function WhitelistForm(props: { apps: { id: string; name: string }[]; rolesByApp: Record<string, Role[]> }) {
   const { apps, rolesByApp } = props;
   const [open, setOpen] = useState(false);
@@ -21,6 +23,7 @@ export default function WhitelistForm(props: { apps: { id: string; name: string 
         if (res.error) setError(res.error); else { setError(null); setOpen(false); }
       });
     }}>
+      <p className="muted">Already a guest of another app? Type their email here: they get the role in this app, and nothing else changes.</p>
       <label>Email <input name="email" type="email" required autoComplete="off" /></label>
       <label>Name <input name="name" required autoComplete="off" /></label>
       <label>App <select value={app} onChange={(e) => setApp(e.target.value)}>

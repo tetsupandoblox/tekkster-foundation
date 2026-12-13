@@ -13,6 +13,10 @@
 -- gives a role (to themselves or anyone) that holds powers they don't hold in that app ("you can't give what you don't have",
 -- fix round 1: rank alone doesn't bound capabilities); manage_roles works only on roles ranked below the caller's own (so a
 -- role can't add to itself); the platform owner counts as rank 100 in every app.
+-- A first role in an app for someone else, by member ID, only for someone the caller may already see (final review C1):
+-- anyone else is added by email (whitelist). It asks 0009's may_see_member when it runs, so set_role needs 0009 applied
+-- (P2 applies 0007-0009 as one step; without 0009 it fails closed, "function does not exist").
+-- manage_guest_list and manage_apps are never ticked onto any role (final review M3): they stay the App owner's.
 -- Every check here is written so that "unknown" (null) refuses: a condition that is null is never read as "allowed".
 -- Everything that writes the log, or reads who may do what, runs at READ COMMITTED only (see require_read_committed).
 -- SUNSET(leaving-supabase): the grants and revokes name Supabase's API roles anon, authenticated and service_role (register entry 6).
@@ -309,6 +313,21 @@ begin
   perform foundation.require_details('set_role', p_detail, array['member', 'role']);
   who := (p_detail ->> 'member')::uuid;
   select r.role into was from foundation.role_assignments r where r.member_id = who and r.app = p_app;
+  -- C1 first-square rule: begin
+  -- A first role in this app for someone else, by member ID (final review C1). Every guest can read every guest's ID
+  -- (member_directory), so without this any Admin could pull any guest into their app, and then read their email there.
+  -- So it is given only to someone the caller may already see: may_see_member (0009), the email gate itself: the platform
+  -- owner, or manage_people in an app the person has a role in (with no square here, that is another app). Anyone else is
+  -- added by typing their email (whitelist), which never says whether they were already a guest. put_square is left alone,
+  -- so whitelisting is unaffected. An unknown ID is still 22023 (require_current_guest first). The words name no address.
+  if was is null and (p_detail ->> 'role') is not null and not coalesce(who = me, false) then
+    perform foundation.require_current_guest(who);
+    if not coalesce(foundation.may_see_member(who), false) then
+      raise exception using errcode = '42501',
+        message = 'Not allowed: to give someone their first role in ' || p_app || ', whitelist them by email.';
+    end if;
+  end if;
+  -- C1 first-square rule: end
   perform foundation.put_square(p_app, who, p_detail ->> 'role', me);
   return foundation.log_change('set_role', p_app, who, jsonb_build_object('role', p_detail -> 'role', 'from_role', was));
 end $$;
@@ -416,6 +435,14 @@ begin
   if not exists (select 1 from foundation.capabilities c where c.app = p_app and c.capability = cap) then
     raise exception using errcode = '22023', message = coalesce(cap, '(none)') || ' is not a registered capability of ' || p_app || '.';
   end if;
+  -- M3 owner-only powers: begin
+  -- manage_guest_list and manage_apps are the platform's App owner's alone (final review M3). remove_from_guest_list has no
+  -- rank guard, so a role ticked with it could remove peer Admins. Never ticked onto any role; unticking is not asked.
+  if (p_detail -> 'on') = 'true'::jsonb and cap in ('manage_guest_list', 'manage_apps') then
+    raise exception using errcode = '42501',
+      message = 'Not allowed: ' || cap || ' stays the App owner''s; it is never ticked onto another role.';
+  end if;
+  -- M3 owner-only powers: end
   if (p_detail -> 'on') = 'true'::jsonb then
     if not coalesce(foundation.can(p_app, cap), false) then
       raise exception using errcode = '42501',
@@ -580,7 +607,7 @@ begin
     raise exception using errcode = '22023', message = 'A declaration has only capabilities, roles, parts and settings.';
   end if;
   if jsonb_typeof(coalesce(p_declaration -> 'parts', '[]')) <> 'array' or jsonb_array_length(coalesce(p_declaration -> 'parts', '[]')) > 0 then
-    raise exception using errcode = '42501', message = 'Not allowed: parts can''t be declared yet: not yet (design §6.2a, phase 2).';
+    raise exception using errcode = '42501', message = 'Not allowed: parts can''t be declared yet: not yet (design §6.2a; a later phase).';
   end if;
   if jsonb_typeof(coalesce(p_declaration -> 'settings', '[]')) <> 'array' or jsonb_array_length(coalesce(p_declaration -> 'settings', '[]')) > 0 then
     raise exception using errcode = '42501', message = 'Not allowed: settings can''t be declared yet: not yet (design §5.10).';

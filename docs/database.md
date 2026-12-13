@@ -456,6 +456,10 @@ Then pin each app's branch to the release. Each line also deletes that worktree'
 
 ### P2. The foundation's 0007, 0008 and 0009, as its own login
 
+*First, check there are no old-style Admins.* In Supabase's dashboard, SQL Editor, run `select role, count(*) from foundation.members where left_at is null group by role;`. This only reads. *Look for:* `owner 1` and a `member` count only. If any row says `admin`, stop and tell Boswell before P2. That person would get Admin squares in VehicleComparo and Palimpath but none in the foundation, and P4's access-integrity line would be red for them.
+
+Then:
+
 ```
 ! cd ~/tetsuapps/VehicleComparo-ostiarch && npm run db:foundation -- --until 0009_ostiarch_reads.sql
 ```
@@ -465,7 +469,7 @@ Then pin each app's branch to the release. Each line also deletes that worktree'
 *What this does:* applies the three new foundation migrations, logged in as `foundation_deploy` (the foundation's own login, from `FOUNDATION_MIGRATE_DATABASE_URL`). 0007 adds the apps, roles, powers and squares, and gives everyone their day-one squares: you become App owner of every app, and every current guest becomes a Member of VehicleComparo and Palimpath. 0008 adds the one change path and its log. It takes back every direct write to the guest list, and drops VehicleComparo's old guard from it. 0009 adds Ostiarch's read doorways and keeps a leaver's name for history.
 *What to look for:* `✅ applied` for `0007_apps_roles_capabilities.sql`, `0008_change_path_and_log.sql` and `0009_ostiarch_reads.sql`. Then the last line: `Done: 3 applied now, … already there. Ran as the foundation's own login; database foundation version: 0.7.0 or newer.`
 *What changes for you right away (Ruling J):* live VehicleComparo's `/admin` page still exists until P8, but its role changes, its "add a guest" and the old `transfer_ownership` hand-over are now refused (`42501`, "permission denied"). That is expected. Keep this gap short.
-*Before any `db:roles handover` re-run:* 0007 must already be applied. The handover now reads the list of apps from the database (`foundation.apps`), and that table arrives with 0007. No re-run is planned. Rehearsed: after phase 1, a re-run is refused by its own check, `handover refused, nothing written: … permission denied for table role_assignments`. It is safe, but it means a re-run needs a small foundation fix first: ask Boswell before ever running one.
+*Before any `db:roles handover` re-run:* don't run one; phase 1 doesn't need it. Once 0007 is applied, a re-run stops itself (`handover refused, nothing written: … permission denied for table role_assignments`), so it is safe but cannot run until a small foundation fix. Ask Boswell first.
 *Undo:* none in one line. P2's tables and functions only add, and every app answer stays as it was (rehearsed: every made-up person's access is identical before and after). If something must go back, stop and tell Boswell; a new migration would be written and rehearsed.
 
 ### P3. Each app's migrate: VehicleComparo's 0020, and both declarations
@@ -514,6 +518,7 @@ https://ostiarch.tekkster.works/**
 
 *What this does:* builds and serves Ostiarch at its own address. The Redirect URL lets Google sign-in send people back to Ostiarch. (On the laptop, Ostiarch runs on port 3200: `npm run dev` in `ostiarch/`.)
 *What to look for:* Vercel's build ends "Ready". Visiting `https://ostiarch.tekkster.works` shows Ostiarch's sign-in page.
+*If the build fails:* stop and tell Boswell; nothing else is affected. (Not verified yet: Vercel building Ostiarch with the foundation installed from the folder above has never been tried.)
 *Undo:* delete the Vercel project and remove the Redirect URL. Nothing in the database depends on them.
 
 ### P6. Your first sign-in to Ostiarch, and one harmless change
@@ -556,7 +561,7 @@ cd ~/tetsuapps/MapsInteractiveFun-ostiarch && git push origin ostiarch-phase-1:m
 
 *What this does:* each push moves GitHub's `main` to the branch, and Vercel builds it. It refuses if `main` has commits the branch lacks (that is what the merge above prevents). Your usual folders are not touched; run `git pull` in them when convenient. After the deploy, VehicleComparo's `/admin` page is gone (Ostiarch does its job), each app lets in only people with a square in it, and both apps' "⌂ Your apps" button opens Ostiarch's My account. Palimpath's `/apps` page now sends people there too.
 *What to look for:* both Vercel builds "Ready". Sign in to each site: it works as before. `/admin` on VehicleComparo shows "not found".
-*Undo:* push the previous `main` back (Boswell prepares it: the commit ID is in GitHub's history). The database stays on 0.7.0, which the old code also works with.
+*Undo:* push the previous `main` back (Boswell prepares it: the commit ID is in GitHub's history). **This is a force-push: it rewrites GitHub's `main`. Risky: Boswell asks before doing it, every time.** The database stays on 0.7.0, which the old code also works with.
 
 ### After going live
 

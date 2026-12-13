@@ -11,7 +11,7 @@ export interface AppAccess {
   app: string;
   capabilities: { name: string; label: string; defaultRoles?: ('member' | 'admin')[] }[];
   roles?: { name: string; label: string; rank: number }[];
-  parts?: [];      // phase 2
+  parts?: [];      // phase 3 (groups, parts, grants: design §7)
   settings?: [];   // design §5.10, reserved
 }
 
@@ -45,7 +45,7 @@ export function accessProblems(a: AppAccess): string[] {
     if (typeof r.label !== 'string' || r.label.trim() === '') out.push(`role "${r.name}" needs a label`);
     if (!Number.isInteger(r.rank) || r.rank >= BEFORE_APP_OWNER) out.push(`role "${r.name}": rank must be a whole number below ${BEFORE_APP_OWNER} (App owner's)`);
   }
-  if ((a.parts ?? []).length > 0) out.push('parts cannot be declared yet (phase 2)');
+  if ((a.parts ?? []).length > 0) out.push('parts cannot be declared yet (design §6.2a: a later phase)');
   if ((a.settings ?? []).length > 0) out.push('settings cannot be declared yet (design §5.10)');
   return out;
 }

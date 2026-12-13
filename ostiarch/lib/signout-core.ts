@@ -8,6 +8,8 @@
 // the sibling apps in this browser see them as signed out too. Other devices and their own refresh tokens are untouched.
 export async function handleSignOut(request: Request, signOutLocal: () => Promise<unknown>): Promise<Response> {
   const origin = request.headers.get('origin');
+  // A missing Origin is let through: browsers always send Origin on a cross-origin POST, so only a same-site request
+  // (or a non-browser client, which holds no one's cookie) arrives without one. Palimpath's sign-out does the same.
   if (origin && origin !== new URL(request.url).origin) return new Response('Forbidden', { status: 403 });
   await signOutLocal();
   return Response.redirect(new URL('/login', request.url), 303); // 303 turns the POST into a GET

@@ -14,6 +14,9 @@ const nextConfig: NextConfig = {
           { key: "X-Frame-Options", value: "DENY" },
           { key: "X-Content-Type-Options", value: "nosniff" },
           { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+          // Always HTTPS, remembered 2 years, for tekkster.works AND every sub-address — even ones this browser
+          // hasn't visited yet, because the shared sign-in cookie reaches them (tekkster-foundation/cookie).
+          { key: "Strict-Transport-Security", value: "max-age=63072000; includeSubDomains" },
         ],
       },
     ];
