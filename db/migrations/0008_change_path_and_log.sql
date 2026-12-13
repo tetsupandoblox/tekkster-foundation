@@ -515,6 +515,15 @@ begin
   perform foundation.require_details('transfer_app_owner', p_detail, array['member']);
   who := (p_detail ->> 'member')::uuid;
   perform foundation.require_current_guest(who);
+  -- C1 hand-over rule: begin
+  -- Same hole as a first role by ID (final review C1, again): the old App owner becomes this app's Admin and the new one has a
+  -- role here, so handing an app to any guest's ID would let her read that guest's email. So unless she is the platform owner,
+  -- she hands an app only to someone she may already see (may_see_member, 0009). The words name no address.
+  if not coalesce(foundation.is_platform_owner(), false) and not coalesce(foundation.may_see_member(who), false) then
+    raise exception using errcode = '42501',
+      message = 'Not allowed: you can hand an app only to someone already in one of your apps. Ask the platform owner to hand it over.';
+  end if;
+  -- C1 hand-over rule: end
   if who = old_owner then
     raise exception using errcode = '22023', message = 'That person is already the App owner of ' || p_app || '.';
   end if;

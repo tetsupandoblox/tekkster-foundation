@@ -456,6 +456,28 @@ export async function change0008(db: pg.Client, expect: Expect, ctx: { ownerSub:
         own.ok && (await squaresOf(janeId)) === 'palimpath:app_owner,vehiclecomparo:member' && (await squaresOf(joanId)) === 'palimpath:admin'
         && own.line?.subject === janeId && (own.line?.detail as { from?: string })?.from === joanId);
     });
+    // Handing an app over reaches the same hole as a first role (C1): the old App owner becomes its Admin and the new one has a
+    // role there, so she could read their email. So a non-platform App owner hands an app only to someone she can already see.
+    await trial(async () => {
+      // Joan is App owner of Palimpath (handed above, as the platform owner). John is a guest only in VehicleComparo: she can't see him.
+      await refusals('an App owner who is not the platform owner hands her app only to someone she can already see (C1, hand-over)', [
+        ['Joan hands Palimpath to John, who has no square in any app she manages', joan, 'transfer_app_owner', 'palimpath', { member: johnId }, /hand an app only to someone already in one of your apps/],
+      ]);
+      // Positive: once John has a square in Palimpath (set as master), she sees him, and the hand-over goes through.
+      await db.query(`insert into foundation.role_assignments (member_id, app, role) values ($1, 'palimpath', 'member')`, [johnId]);
+      const seen = await accepted(joan, joanId, 'transfer_app_owner', 'palimpath', { member: johnId }, false);
+      E(`...while someone who already has a square in her app (John, a Member of Palimpath) may be handed it (${seen.words}; John ${await squaresOf(johnId)}; Joan ${await squaresOf(joanId)})`,
+        seen.ok && (await squaresOf(johnId)).split(',').includes('palimpath:app_owner') && (await squaresOf(joanId)) === 'palimpath:admin');
+    });
+    await trial(async () => {
+      // Sabotage: apply_transfer_app_owner without the rule (cut out between its markers). Joan's refused hand-over now goes through.
+      const def = (await one(`select pg_get_functiondef('foundation.apply_transfer_app_owner(text, jsonb)'::regprocedure) as d`)).d as string;
+      const cutDef = def.replace(/-- C1 hand-over rule: begin[\s\S]*?-- C1 hand-over rule: end/, '');
+      await db.query(cutDef);
+      const through = await accepted(joan, joanId, 'transfer_app_owner', 'palimpath', { member: johnId }, false);
+      E(`...sabotage: with the hand-over rule cut out of apply_transfer_app_owner (${cutDef !== def ? 'cut' : 'NOT cut: markers missing'}), Joan's hand-over to John goes through (${through.words}; John ${await squaresOf(johnId)})`,
+        cutDef !== def && through.ok && (await squaresOf(johnId)).includes('palimpath:app_owner'));
+    });
     await trial(async () => {
       const roleCopy = async (id: string) => (await one('select role from foundation.members where id = $1', [id])).role as string;
       const copiesBefore = `${await roleCopy(ownerId)}/${await roleCopy(janeId)}`;
