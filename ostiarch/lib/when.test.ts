@@ -47,10 +47,25 @@ test('LogTable draws "When" with <When>, not as a UTC string', () => {
   assert.ok(!src.includes('UTC</td>'), 'LogTable.tsx still writes "UTC</td>"');
   assert.ok(src.includes('<When'), 'LogTable.tsx does not render <When');
 });
-test('<When> asks the browser for its zone and lets the browser\'s text win', () => {
-  const src = readFileSync(new URL('../components/When.tsx', import.meta.url), 'utf8');
+// Fix round 1: React 19 keeps the server's text under suppressHydrationWarning, so the zone comes from one shared hook
+// (useSyncExternalStore: UTC on the server, the browser's zone right after). When and the Log's filter both use it.
+test('useViewerZone: the server renders in UTC; the browser value is a real zone', async () => {
+  const { serverZone, browserZone } = await import('../components/useViewerZone.ts');
+  assert.equal(serverZone(), 'UTC');
+  assert.equal(browserZone(), Intl.DateTimeFormat().resolvedOptions().timeZone);
+  const src = readFileSync(new URL('../components/useViewerZone.ts', import.meta.url), 'utf8');
   assert.ok(src.startsWith('"use client";'));
-  assert.ok(src.includes('Intl.DateTimeFormat().resolvedOptions().timeZone'));
-  assert.ok(src.includes('suppressHydrationWarning'));
-  assert.ok(src.includes('dateTime={iso}'));
+  assert.ok(/useSyncExternalStore\(subscribe, browserZone, serverZone\)/.test(src), 'the hook is not useSyncExternalStore(subscribe, browserZone, serverZone)');
+});
+test('<When> and LogTable both take their zone from useViewerZone, and nothing asks the browser directly', () => {
+  for (const f of ['When.tsx', 'LogTable.tsx']) {
+    const src = readFileSync(new URL(`../components/${f}`, import.meta.url), 'utf8');
+    assert.ok(src.includes('from "./useViewerZone"') && src.includes('useViewerZone()'), `${f} does not use useViewerZone`);
+    assert.ok(!src.includes('resolvedOptions()'), `${f} asks the browser for its zone itself`);
+    assert.ok(!src.includes('suppressHydrationWarning'), `${f} relies on suppressHydrationWarning`);
+  }
+  const when = readFileSync(new URL('../components/When.tsx', import.meta.url), 'utf8');
+  assert.ok(when.startsWith('"use client";'));
+  assert.ok(when.includes('dateTime={iso}'));
+  assert.ok(readFileSync(new URL('../components/LogTable.tsx', import.meta.url), 'utf8').includes('viewLog(lines, view, zone)'));
 });
