@@ -8,10 +8,14 @@
 // Hiding a tab hides nothing the database would show: each page still asks for itself.
 export type Tab = { href: string; label: string };
 
-export function visibleTabs(p: { managesAnApp: boolean; readsALogLine: boolean }): Tab[] {
+// requestsToDecide (0.8.1): how many waiting requests are yours to answer (lib/requests.ts toDecide). Above 0, the
+// People & Roles tab shows it: "People & Roles (2)". The tab's link never changes.
+export function visibleTabs(p: { managesAnApp: boolean; readsALogLine: boolean; requestsToDecide?: number }): Tab[] {
+  const waiting = p.requestsToDecide ?? 0;
+  const people = waiting > 0 ? `People & Roles (${waiting})` : 'People & Roles';
   return [
     { href: '/', label: 'Apps' },
-    ...(p.managesAnApp ? [{ href: '/people', label: 'People & Roles' }, { href: '/settings', label: 'App settings' }] : []),
+    ...(p.managesAnApp ? [{ href: '/people', label: people }, { href: '/settings', label: 'App settings' }] : []),
     ...(p.readsALogLine ? [{ href: '/log', label: 'Log' }] : []),
     { href: '/account', label: 'My account' },
   ];

@@ -75,9 +75,47 @@ test('an unknown kind gives its name', () => {
   assert.equal(d('teleport', { x: 1 }), 'teleport');
 });
 test('an email in detail never reaches the sentence, for any kind', () => {
-  for (const kind of ['whitelist', 'set_role', 'remove_from_guest_list', 'leave', 'new_role', 'role_capability', 'add_app', 'set_app_address', 'transfer_app_owner', 'declare', 'teleport']) {
-    const s = d(kind, { email: mail, role: 'member', from_role: mail, name: mail, label: 'x', address: mail, from_address: mail });
+  for (const kind of ['whitelist', 'set_role', 'remove_from_guest_list', 'leave', 'new_role', 'role_capability', 'add_app', 'set_app_address', 'transfer_app_owner', 'declare', 'teleport', ...NEW_KINDS]) {
+    const s = describeChange({ kind, detail: { email: mail, role: 'member', from_role: mail, name: mail, label: 'x', address: mail, from_address: mail, decision: 'approve' }, subjectName: 'Jane Doe', appName: mail });
     assert.ok(!s.includes(mail) && !s.includes('@'), `${kind}: ${s}`);
+  }
+});
+// 0.8.1's kinds: asking for Admin, deciding, abstaining, cancelling, and leaving one app. The subject is the requester
+// or the leaver; the app is named by its name when known, by its id otherwise.
+const NEW_KINDS = ['request_role', 'decide_request', 'abstain_request', 'cancel_request', 'leave_app'];
+const n = (kind: string, detail: Record<string, unknown> = {}) => describeChange({ kind, detail, subjectName: 'John Smith', appName: 'Palimpath' });
+test('each 0.8.1 kind says its sentence, word for word', () => {
+  assert.equal(n('request_role', { request: 7, role: 'admin', note_sha256: null, closed: null }), 'asked to be Admin of Palimpath');
+  assert.equal(n('decide_request', { request: 7, decision: 'approve', role: 'admin', from_role: 'member' }), "approved John Smith's request to be Admin of Palimpath");
+  assert.equal(n('decide_request', { request: 7, decision: 'decline', role: 'admin' }), "declined John Smith's request to be Admin of Palimpath");
+  assert.equal(n('abstain_request', { request: 7 }), "abstained from John Smith's request to be Admin of Palimpath");
+  assert.equal(n('cancel_request', { request: 7 }), 'cancelled their request to be Admin of Palimpath');
+  assert.equal(n('leave_app', { from_role: 'member', cancelled: null }), 'left Palimpath');
+});
+test('request_role with a note says so, and never more than that', () => {
+  assert.equal(n('request_role', { request: 7, role: 'admin', note_sha256: 'ab'.repeat(32) }), 'asked to be Admin of Palimpath, with a note');
+});
+test('a note carried in a detail never reaches the sentence, for any kind', () => {
+  const note = 'Ready to look after the volunteers';
+  for (const kind of [...NEW_KINDS, 'set_role', 'whitelist', 'teleport']) {
+    const s = n(kind, { request: 7, role: 'admin', decision: 'approve', note, note_sha256: 'ab'.repeat(32) });
+    assert.ok(!s.includes(note) && !s.includes('ab'.repeat(32)), `${kind}: ${s}`);
+  }
+});
+test('with no app name known, the sentence uses the app id', () => {
+  const row: LogRow = { id: 1, at: '2026-12-13T14:05:00Z', actor_name: 'Jane Doe', kind: 'decide_request', app: 'palimpath', subject_name: 'John Smith', detail: { request: 7, decision: 'decline', role: 'admin' } };
+  assert.equal(toLogLines([row])[0].what, "declined John Smith's request to be Admin of palimpath");
+  assert.equal(toLogLines([row], {}, { vehiclecomparo: 'VehicleComparo' })[0].what, "declined John Smith's request to be Admin of palimpath");
+  assert.equal(toLogLines([row], {}, { palimpath: 'Palimpath' })[0].what, "declined John Smith's request to be Admin of Palimpath");
+  assert.equal(toLogLines([{ ...row, kind: 'leave_app', detail: { from_role: 'member', cancelled: null } }])[0].what, 'left palimpath');
+});
+test('the 0.8.1 kinds with no subject or no app still read as a sentence', () => {
+  assert.equal(describeChange({ kind: 'decide_request', detail: { decision: 'approve' }, subjectName: null }), 'approved a request to be Admin of an app');
+  assert.equal(describeChange({ kind: 'leave_app', detail: {}, subjectName: null }), 'left an app');
+});
+test('every kind has words: no kind falls back to its bare name', () => {
+  for (const kind of ['whitelist', 'set_role', 'remove_from_guest_list', 'leave', 'new_role', 'role_capability', 'add_app', 'set_app_address', 'transfer_app_owner', 'declare', ...NEW_KINDS]) {
+    assert.notEqual(n(kind, { role: 'admin', decision: 'approve' }), kind);
   }
 });
 test('the default cap is 500', () => assert.equal(LOG_DEFAULT_CAP, 500));
@@ -144,11 +182,22 @@ test('viewLog filters each column by "contains", ignoring capitals and spaces at
   assert.equal(ids(view({ filters: { person: 'smith' } })), '2,1');
   assert.equal(ids(view({ filters: { app: 'palim' } })), '2,1');
 });
-test('viewLog combines filters, and "from" keeps lines on or after that UTC date', () => {
+test('viewLog combines filters, and "from" keeps lines on or after that date (UTC when no zone is given)', () => {
   assert.equal(ids(view({ filters: { who: 'jane', person: 'smith' } })), '1');
   assert.equal(ids(view({ from: '2026-12-10' })), '4,3,2');
   assert.equal(ids(view({ from: '2026-12-11', filters: { who: 'jane' } })), '3');
   assert.equal(ids(view({ filters: { who: 'nobody' } })), '');
+});
+test('viewLog: "on or after" compares the day in the viewer\'s zone, as the When column shows it', () => {
+  // 07:30 UTC on 14 Dec is still the evening of 13 Dec in Los Angeles (23:30 PST).
+  const late = [L(1, '2026-12-14T07:30:00Z', 'Jane Doe', 'left the guest list', 'John Smith', '')];
+  const on = (from: string, zone?: string) => ids(viewLog(late, { sort: { column: 'at', dir: 'desc' }, filters: {}, from }, zone));
+  assert.equal(on('2026-12-14', 'America/Los_Angeles'), '');
+  assert.equal(on('2026-12-13', 'America/Los_Angeles'), '1');
+  assert.equal(on('2026-12-14', 'UTC'), '1');
+  assert.equal(on('2026-12-14'), '1');
+  assert.equal(on('2026-12-14', 'Pacific/Auckland'), '1');
+  assert.equal(on('2026-12-15', 'Pacific/Auckland'), '');
 });
 test('chainFooter: nothing for anyone but the platform owner', () => {
   assert.equal(chainFooter(null), null);

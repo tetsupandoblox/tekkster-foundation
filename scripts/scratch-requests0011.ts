@@ -126,14 +126,14 @@ export async function requests0011(db: pg.Client, expect: Expect, ctx: { ownerSu
     const ask = (note: unknown) => ({ role: 'admin', note });
 
     // ── The note rule ───────────────────────────────────────────────────────────────────────────────────────────
-    // The same table Ostiarch's noteProblem is held to (ostiarch/lib/note-cases.ts): the database's rule must accept and
-    // refuse exactly those cases, so the two can't drift apart.
+    // The table of note cases (ostiarch/lib/note-cases.ts): the database is the only judge of which characters a note may
+    // hold (Ostiarch's noteProblem checks length only), so its rule must accept and refuse exactly those cases.
     const differ: string[] = [];
     for (const [note, ok] of NOTE_CASES) {
       const problem = (await one('select foundation.request_note_problem(trim($1)) as p', [note])).p as string | null;
       if ((problem === null) !== ok) differ.push(`${JSON.stringify(note).slice(0, 40)}: ${problem ?? 'accepted'}`);
     }
-    E(`the database's note rule agrees with Ostiarch's on every shared case (${NOTE_CASES.length - differ.length}/${NOTE_CASES.length}${differ.length ? `; differ: ${differ.join('; ')}` : ''})`,
+    E(`the database's note rule gives every note case its answer (ostiarch/lib/note-cases.ts) (${NOTE_CASES.length - differ.length}/${NOTE_CASES.length}${differ.length ? `; differ: ${differ.join('; ')}` : ''})`,
       NOTE_CASES.length >= 15 && differ.length === 0);
     // Refused before John has asked, so no other rule ("you already asked") answers first: these words are the note rule's.
     await refusals('every refused note is refused in plain words (22023), whatever it hides', NOTE_CASES.filter(([, ok]) => !ok)

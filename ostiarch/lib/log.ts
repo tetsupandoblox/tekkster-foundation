@@ -1,6 +1,7 @@
 // The log's pure logic: one plain sentence per change, then sort and filter per column. No React, no fetching.
 // A sentence never holds an email (even if the detail carries one) and never an ID: names come from the database.
 import type { LogRow } from './ostiarch-core';
+import { dayIn } from './when';
 
 // What ostiarch_log() returns when asked for no particular number (0009). A list this long may have more behind it.
 export const LOG_DEFAULT_CAP = 500;
@@ -15,11 +16,21 @@ const roleNamer = (labels: Record<string, string> = {}) => (v: unknown) => {
 // Free text from a detail is left out if it looks like an email (anything with an @): the sentence never carries one.
 const text = (v: unknown) => (typeof v === 'string' && !v.includes('@') ? v : '');
 
-export function describeChange(line: { kind: string; detail: Record<string, unknown>; subjectName: string | null; roleLabels?: Record<string, string> }): string {
+// appName (0.8.1): the app's name for the new kinds' sentences; toLogLines passes the app's id when no name is known.
+export function describeChange(line: { kind: string; detail: Record<string, unknown>; subjectName: string | null; roleLabels?: Record<string, string>; appName?: string }): string {
   const d = line.detail ?? {};
   const roleName = roleNamer(line.roleLabels);
   const subject = text(line.subjectName);
+  // 0.8.1's kinds. The subject is the requester or the leaver; the actor is in "Who did it". Only Admin can be asked for.
+  // The note is never in the Log: request_role carries only its hash, and the sentence says just "with a note".
+  const app = text(line.appName) || 'an app';
+  const theirs = subject ? `${subject}'s request` : 'a request';
   switch (line.kind) {
+    case 'request_role': return `asked to be Admin of ${app}${typeof d.note_sha256 === 'string' && d.note_sha256 ? ', with a note' : ''}`;
+    case 'decide_request': return `${d.decision === 'approve' ? 'approved' : d.decision === 'decline' ? 'declined' : 'answered'} ${theirs} to be Admin of ${app}`;
+    case 'abstain_request': return `abstained from ${theirs} to be Admin of ${app}`;
+    case 'cancel_request': return `cancelled their request to be Admin of ${app}`;
+    case 'leave_app': return `left ${app}`;
     case 'whitelist': return d.role ? `whitelisted as ${roleName(d.role)}` : 'whitelisted';
     case 'set_role': {
       const was = roleName(d.from_role);
@@ -60,7 +71,8 @@ export function labelsByApp(lists: Record<string, { role: string; label: string 
 // A name that looks like an email (anything with an @) is left blank in Who and Person, as in the sentences.
 // A role's label comes from the app's roles list (`labels`). If that list could not be read, a custom role's label is
 // still learned from a new_role line in the same list (per app); otherwise the sentence falls back to the role's key.
-export function toLogLines(raw: LogRow[], labels: RoleLabels = {}): LogLine[] {
+// appNames (0.8.1): { app id: name }, for the new kinds' sentences. An app with no name known is named by its id.
+export function toLogLines(raw: LogRow[], labels: RoleLabels = {}, appNames: Record<string, string> = {}): LogLine[] {
   const learned: RoleLabels = {};
   for (const r of raw) {
     const d = r.detail && typeof r.detail === 'object' ? (r.detail as Record<string, unknown>) : {};
@@ -69,7 +81,8 @@ export function toLogLines(raw: LogRow[], labels: RoleLabels = {}): LogLine[] {
   return raw.map((r) => ({
     id: r.id, at: r.at, who: text(r.actor_name), person: text(r.subject_name), app: r.app ?? '',
     what: describeChange({ kind: r.kind, detail: (r.detail && typeof r.detail === 'object' ? r.detail : {}) as Record<string, unknown>, subjectName: r.subject_name,
-      roleLabels: r.app ? { ...learned[r.app], ...labels[r.app] } : undefined }),
+      roleLabels: r.app ? { ...learned[r.app], ...labels[r.app] } : undefined,
+      appName: r.app ? text(appNames[r.app]) || r.app : undefined }),
   }));
 }
 
@@ -78,15 +91,16 @@ export type LogView = { sort: { column: LogColumn; dir: 'asc' | 'desc' }; filter
 
 const byText = (a: string, b: string) => a.localeCompare(b, undefined, { sensitivity: 'base' });
 
-// Sorts and filters a copy. Text columns: "contains", ignoring capitals. When: `from` keeps lines on or after that UTC date.
+// Sorts and filters a copy. Text columns: "contains", ignoring capitals. When: `from` keeps lines on or after that date,
+// as a day in `timeZone`: the viewer's own zone, the one the When column shows (0.8.1). Sorting uses the ISO time.
 // Equal values keep newest first, so the order never jumps.
-export function viewLog(lines: LogLine[], view: LogView): LogLine[] {
+export function viewLog(lines: LogLine[], view: LogView, timeZone = 'UTC'): LogLine[] {
   const out = lines.filter((l) => {
     for (const c of ['who', 'what', 'person', 'app'] as const) {
       const f = (view.filters[c] ?? '').trim().toLowerCase();
       if (f && !l[c].toLowerCase().includes(f)) return false;
     }
-    return !view.from || l.at.slice(0, 10) >= view.from;
+    return !view.from || dayIn(l.at, timeZone) >= view.from;
   });
   const { column, dir } = view.sort;
   const sign = dir === 'asc' ? 1 : -1;

@@ -19,6 +19,12 @@ test('each wrapper calls its own doorway with the right argument names', async (
   assert.deepEqual(calls[4].args, { max_rows: 50 });
 });
 
+test('requests calls ostiarch_requests with no arguments, and an empty answer is an empty list', async () => {
+  const { calls, d } = fake({ data: null });
+  assert.deepEqual(await d.requests(), []);
+  assert.deepEqual(calls, [{ name: 'ostiarch_requests', args: {} }]);
+});
+
 test('requestChange sends kind, app and detail, and returns the log line number', async () => {
   const { calls, d } = fake({ data: 7 });
   assert.equal(await d.requestChange('leave', null, {}), 7);
@@ -28,7 +34,7 @@ test('requestChange sends kind, app and detail, and returns the log line number'
 test('a refusal throws OstiarchError carrying the database words, whatever the doorway', async () => {
   const words = 'Not allowed: you need manage_people.';
   const { d } = fake({ error: { message: words, code: '42501' } });
-  for (const run of [() => d.grid(), () => d.apps(), () => d.appRoles('x'), () => d.log(), () => d.myAccount(), () => d.requestChange('leave', null, {})]) {
+  for (const run of [() => d.grid(), () => d.apps(), () => d.appRoles('x'), () => d.log(), () => d.myAccount(), () => d.requests(), () => d.requestChange('leave', null, {})]) {
     await assert.rejects(run, (e: unknown) => e instanceof OstiarchError && e.message === words && e.code === '42501');
   }
 });

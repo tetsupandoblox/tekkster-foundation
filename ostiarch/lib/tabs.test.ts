@@ -34,3 +34,10 @@ test('tabs: the current tab is the one whose path matches; none for an unknown p
   assert.equal(currentTab(t, '/account'), '/account');
   assert.equal(currentTab(t, '/nowhere'), null);
 });
+test('tabs: requests waiting on you show their count on People & Roles; none shows no count; the link stays /people', () => {
+  const people = (requestsToDecide?: number) => visibleTabs({ managesAnApp: true, readsALogLine: true, requestsToDecide }).find((t) => t.href === '/people');
+  assert.deepEqual(people(2), { href: '/people', label: 'People & Roles (2)' });
+  assert.deepEqual(people(0), { href: '/people', label: 'People & Roles' });
+  assert.deepEqual(people(undefined), { href: '/people', label: 'People & Roles' });
+  assert.equal(currentTab(visibleTabs({ managesAnApp: true, readsALogLine: false, requestsToDecide: 2 }), '/people'), '/people');
+});
