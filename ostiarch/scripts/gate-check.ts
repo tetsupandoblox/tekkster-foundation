@@ -157,3 +157,17 @@ export function checkFoundationCopyFresh(root: string, above = resolve(root, '..
   } else c.expect(`${here.size} files in src/ and db/ are identical to the installed copy`, here.size > 0);
   return c.result();
 }
+
+// Step down to Member (0.8.0): the server action takes the app and nothing else. The member id comes from memberFor
+// on the server and the role is always 'member', so a forged post can't step down someone else or pick another role.
+// (A source scan, because a "use server" module can't be imported under tsx: it pulls in server-only and next/cache.)
+export function checkStepDownTakesOnlyApp(root: string): Result {
+  const c = collector('Step down to Member takes only the app from the browser');
+  const file = join(root, 'app', 'account', 'actions.ts');
+  const text = existsSync(file) ? readFileSync(file, 'utf8') : '';
+  const decl = text.match(/export\s+async\s+function\s+stepDown\s*\(([^)]*)\)/);
+  c.expect('app/account/actions.ts declares stepDown', decl !== null);
+  c.expect('stepDown declares only (app: string)', decl !== null && /^\s*app\s*:\s*string\s*$/.test(decl[1]));
+  c.expect('stepDown asks memberFor who is asking, on the server', /memberFor\s*</.test(text) || /memberFor\s*\(/.test(text));
+  return c.result();
+}

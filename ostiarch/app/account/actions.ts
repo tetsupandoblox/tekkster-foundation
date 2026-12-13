@@ -1,7 +1,11 @@
 "use server";
+import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { createServerSupabase } from "tekkster-foundation/supabase/server";
+import { memberFor } from "tekkster-foundation/member";
 import { OstiarchError, requestChange } from "@/lib/ostiarch";
+import { stepDownFor } from "@/lib/account";
+import { fail, type ChangeState } from "@/lib/change-state";
 
 export type LeaveState = { error: string | null };
 
@@ -23,4 +27,21 @@ export async function leaveAccount(): Promise<LeaveState> {
     try { await (await createServerSupabase()).auth.signOut({ scope: "local" }); } catch { /* nothing more to clear */ }
   }
   redirect("/login?reason=left");
+}
+
+// "Step down to Member" in one app (0.8.0). The only thing taken from the browser is the app.
+// Who is stepping down is read here, on the server (memberFor), and the role sent is always 'member'
+// (lib/account.ts stepDownFor), so a forged post can't name someone else or another role. kind "set_role".
+export async function stepDown(app: string): Promise<ChangeState> {
+  let ownId: string | null = null;
+  try {
+    const { member } = await memberFor<{ id: string }>(await createServerSupabase());
+    ownId = typeof member?.id === "string" ? member.id : null;
+  } catch (e) { return fail(e); }
+  const result = await stepDownFor(app, ownId, requestChange);
+  if (result.done) {
+    revalidatePath("/account");
+    revalidatePath("/people");
+  }
+  return result;
 }

@@ -1,22 +1,18 @@
 import Link from "next/link";
 import { OstiarchError, myAccount } from "@/lib/ostiarch";
 import { placeAction } from "@/lib/account";
+import StepDownForm from "@/components/StepDownForm";
 import YourAppsRedirect from "@/components/YourAppsRedirect";
 import LeaveForm from "./LeaveForm";
 
 export const metadata = { title: "My account - Ostiarch" };
-
-// Task 4 (0.8.0) fills this in with the "Step down to Member" button. Until then it draws nothing.
-function StepDownSlot(_props: { appId: string; appName: string }) {
-  return null;
-}
 
 // The last column of a row: what this person may do about their place in the app (lib/account.ts).
 function PlaceActionCell({ id, name, role }: { id: string; name: string; role?: string | null }) {
   const action = placeAction(role);
   switch (action.kind) {
     case "step_down":
-      return <StepDownSlot appId={id} appName={name} />;
+      return <StepDownForm appId={id} appName={name} />;
     case "hand_over_first":
       return <>To step down, hand the app over first (<Link href={`/settings?app=${encodeURIComponent(id)}`}>App settings</Link>).</>;
     case "none":
