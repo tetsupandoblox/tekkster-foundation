@@ -586,6 +586,79 @@ cd ~/tetsuapps/MapsInteractiveFun-ostiarch && git push origin ostiarch-phase-1:m
 
 Supabase gives every new function in `public` a run right for signed-out visitors, signed-in people and the server, unless the creating role's defaults say otherwise. Live's defaults for master in `public` are **already narrowed** (read 11 Dec 2026). The foundation's scratch suite nevertheless puts the **stock** Supabase defaults back before 0007 (`scripts/scratch-defaults.ts`). So scratch models the **worst case**, not live: every "take back the run right" line in 0007 to 0009 is proved to matter even on a project with Supabase's original defaults. That is deliberate, and it is why the rehearsal is stricter than live, never looser.
 
+## Foundation 0.7.1: the live steps
+
+**What this is:** foundation 0.7.1 lets Ostiarch launch your apps. Migration 0010 gives each app its address, renames the foundation app to Ostiarch, and adds one new kind of change: setting an app's address. Ostiarch's My account then shows each app as an "Open … ↗" button. Nothing here has run on live yet.
+
+**The order at a glance:**
+
+| Step | What happens | Where |
+|---|---|---|
+| 0 | Rehearse on scratch | the foundation |
+| A | Release the foundation (tag `v0.7.1`) | the foundation |
+| B | Apply 0010, as the foundation's own login | VehicleComparo's worktree |
+| C | Both preflights, all green | both worktrees |
+| D | Ostiarch redeploys, and you check My account | Vercel, then the browser |
+
+### 0. Rehearse
+
+```
+! cd ~/tetsuapps/tekkster-foundation && npm run test:scratch
+```
+
+*What this does:* builds a whole database on scratch, plays phase 1 and then 0010 in live's order, runs every check, then undoes everything.
+*What to look for:* `SCRATCH TESTS PASS`. A red cross outside a line that says `sabotage` means stop.
+*Undo:* none needed. Nothing was saved.
+
+### A. Release the foundation
+
+```
+! cd ~/tetsuapps/tekkster-foundation && npm run release:check
+```
+
+Then, **with your go**:
+
+```
+cd ~/tetsuapps/tekkster-foundation && git checkout main && git merge --ff-only ostiarch-0.7.1 && git tag v0.7.1 && git push origin main v0.7.1
+```
+
+*What this does:* checks the release, moves the foundation's `main` to the branch, names that point `v0.7.1`, and sends both to GitHub (a public repository).
+*What to look for:* `RELEASE CHECK PASS — ready to tag v0.7.1`; the push lists `main` and `v0.7.1`.
+*Undo:* a pushed tag is never moved: a fix would be 0.7.2.
+
+### B. Apply 0010, as the foundation's own login
+
+```
+! cd ~/tetsuapps/VehicleComparo-ostiarch && npm install github:tetsupandoblox/tekkster-foundation#v0.7.1 && npm run db:foundation -- --until 0010_app_addresses.sql
+```
+
+*What this does:* installs 0.7.1 in VehicleComparo's worktree, only so the command has 0010 to apply. Then it applies 0010, logged in as `foundation_deploy` (from `FOUNDATION_MIGRATE_DATABASE_URL`), and records 0.7.1 as the database's foundation version. Only one file waits, so `--until` is not strictly needed; naming it keeps the step exact.
+*What to look for:* `✅ applied` for `0010_app_addresses.sql`, then `Done: 1 applied now, …`.
+*Then put the app's pin back:* `! cd ~/tetsuapps/VehicleComparo-ostiarch && git checkout package.json package-lock.json && npm install`. The app's own pin stays `#v0.7.0`. That is fine: an app works with a newer foundation database.
+*Undo:* none in one line. 0010 only adds a kind of change and fills empty addresses. If something must go back, stop and tell Boswell; a new migration would be written and rehearsed.
+
+### C. Both preflights, all green
+
+```
+! cd ~/tetsuapps/VehicleComparo-ostiarch && npm run preflight
+! cd ~/tetsuapps/MapsInteractiveFun-ostiarch && npm run preflight
+```
+
+*What this does:* each app's read-only live checks. Nothing is saved.
+*What to look for:* every line green. The foundation version line says the database (`0.7.1`) is at least the app's (`0.7.0`).
+*Undo:* none needed.
+
+### D. Ostiarch redeploys, and you check My account
+
+Ostiarch deploys itself from the foundation's `main`: the Vercel project `tekkster-foundation`, root directory `ostiarch`. Step A's push starts that build. Nothing to type.
+
+*What to look for:* the Vercel build says "Ready". Open Ostiarch:
+- the tabs end with **Your apps** and **My account**; Your apps lists each app with an "Open … ↗" button, and each one opens that app;
+- the grid's first app column reads **Ostiarch**;
+- someone who is an Admin of another app, with no role in Ostiarch, shows a grey "Member · via … Admin" there;
+- on the Apps tab, each app shows its address with an address box and Save (you are the platform owner).
+*Undo:* in Vercel, "Promote" the previous deployment. The database keeps 0010, which the old Ostiarch also works with (it shows the new names and addresses, without the button).
+
 ## If something says no
 
 - `nothing applied: … different projects` → one of the two addresses in `.env.local` was pasted from another project. Fix it, and never share the file.

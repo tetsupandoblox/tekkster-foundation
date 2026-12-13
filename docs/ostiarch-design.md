@@ -137,6 +137,7 @@ Each app's Rules tab may raise it to "everyone" (§5.5).
 - **The last column is "Whitelisted",** the date. The platform owner sees the date the person joined the guest list; an Admin sees the earliest date a square in their own apps was set (final review M2), so the date tells nothing about other apps.
 - **Hovering a square** shows when it was set, and by whom ("Admin since 2 Dec 2026, set by the owner").
 - **A role that comes from a group** shows "via Sales team".
+- **The Ostiarch column** (the foundation app, renamed Ostiarch in 0.7.1; its id stays `foundation`): someone with no role of their own there who is Admin or App owner of another app shows a grey, italic "Member · via Palimpath Admin" (the owner, 13 Dec 2026). It is shown, never stored: clicking still opens the normal panel to give a real role.
 - **Clicking a square** opens a panel for *that person in that app*: their role, their grants, their groups, and that square's history.
 - **An Admin sees only their apps' columns,** and only people who have something in those apps.
 
@@ -145,6 +146,7 @@ Each app's Rules tab may raise it to "everyone" (§5.5).
 - **+ New role** adds a role, such as "Content admin". Ticking boxes gives it capabilities. No code change.
 - The app's **parts** are listed: the things grants can point at, such as Sales pages, HR reports or Price lists. Each app declares its own parts.
 - **+ Add an app** (platform owner only). §6.1 covers what that does and doesn't do.
+- **The app's address** (0.7.1): the platform owner and that app's App owner see an address box and Save; everyone else sees it read-only (§6.5, `set_app_address`). My account's **Your apps** turns each address into an "Open … ↗" button, and a **Your apps** tab, for everyone, opens that list.
 
 ### 5.4 Groups tab
 - A group is a named set of people who get the same access together: roles in some apps, plus grants.
@@ -273,6 +275,7 @@ Each app's Rules tab may raise it to "everyone" (§5.5).
 - Every change, whether a role, grant, group, whitelist, rule or app, goes through **one** function: *request a change*.
 - Today it checks `can()`, applies the change at once, and logs it.
 - **This single path is what makes approvals (§9) an addition later.** A role marked "needs approval" would queue its requests instead.
+- **Setting an app's address (`set_app_address`, foundation 0.7.1, the owner's go-live ask of 13 Dec 2026).** `request_change('set_app_address', app, {address})`. Only the platform owner or that app's own App owner may: not an Admin, whatever their role is ticked with, because the address decides where everyone's launch button goes. Who may is asked before the app is looked up, so a refusal leaks nothing about other apps. An unknown or retired app is refused. The address is trimmed, and empty clears it. Otherwise: `https://` and a site name, or `http://localhost:<port>` / `http://127.0.0.1:<port>` on the laptop; at most 300 characters; no spaces, backslash or `@`; port 1 to 65535. The same address again is refused as "nothing to change" and not logged. One log line, detail `{address, from_address}`. The rule lives in `foundation.app_address_problem` (migration 0010); Ostiarch's `safeLink` draws a link only for an address that rule would accept.
 
 ### 6.6 Deploying Ostiarch
 - A separate Vercel project, with its root directory set to `ostiarch/`, at `ostiarch.tekkster.works`. It shares the cookie and the sign-up hook.
