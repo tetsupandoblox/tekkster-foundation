@@ -518,6 +518,8 @@ export async function requests0011(db: pg.Client, expect: Expect, ctx: { ownerSu
       E(`...the read shows it: Jane's row says Joan abstained; Joan still sees the request, marked as hers to abstain no more; the platform owner's never offers abstaining (Jane: ${JSON.stringify(janeRow?.abstained)}; Joan: i_abstained ${joanRow?.i_abstained}, may_abstain ${joanRow?.may_abstain}; the platform owner: may_abstain ${ownerRow?.may_abstain})`,
         JSON.stringify(janeRow?.abstained) === JSON.stringify(['Joan Anderson']) && janeRow?.i_abstained === false && janeRow?.may_abstain === true
         && joanRow?.i_abstained === true && joanRow?.may_abstain === false && joanRow?.on_you === false && ownerRow?.may_abstain === false && ownerRow?.on_you === false);
+      E(`...and Joan's own row never names her: its abstained list is empty, and i_abstained says it instead (Joan: abstained ${JSON.stringify(joanRow?.abstained)}, i_abstained ${joanRow?.i_abstained})`,
+        JSON.stringify(joanRow?.abstained) === JSON.stringify([]) && joanRow?.i_abstained === true);
     }
     await noNewEyes('after Joan abstained');
     await abstainAgreement('after Joan abstained');
@@ -535,6 +537,9 @@ export async function requests0011(db: pg.Client, expect: Expect, ctx: { ownerSu
       E(`...and the platform owner's row says it's on him, still never offers abstaining, and names who abstained in the order they did (on_you ${ownerRow?.on_you}, may_abstain ${ownerRow?.may_abstain}, abstained ${JSON.stringify(ownerRow?.abstained)})`,
         ownerRow?.on_you === true && ownerRow?.may_abstain === false && ownerRow?.i_abstained === false
         && JSON.stringify(ownerRow?.abstained) === JSON.stringify(['Joan Anderson', 'Jane Doe']));
+      const [janeRow, joanRow] = [await rowOf(jane), await rowOf(joan)];
+      E(`...and each abstainer's row names only the others: Jane's says Joan, Joan's says Jane (Jane: ${JSON.stringify(janeRow?.abstained)}; Joan: ${JSON.stringify(joanRow?.abstained)})`,
+        JSON.stringify(janeRow?.abstained) === JSON.stringify(['Joan Anderson']) && JSON.stringify(joanRow?.abstained) === JSON.stringify(['Jane Doe']));
     }
     await noNewEyes('after Jane abstained');
     await abstainAgreement('after Jane abstained');

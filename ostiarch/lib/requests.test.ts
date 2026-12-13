@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { abstainFor, decideFor, noteProblem, requestView, toDecide } from './requests.ts';
+import { abstainFor, decideFor, noteProblem, refusalLine, requestView, toDecide } from './requests.ts';
 import { OstiarchError, type RequestRow } from './ostiarch-core.ts';
 
 test('noteProblem: no note, or only spaces, is fine (it means no note)', () => {
@@ -144,4 +144,20 @@ test('RequestsBlock: the copy, and refusals shown inline as alerts', () => {
   for (const b of ['Approve', 'Decline', 'Abstain']) assert.ok(new RegExp(`[>"]${b}[<"]`).test(block), b);
   assert.ok(block.includes('role="alert"'));
   assert.ok(block.includes('decideRequest(') && block.includes('abstainRequest('));
+});
+
+// Fix round 1: a refusal must survive the refresh that removes its row, so it lives in the block, above the list.
+test('refusalLine: whose request, then the database\'s words unchanged', () => {
+  const words = 'Already answered: this request was approved on 13 Dec 2026, 14:05 UTC.';
+  assert.equal(refusalLine(requestView(base), words), `Joan Anderson, Palimpath: ${words}`);
+});
+test('RequestsBlock: the refusal is held by the block and shown above the list, even when no rows are left', () => {
+  const top = block.slice(block.indexOf('export default function RequestsBlock'), block.indexOf('function RequestItem'));
+  const item = block.slice(block.indexOf('function RequestItem'));
+  assert.ok(/useState<string \| null>\(null\)/.test(top), 'the block holds the refusal');
+  assert.ok(/rows\.length === 0 && refusal === null\) return null/.test(top), 'the block stays drawn while a refusal shows');
+  const alert = top.indexOf('<p className="error" role="alert">{refusal}</p>');
+  assert.ok(alert !== -1 && alert < top.indexOf('<ul className="requests">'), 'the refusal sits above the list');
+  assert.ok(!item.includes('role="alert"'), 'no row holds its own refusal: it would vanish with the row');
+  assert.ok(/onAnswered\(result\.error === null \? null : refusalLine\(v, result\.error\)\)/.test(item), 'each answer hands its outcome up');
 });

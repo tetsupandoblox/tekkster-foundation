@@ -497,8 +497,9 @@ end $$;
 -- someone with no power over it sees nothing. Oldest first.
 --   app_name, requester_name: the app's name, and the requester's name as the screens show it (display_name).
 --   note: the requester's note, or null. Only deciders read it: it is never in the Log.
---   abstained: who abstained, by display_name, in the order they abstained (then by name, for two at the same moment).
---   i_abstained: the caller is one of them.
+--   abstained: who else abstained (never the caller), by display_name, in the order they abstained (then by name, for
+--     two at the same moment). The caller's own abstention is i_abstained alone, so the screen never names them twice.
+--   i_abstained: the caller abstained.
 --   on_you: the caller hasn't abstained, and is the one decider left who hasn't (deciders_left = 1): "It's on you".
 --   may_abstain: abstain_problem says yes for the caller now (the same rule abstain_request refuses with).
 -- No new eyes: may_decide asks for the app to be active and for manage_people there (or the platform owner), and a
@@ -527,7 +528,7 @@ language sql stable security definer set search_path = '' as $$
        )
   select r.id, r.app, r.app_name, foundation.display_name(r.member_id), r.note, r.asked_at,
          coalesce((select array_agg(foundation.display_name(x.member_id) order by x.at, foundation.display_name(x.member_id))
-                     from foundation.request_abstentions x where x.request_id = r.id), '{}'::text[]),
+                     from foundation.request_abstentions x where x.request_id = r.id and x.member_id <> me.member_id), '{}'::text[]),
          r.i_abstained,
          not r.i_abstained and coalesce(foundation.deciders_left(r.id) = 1, false),
          foundation.abstain_problem(me.member_id, r.id) is null

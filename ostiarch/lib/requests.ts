@@ -49,6 +49,12 @@ export function requestView(r: RequestRow): RequestView {
   };
 }
 
+// A refusal as the Requests block shows it, above the list: whose request, then the database's own words, unchanged.
+// "Joan Anderson, Palimpath: Already answered: ...". Kept above the list because the refresh may remove the row.
+export function refusalLine(v: Pick<RequestView, 'who' | 'app'>, error: string): string {
+  return `${v.who}, ${v.app}: ${error}`;
+}
+
 const NOTHING_SENT: ChangeState = { error: 'Something went wrong. Nothing was changed.' };
 
 // Approve or Decline someone's waiting request: kind "decide_request" {request, decision}. Only the app, the request's
