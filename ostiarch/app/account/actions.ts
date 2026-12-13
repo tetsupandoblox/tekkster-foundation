@@ -4,7 +4,7 @@ import { redirect } from "next/navigation";
 import { createServerSupabase } from "tekkster-foundation/supabase/server";
 import { memberFor } from "tekkster-foundation/member";
 import { OstiarchError, requestChange } from "@/lib/ostiarch";
-import { stepDownFor } from "@/lib/account";
+import { leaveAppFor, stepDownFor } from "@/lib/account";
 import { fail, type ChangeState } from "@/lib/change-state";
 
 export type LeaveState = { error: string | null };
@@ -42,6 +42,20 @@ export async function stepDown(app: string): Promise<ChangeState> {
   if (result.done) {
     revalidatePath("/account");
     revalidatePath("/people");
+  }
+  return result;
+}
+
+// "Leave this app" (0.8.1): the caller's own role in one app goes; they stay on the guest list. kind "leave_app".
+// The only thing taken from the browser is the app; who is leaving is the database's caller, never sent (lib/account.ts
+// leaveAppFor). Leaving can take away the People & Roles tab and its count, so the layout is refreshed too (F16).
+export async function leaveApp(app: string): Promise<ChangeState> {
+  const result = await leaveAppFor(app, requestChange);
+  if (result.done) {
+    revalidatePath("/account");
+    revalidatePath("/people");
+    revalidatePath("/");
+    revalidatePath("/", "layout");
   }
   return result;
 }

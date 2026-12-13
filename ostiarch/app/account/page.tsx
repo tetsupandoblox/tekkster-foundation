@@ -1,22 +1,38 @@
-import { OstiarchError, myAccount } from "@/lib/ostiarch";
-import { placeAction } from "@/lib/account";
+import Link from "next/link";
+import { OstiarchError, myAccount, type MyAccount } from "@/lib/ostiarch";
+import { HAND_OVER_FIRST, placeActions, type PlaceAction } from "@/lib/account";
 import StepDownForm from "@/components/StepDownForm";
+import LeaveAppForm from "@/components/LeaveAppForm";
 import YourAppsRedirect from "@/components/YourAppsRedirect";
 import LeaveForm from "./LeaveForm";
 
 export const metadata = { title: "My account - Ostiarch" };
 
-// The last column of a row: what this person may do about their place in the app (lib/account.ts).
-function PlaceActionCell({ id, name, role }: { id: string; name: string; role?: string | null }) {
-  const action = placeAction(role);
+// One action in a row's last column (lib/account.ts placeActions says which, in order).
+function PlaceActionView({ action, app }: { action: PlaceAction; app: MyAccount["apps"][number] }) {
   switch (action.kind) {
     case "step_down":
-      return <StepDownForm appId={id} appName={name} />;
-    case "hand_over_first":
+      return <StepDownForm appId={app.id} appName={app.name} />;
+    case "leave_app":
+      return <LeaveAppForm appId={app.id} appName={app.name} />;
+    case "hand_over_first": {
+      // The one sentence (HAND_OVER_FIRST), with its "App settings" as the link to that app's settings.
+      const [before, after] = HAND_OVER_FIRST.split("App settings");
+      return <>{before}<Link href={action.href}>App settings</Link>{after}</>;
+    }
+    case "platform_owner_row":
       return <>{action.text}</>;
-    case "none":
-      return null;
+    case "request_admin":
+    case "request_status":
+      return null; // Task 6 draws these.
   }
+}
+
+// The last column of a row: what this person may do about their place in the app.
+function PlaceActionsCell({ app, isPlatformOwner, now }: { app: MyAccount["apps"][number]; isPlatformOwner: boolean; now: Date }) {
+  const actions = placeActions(app, isPlatformOwner, now);
+  if (actions.length === 0) return null;
+  return <div className="row">{actions.map((a) => <PlaceActionView key={a.kind} action={a} app={app} />)}</div>;
 }
 
 export default async function AccountPage() {
@@ -24,17 +40,18 @@ export default async function AccountPage() {
   try { me = await myAccount(); }
   catch (e) { return <main><YourAppsRedirect /><h1>My account</h1><p className="error">{e instanceof OstiarchError ? e.message : "Could not load your account."}</p></main>; }
   if (!me) return <main><YourAppsRedirect /><h1>My account</h1><p>You are not on the guest list.</p></main>;
+  const now = new Date();
   return (
     <main>
       <YourAppsRedirect />
       <h1>My account</h1>
       <p><strong>{me.name}</strong><br /><span className="muted">{me.email}</span></p>
       <h2>Your place in each app</h2>
-      {me.apps.length === 0 ? <p className="muted">None yet.</p> : (
+      {me.apps.length === 0 ? <p className="muted">You&apos;re not in any app now.</p> : (
         <table>
           <thead><tr><th>App</th><th>Your role</th><th></th></tr></thead>
           <tbody>{me.apps.map((a) => (
-            <tr key={a.id}><td>{a.name}</td><td>{a.role_label ?? "Platform owner"}</td><td><PlaceActionCell id={a.id} name={a.name} role={a.role} /></td></tr>
+            <tr key={a.id}><td>{a.name}</td><td>{a.role_label ?? "Platform owner"}</td><td><PlaceActionsCell app={a} isPlatformOwner={me.is_platform_owner} now={now} /></td></tr>
           ))}</tbody>
         </table>
       )}

@@ -1,6 +1,7 @@
 // The grid's pure logic: the database's flat rows become one row per person, then sort and filter.
 // No React, no fetching. An email is carried only if the database sent one (null stays null).
 import type { GridRow as RawGridRow } from './ostiarch-core';
+import { PLATFORM_OWNER_ROW } from './account';
 
 export type Square = { role: string; label: string; setAt: string; setByName: string | null };
 export type GridRow = { memberId: string; name: string; email: string | null; whitelistedAt: string; squares: Record<string, Square> };
@@ -84,15 +85,17 @@ export function isMe(rowEmail: string | null, myEmail: string | null): boolean {
 // Anyone else's square: every role but App owner (that is handed over, never set here), and Remove.
 // Your own square (the owner's Ruling NN, 12 Dec): only roles ranked below the one you hold (plus that one, so the picker
 // shows where you are), never Remove (leaving is "Leave the guest list"), and nothing at all for an App owner, who hands
-// the app over instead. With no square of your own, nothing: nobody gives themselves a role.
+// the app over instead (from App settings; in Ostiarch itself, by hand: appId says which). With no square of your own, nothing: nobody gives themselves a role.
 export type RoleChoice = { role: string; label: string };
-export function squareChoices(roles: RoleChoice[], current: Square | undefined, mine: boolean, appRanks: Record<string, number> = {}):
+export function squareChoices(roles: RoleChoice[], current: Square | undefined, mine: boolean, appRanks: Record<string, number>, appId: string):
   { offered: RoleChoice[]; canRemove: boolean; note: string | null } {
   if (!mine) return { offered: roles.filter((r) => r.role !== 'app_owner' || r.role === current?.role), canRemove: !!current, note: null };
   if (!current) return { offered: [], canRemove: false, note: "This is you. You have no role here, and you can't give yourself one: someone else who manages people here can." };
   const here = roles.filter((r) => r.role === current.role);
   if (current.role === 'app_owner') {
-    return { offered: here, canRemove: false, note: "You are the App owner here. To step down, hand the app over to someone else first (there is no button for that yet: the platform owner can do it for you); you then become its Admin." };
+    // Ostiarch itself has no Hand over box (spec 5.4), so its App owner, the platform owner, gets that sentence (F12).
+    if (appId === 'foundation') return { offered: here, canRemove: false, note: PLATFORM_OWNER_ROW };
+    return { offered: here, canRemove: false, note: "You are the App owner here. To step down, hand the app over first (App settings); you then become its Admin." };
   }
   const mineRank = appRanks[current.role] ?? 0;
   const lower = (r: RoleChoice) => r.role !== current.role && r.role !== 'app_owner' && (appRanks[r.role] ?? 0) < mineRank;

@@ -34,7 +34,7 @@ export default function SquarePanel(props: {
     if (e.shiftKey && document.activeElement === a) { e.preventDefault(); z.focus(); }
     else if (!e.shiftKey && document.activeElement === z) { e.preventDefault(); a.focus(); }
   };
-  const { offered, canRemove, note } = squareChoices(roles, current, mine, ranks);
+  const { offered, canRemove, note } = squareChoices(roles, current, mine, ranks, appId);
   return (
     <aside ref={panel} className="panel" role="dialog" aria-modal="true" aria-labelledby={titleId} onKeyDown={onKeyDown}>
       <h2 id={titleId}>{person.name} in {appName}</h2>
