@@ -1,7 +1,7 @@
 // The header's tab decision (final review I2): a plain member sees only Your apps and My account (Your apps since 0.7.1).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { visibleTabs } from '../ostiarch/lib/tabs.ts';
+import { currentTab, visibleTabs } from '../ostiarch/lib/tabs.ts';
 
 const labels = (managesAnApp: boolean, readsALogLine: boolean) => visibleTabs({ managesAnApp, readsALogLine }).map((t) => t.label).join(',');
 
@@ -25,4 +25,13 @@ test('tabs: Your apps is there for everyone, always just before My account, and 
     const t = visibleTabs({ managesAnApp: m, readsALogLine: l });
     assert.deepEqual(t.slice(-2), [{ href: '/account#your-apps', label: 'Your apps' }, { href: '/account', label: 'My account' }]);
   }
+});
+test('tabs: the current tab tells Your apps from My account by the #part (review M5)', () => {
+  const t = visibleTabs({ managesAnApp: true, readsALogLine: true });
+  assert.equal(currentTab(t, '/account', '#your-apps'), '/account#your-apps');
+  assert.equal(currentTab(t, '/account', ''), '/account');
+  assert.equal(currentTab(t, '/account', '#elsewhere'), '/account');
+  assert.equal(currentTab(t, '/apps', '#your-apps'), '/apps');
+  assert.equal(currentTab(t, '/', ''), '/');
+  assert.equal(currentTab(t, '/nowhere', ''), null);
 });

@@ -14,3 +14,12 @@ export function visibleTabs(p: { managesAnApp: boolean; readsALogLine: boolean }
     { href: '/account', label: 'My account' },
   ];
 }
+
+// Which tab is the current one (review M5): the tab whose path and #part both match; else the one whose path matches
+// with no #part (so /account alone, or /account#elsewhere, is My account). Null when none does.
+export function currentTab(tabs: Tab[], path: string, hash: string): string | null {
+  const split = (href: string) => { const i = href.indexOf('#'); return i < 0 ? [href, ''] : [href.slice(0, i), href.slice(i)]; };
+  const exact = tabs.find((t) => { const [p, h] = split(t.href); return p === path && h !== '' && h === hash; });
+  if (exact) return exact.href;
+  return tabs.find((t) => { const [p, h] = split(t.href); return p === path && h === ''; })?.href ?? null;
+}

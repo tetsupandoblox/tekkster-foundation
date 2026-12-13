@@ -85,7 +85,7 @@ export default function PeopleGrid(props: { rows: GridRow[]; apps: AppCol[]; rol
                 </th>
                 {apps.map((a) => {
                   const s = r.squares[a.id];
-                  // In the platform's column only: "Member · via <App> Admin", shown and never stored (lib/grid.ts viaAdminLabel).
+                  // In the platform's column only: "Member · via <App> <its role>", shown and never stored (lib/grid.ts viaAdminLabel).
                   // A label, not a square: the button still opens the normal panel, to give a real role.
                   const via = !s && a.id === PLATFORM_ID ? viaAdminLabel(r, apps, PLATFORM_ID) : null;
                   return (

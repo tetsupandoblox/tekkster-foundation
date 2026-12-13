@@ -24,7 +24,7 @@
     "CHANGELOG.md"
   ],
   "scripts": {
-    "test": "tsx --test test/*.test.ts",
+    "test": "tsx --test test/*.test.ts ostiarch/lib/*.test.ts",
     "typecheck": "tsc --noEmit",
     "db:roles": "tsx src/db/roles-cli.ts",
     "release:check": "tsx scripts/release-check.ts",

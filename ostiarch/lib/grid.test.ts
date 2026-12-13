@@ -163,11 +163,12 @@ test('isMe compares addresses ignoring capitals and spaces, and never matches a 
   assert.equal(isMe(mail('jane.doe'), mail('john.smith')), false);
 });
 
-// "via … Admin" in the Ostiarch column (0.7.1): shown, not stored.
+// "via …" in the Ostiarch column (0.7.1): shown, not stored; each app named with its real role (review M7).
 const person = (squares: Record<string, string>): GridRow => ({
   memberId: 'x', name: 'Jane Doe', email: null, whitelistedAt: '2026-01-01T00:00:00Z',
-  squares: Object.fromEntries(Object.entries(squares).map(([app, role]) => [app, { role, label: role, setAt: '2026-01-01T00:00:00Z', setByName: null }])),
+  squares: Object.fromEntries(Object.entries(squares).map(([app, role]) => [app, { role, label: LABELS[role] ?? role, setAt: '2026-01-01T00:00:00Z', setByName: null }])),
 });
+const LABELS: Record<string, string> = { app_owner: 'App owner', admin: 'Admin', member: 'Member' };
 const cols = [{ id: 'foundation', name: 'Ostiarch' }, { id: 'pp', name: 'Palimpath' }, { id: 'vc', name: 'VehicleComparo' }];
 
 test('viaAdminLabel: no squares, or only Member squares: no label', () => {
@@ -177,11 +178,12 @@ test('viaAdminLabel: no squares, or only Member squares: no label', () => {
 test('viaAdminLabel: Admin of one app', () => {
   assert.equal(viaAdminLabel(person({ pp: 'admin', vc: 'member' }), cols), 'Member · via Palimpath Admin');
 });
-test('viaAdminLabel: Admin of two apps, in column order', () => {
-  assert.equal(viaAdminLabel(person({ vc: 'admin', pp: 'admin' }), cols), 'Member · via Palimpath, VehicleComparo Admin');
+test('viaAdminLabel: Admin of two apps, in column order, each with its role', () => {
+  assert.equal(viaAdminLabel(person({ vc: 'admin', pp: 'admin' }), cols), 'Member · via Palimpath Admin, VehicleComparo Admin');
 });
-test('viaAdminLabel: App owner counts', () => {
-  assert.equal(viaAdminLabel(person({ vc: 'app_owner' }), cols), 'Member · via VehicleComparo Admin');
+test('viaAdminLabel: App owner counts, and is named as App owner (review M7)', () => {
+  assert.equal(viaAdminLabel(person({ vc: 'app_owner' }), cols), 'Member · via VehicleComparo App owner');
+  assert.equal(viaAdminLabel(person({ pp: 'admin', vc: 'app_owner' }), cols), 'Member · via Palimpath Admin, VehicleComparo App owner');
 });
 test('viaAdminLabel: a real square in the platform column wins: no label', () => {
   assert.equal(viaAdminLabel(person({ foundation: 'member', pp: 'admin' }), cols), null);
