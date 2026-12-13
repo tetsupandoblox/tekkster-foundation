@@ -4,7 +4,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { proxySession } from "tekkster-foundation/proxy";
 import { memberFor } from "tekkster-foundation/member";
-import { decide, redirectStatus } from "@/lib/door";
+import { decide, isManagerPath, redirectStatus } from "@/lib/door";
 
 export async function proxy(request: NextRequest) {
   // A fresh sign-in-aware client per request, with the shared cookie for every tekkster.works app.
@@ -16,11 +16,12 @@ export async function proxy(request: NextRequest) {
 
   const path = request.nextUrl.pathname;
   const isGuest = !!member;
-  // Only "/" needs to know whether this person manages any app: no apps means they start at My account.
+  // Only the manager pages (/people, /settings and below) need to know whether this person manages any app:
+  // no apps means they go back to Apps (/). Every other path skips the question.
   let hasApps = false;
-  if (signedIn && isGuest && path === "/") {
+  if (signedIn && isGuest && isManagerPath(path)) {
     const { data } = await session.supabase.rpc("ostiarch_apps");
-    hasApps = Array.isArray(data) && data.length > 0; // an error counts as none: fails toward My account
+    hasApps = Array.isArray(data) && data.length > 0; // an error counts as none: fails toward Apps
   }
 
   const verdict = decide({ path, signedIn, isGuest, hasApps });

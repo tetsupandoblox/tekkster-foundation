@@ -5,7 +5,7 @@ import { visibleTabs } from "@/lib/tabs";
 import NavLinks from "./NavLinks";
 
 // One header. Only for someone on the guest list; everyone else sees just the name.
-// The tabs follow what the person can do (lib/tabs.ts): a plain member sees only Your apps and My account (design §5.7).
+// The tabs follow what the person can do (lib/tabs.ts): a plain member sees only Apps and My account.
 // Each answer comes from the database for whoever is asking; an error hides that tab rather than show a dead end.
 export default async function SiteHeader() {
   const supabase = await createServerSupabase();

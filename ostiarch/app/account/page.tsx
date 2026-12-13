@@ -5,7 +5,7 @@ import LeaveForm from "./LeaveForm";
 export const metadata = { title: "My account - Ostiarch" };
 
 // An app's name as one clear launch link, drawn like a button ("Open Palimpath ↗"), when its address is a safe one
-// (lib/links.ts, as on the Apps tab). Plain markup, same tab: this is the launch pad, the old Palimpath /apps page's job.
+// (lib/links.ts, as on the App settings tab). Plain markup, same tab: this is the launch pad, the old Palimpath /apps page's job.
 // No safe address: the name alone, as plain text.
 const appLink = (address: string | null, name: string) => {
   const href = safeLink(address);

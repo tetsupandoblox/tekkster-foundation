@@ -5,12 +5,16 @@
 // Every route the door judges is listed here, so the route check (scripts/gate-check.ts) can prove none is missing:
 //   public (anyone):                       /login  /auth/callback  /privacy
 //   signed in only, guest or not:          /not-invited (guests are sent home)  /auth/signout
-//   guests only:                           everything else, including / and /account
+//   guests only:                           everything else, including / (Apps) and /account
+//   guests who manage an app:              /people and /settings (anyone else is sent to /)
 
 export const PUBLIC_PATHS = ['/login', '/auth/callback', '/privacy'] as const;
 
 // The routes behind the door. A new page must be added here; the route check goes red until it is.
-export const DOOR_ROUTES = ['/', '/account', '/apps', '/log', '/not-invited', '/auth/signout'] as const;
+export const DOOR_ROUTES = ['/', '/people', '/settings', '/account', '/log', '/not-invited', '/auth/signout'] as const;
+
+// The manager pages: only for someone who manages at least one app (proxy.ts asks ostiarch_apps for these paths only).
+export const MANAGER_PATHS = ['/people', '/settings'] as const;
 
 export type DoorInput = { path: string; signedIn: boolean; isGuest: boolean; hasApps?: boolean };
 export type DoorDecision = { action: 'allow' } | { action: 'redirect'; to: string };
@@ -19,6 +23,8 @@ const allow: DoorDecision = { action: 'allow' };
 const to = (target: string): DoorDecision => ({ action: 'redirect', to: target });
 // A path is under a listed path if it IS it or sits below it ("/login/x", never "/loginx").
 const under = (path: string, p: string) => path === p || path.startsWith(p + '/');
+// Is this path one of the manager pages, or below one? proxy.ts asks the database about apps only when it is.
+export const isManagerPath = (path: string) => MANAGER_PATHS.some((p) => under(path, p));
 
 export function decide({ path, signedIn, isGuest, hasApps }: DoorInput): DoorDecision {
   if (PUBLIC_PATHS.some((p) => under(path, p))) return allow;
@@ -26,7 +32,7 @@ export function decide({ path, signedIn, isGuest, hasApps }: DoorInput): DoorDec
   if (under(path, '/auth/signout')) return allow; // anyone signed in may sign out
   if (!isGuest) return under(path, '/not-invited') ? allow : to('/not-invited');
   if (under(path, '/not-invited')) return to('/'); // a guest has no reason to be here
-  if (path === '/' && !hasApps) return to('/account'); // no apps to manage: start at My account
+  if (isManagerPath(path) && !hasApps) return to('/'); // no apps to manage: back to Apps
   return allow;
 }
 

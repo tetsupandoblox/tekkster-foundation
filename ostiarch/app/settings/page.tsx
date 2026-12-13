@@ -1,4 +1,4 @@
-// The Apps tab: the apps you manage on the left, the chosen app's capability table on the right.
+// The App settings tab: the apps you manage on the left, the chosen app's capability table on the right.
 // Which app is chosen is the ?app= id in the address (an app id, never a person). The database decides what is shown.
 import { OstiarchError, appRoles, apps, myAccount } from "@/lib/ostiarch";
 import { mayEditAddress, safeLink } from "@/lib/links";
@@ -8,10 +8,10 @@ import AddAppForm from "@/components/AddAppForm";
 import AppAddressForm from "@/components/AppAddressForm";
 import Link from "next/link";
 
-export const metadata = { title: "Apps - Ostiarch" };
+export const metadata = { title: "App settings - Ostiarch" };
 export const dynamic = "force-dynamic";
 
-export default async function AppsPage({ searchParams }: { searchParams: Promise<{ app?: string }> }) {
+export default async function SettingsPage({ searchParams }: { searchParams: Promise<{ app?: string }> }) {
   const { app: wanted } = await searchParams;
   try {
     // The platform-owner flag and the caller's own roles only decide whether "+ Add an app" and the address box are shown
@@ -24,12 +24,12 @@ export default async function AppsPage({ searchParams }: { searchParams: Promise
     const editAddress = !!chosen && mayEditAddress(owner, me?.apps.find((a) => a.id === chosen.id)?.role);
     return (
       <main className="wide">
-        <h1>Apps</h1>
+        <h1>App settings</h1>
         <div className="appsplit">
           <div className="applist-column">
             <nav aria-label="Apps" className="applist">
               {list.map((a) => (
-                <Link key={a.id} href={`/apps?app=${encodeURIComponent(a.id)}`} aria-current={chosen?.id === a.id ? "true" : undefined}>{a.name}</Link>
+                <Link key={a.id} href={`/settings?app=${encodeURIComponent(a.id)}`} aria-current={chosen?.id === a.id ? "true" : undefined}>{a.name}</Link>
               ))}
               {list.length === 0 && <p className="muted">No apps to manage.</p>}
             </nav>
@@ -53,6 +53,6 @@ export default async function AppsPage({ searchParams }: { searchParams: Promise
       </main>
     );
   } catch (e) {
-    return <main><h1>Apps</h1><p className="error">{e instanceof OstiarchError ? e.message : "Could not load the apps."}</p></main>;
+    return <main><h1>App settings</h1><p className="error">{e instanceof OstiarchError ? e.message : "Could not load the apps."}</p></main>;
   }
 }

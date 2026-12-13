@@ -20,7 +20,7 @@ const fail = (e: unknown): ChangeState => {
 export async function setRole(app: string, member: string, role: string | null): Promise<ChangeState> {
   try { await requestChange("set_role", app, { member, role }); }
   catch (e) { return fail(e); }
-  revalidatePath("/");
+  revalidatePath("/people");
   return { error: null, done: true };
 }
 
@@ -28,7 +28,7 @@ export async function setRole(app: string, member: string, role: string | null):
 export async function whitelist(app: string, email: string, name: string, role: string): Promise<ChangeState> {
   try { await requestChange("whitelist", app, { email, name, role }); }
   catch (e) { return fail(e); }
-  revalidatePath("/");
+  revalidatePath("/people");
   return { error: null, done: true };
 }
 
@@ -36,7 +36,7 @@ export async function whitelist(app: string, email: string, name: string, role: 
 export async function setCapability(app: string, role: string, capability: string, on: boolean): Promise<ChangeState> {
   try { await requestChange("role_capability", app, { role, capability, on }); }
   catch (e) { return fail(e); }
-  revalidatePath("/apps");
+  revalidatePath("/settings");
   return { error: null, done: true };
 }
 
@@ -44,8 +44,8 @@ export async function setCapability(app: string, role: string, capability: strin
 export async function newRole(app: string, role: string, label: string, rank: number): Promise<ChangeState> {
   try { await requestChange("new_role", app, { role, label, rank }); }
   catch (e) { return fail(e); }
-  revalidatePath("/apps");
-  revalidatePath("/");
+  revalidatePath("/settings");
+  revalidatePath("/people");
   return { error: null, done: true };
 }
 
@@ -53,8 +53,8 @@ export async function newRole(app: string, role: string, label: string, rank: nu
 export async function addApp(id: string, name: string, address: string): Promise<ChangeState> {
   try { await requestChange("add_app", null, { id, name, address: address.trim() === "" ? null : address.trim() }); }
   catch (e) { return fail(e); }
-  revalidatePath("/apps");
-  revalidatePath("/");
+  revalidatePath("/settings");
+  revalidatePath("/people");
   return { error: null, done: true };
 }
 
@@ -63,7 +63,7 @@ export async function addApp(id: string, name: string, address: string): Promise
 export async function setAppAddress(app: string, address: string): Promise<ChangeState> {
   try { await requestChange("set_app_address", app, { address: address.trim() === "" ? null : address.trim() }); }
   catch (e) { return fail(e); }
-  revalidatePath("/apps");
+  revalidatePath("/settings");
   revalidatePath("/account");
   return { error: null, done: true };
 }

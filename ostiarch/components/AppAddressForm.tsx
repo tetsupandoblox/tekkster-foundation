@@ -2,7 +2,7 @@
 import { useState, useTransition } from "react";
 import { setAppAddress } from "@/app/actions";
 
-// An app's address, for the platform owner or that app's App owner (the Apps tab shows it to no one else; the database
+// An app's address, for the platform owner or that app's App owner (the App settings tab shows it to no one else; the database
 // refuses anyone else regardless). One box and Save; an empty box clears the address. The database's words come back if it refuses.
 export default function AppAddressForm({ appId, current }: { appId: string; current: string | null }) {
   const [value, setValue] = useState(current ?? "");

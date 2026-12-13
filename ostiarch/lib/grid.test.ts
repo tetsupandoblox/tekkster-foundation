@@ -146,7 +146,7 @@ test("an App owner's own square offers nothing: they hand the app over", () => {
   assert.deepEqual(c.offered.map((r) => r.role), ['app_owner']);
   assert.equal(c.canRemove, false);
   assert.match(c.note ?? '', /hand the app over/);
-  assert.doesNotMatch(c.note ?? '', /Apps tab/); // nothing on the Apps tab hands an app over yet
+  assert.doesNotMatch(c.note ?? '', /App settings/); // nothing on the App settings tab hands an app over yet
 });
 
 test('no square of your own: you cannot give yourself one', () => {

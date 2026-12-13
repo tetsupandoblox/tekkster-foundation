@@ -26,10 +26,10 @@ test('bridge carries cookies and cache headers on redirect', () => {
 test('bridge carries cookies and cache headers on rewrite', () => {
   const b = createCookieBridge(req());
   b.setAll(refreshed, noCache);
-  const r = b.rewrite('/apps');
+  const r = b.rewrite('/settings');
   assert.equal(r.cookies.get('sb-tekkster-auth')?.value, 'v');
   assert.equal(r.headers.get('cache-control'), 'private, no-store');
-  assert.equal(new URL(r.headers.get('x-middleware-rewrite')!).pathname, '/apps');
+  assert.equal(new URL(r.headers.get('x-middleware-rewrite')!).pathname, '/settings');
 });
 test('bridge: next() after setAll has the cookie and the cache header', () => {
   const b = createCookieBridge(req());
