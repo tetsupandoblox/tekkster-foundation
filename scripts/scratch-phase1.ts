@@ -1,5 +1,5 @@
 // Block phase1Rehearsal of the scratch suite (Ostiarch phase 1, Task 13): the whole of phase 1, end to end, in live's order.
-//   1. Live as it is today: foundation 0001-0006 (already applied by the suite), then the handover, as live step L3 did it: its
+//   1. Live as it was before phase 1: foundation 0001-0006 (already applied by the suite), then the handover, as live step L3 did it: its
 //      own before-and-after check first (every owner's HANDOVER_SUITE), then the real statements, then the ledgers fingerprinted (L4).
 //   2. P2: foundation 0007-0009, through the real deploy runner (applyFoundationAsDeploy), as foundation_deploy, with --until naming
 //      0009 (without it the runner refuses three waiting files at once; asserted).

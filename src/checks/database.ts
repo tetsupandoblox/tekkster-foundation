@@ -187,9 +187,12 @@ export async function checkFoundationIdentity(db: pg.Client, member: { userId: s
   const sdir = rowsOf(await as(db, stranger, 'select * from public.member_directory()'));
   c.expect('a stranger gets no row from my_member() and none from the directory', smm?.length === 0 && sdir?.length === 0);
   // 4b. The guest list is private (0.4.0, §7.2): an email is seen only by its owner and by the people who
-  //     manage the list. Its one read rule says exactly that; a stranger reads no row; the member reads every
-  //     current guest if they manage the list, and only their own row otherwise. (A plain member reading only
-  //     their own row is proven with a made-up guest in the foundation's scratch test and the apps' rehearsals.)
+  //     manage the list. Since 0007 that means the platform owner (every current guest) and anyone with
+  //     manage_people in an app the guest has a role in (may_read_member). Its one read rule says exactly that; a
+  //     stranger reads no row. The lines below still use 0.4.0's simpler expectation: an owner or admin (by the
+  //     members.role copy) reads every current guest, anyone else only their own row. That holds for the platform
+  //     owner; an Admin reads every guest only while every guest has a role in an app they manage. (A plain member
+  //     reading only their own row is proven with a made-up guest in the foundation's scratch test and the apps' rehearsals.)
   const readRules = (await db.query(`select polname, pg_get_expr(polqual, polrelid) as rule from pg_policy
     where polrelid = 'foundation.members'::regclass and polcmd in ('r', '*') and polpermissive`)).rows as { polname: string; rule: string | null }[];
   const oneRule = readRules.length === 1 && /may_read_member\(email\)/.test(readRules[0].rule ?? '')

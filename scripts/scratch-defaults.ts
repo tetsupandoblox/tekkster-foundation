@@ -1,7 +1,7 @@
 // Supabase-style default privileges for the scratch suite (Ostiarch phase 1, Task 3 fixes).
 // On a live Supabase project, a function the migrating role creates in `public` starts with EXECUTE already granted to
 // anon, authenticated and service_role (DEFAULT PRIVILEGES), and "revoke ... from public" does not take those explicit
-// grants back. So every "revoke ... from anon, service_role" in 0007, 0008 and 0009 is load-bearing live. A bare scratch
+// grants back. So every "revoke ... from anon, service_role" in 0007 to 0010 is load-bearing live. A bare scratch
 // database has no such defaults for new functions, so this puts them in, inside the suite's one transaction (rolled back
 // with it).
 // What scratch itself shows (pg_default_acl, read 11 Dec 2026): Supabase's stock grant to anon, authenticated and
@@ -15,7 +15,7 @@ const API_ROLES = 'anon, authenticated, service_role';
 const SCHEMAS = ['public', 'foundation'];
 
 // For each creating role, in each schema: new functions start open to the three API roles. The role steps in first
-// (as db/roles.ts does for its own defaults), because master may not change another role's defaults from outside.
+// (as src/db/roles.ts does for its own defaults), because master may not change another role's defaults from outside.
 export function supabaseDefaultsSql(roles: string[]): string[] {
   return roles.flatMap((r) => [`set role ${r}`, ...SCHEMAS.map((s) => `alter default privileges in schema ${s} grant execute on functions to ${API_ROLES}`), 'reset role']);
 }

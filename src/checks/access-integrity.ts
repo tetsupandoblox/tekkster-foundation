@@ -8,8 +8,8 @@
 //   no former guest holds a square (leaving takes the squares, Ruling B)
 //   every active member's email is lower-case and trimmed (Ruling R: every lookup compares emails exactly)
 // Read through readFoundation (./foundation-read.ts): through any login, stepping into foundation_owner when this login
-// cannot read the tables or run verify_change_log (after the handover master can do neither), with the trap for
-// row-level security. Any failure reading is ONE red line, never a throw. No line ever names an email: members are
+// cannot read the tables or run verify_change_log (after the handover master can no longer run verify_change_log; on
+// Supabase it may still read the tables), with the trap for row-level security. Any failure reading is ONE red line, never a throw. No line ever names an email: members are
 // named by their member ID, and everything else is a count.
 // Needs a transaction around it when the connection must step in (asRole opens a savepoint); the app checks run inside one.
 import type pg from 'pg';

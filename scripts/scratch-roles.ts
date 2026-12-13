@@ -1,6 +1,6 @@
 // db:roles on scratch (migration-safety Task 4, Step 5): setup, handover and undo over the WHOLE ownership map,
 // then what the handover must leave true. Called by scripts/test-scratch.ts after the foundation is installed (all of
-// 0001-0009, since Ostiarch Task 4: the app list is read from foundation.apps, which exists from 0007) and setup has
+// 0001-0010, since 0.7.1; from Ostiarch Task 4 on, the app list is read from foundation.apps, which exists from 0007) and setup has
 // run once (0006 needs it), inside its one rolled-back transaction, with the Supabase-style default privileges in force.
 // Everything here is in a savepoint that is rolled back at the end, so the tests after it still see the database as
 // master owns it.
@@ -222,7 +222,7 @@ async function safetyCheckRehearsal(db: pg.Client, map: OwnershipMap, expect: Ex
   }
 }
 
-// map: the whole ownership map as loadOwnership reads it from foundation.apps (this rehearsal runs on 0001-0009, the
+// map: the whole ownership map as loadOwnership reads it from foundation.apps (this rehearsal runs on 0001-0010, the
 // table's own content: 0007's, 0008's and 0009's doorways are in it).
 export async function rolesRehearsal(db: pg.Client, expect: Expect, map: OwnershipMap): Promise<void> {
   const total = MAP_ENTRIES(map);
@@ -253,7 +253,7 @@ export async function rolesRehearsal(db: pg.Client, expect: Expect, map: Ownersh
     // The stage between the live steps (spec §8): roles set up, 0006 applied, nothing handed over yet. The check is green
     // (ownership says "not handed over yet"), and each of these turns exactly its own line red.
     const pre = await checkMigrationSafety(db, map);
-    // (Since Ostiarch Task 4 this runs on 0001-0009, so the app-list and overlap lines make it 12 lines, and the bridges line says 0007's and 0008's are included.)
+    // (Since Ostiarch Task 4 this runs after 0007, today on 0001-0010, so the app-list and overlap lines make it 12 lines, and the bridges line says 0007's and 0008's are included.)
     expect(`between L2 and L3 (set up, 0006 applied, not handed over) the migration-safety check is green with 12 lines (${pre.lines.length} lines${pre.ok ? '' : `: ${pre.lines.filter((l) => l.startsWith('❌')).join(' | ')}`})`,
       pre.ok && pre.lines.length === 12 && /extensions are the recorded ones/.test(pre.lines[0]) && /app list comes from foundation\.apps \(3 apps\)/.test(pre.lines[1]) && pre.lines.some((l) => /not handed over yet/.test(l)) && /for now \(setup's and 0006's/.test(pre.lines.find((l) => /the bridges/.test(l)) ?? ''));
     const preSabotages: [string, string[], RegExp, boolean?][] = [
@@ -533,7 +533,7 @@ async function foundationRunnerOnScratch(db: pg.Client, expect: Expect) {
   }
 }
 
-// Task 8, fix round 1: what the LAST release's (0.5.1) foundation runner does in the window between live steps
+// Task 8, fix round 1: what the 0.5.1 release's foundation runner (the last one before the handover tooling) does in the window between live steps
 // L3 (the handover) and L4 (the fingerprints). The old code is read-only from git (git show v0.5.1:...), written to a
 // temporary folder with small stand-ins for the three modules it imports (its fence is not under test here: the
 // dummy migration is harmless), and run exactly as it runs live: as master, 'caller' mode (each file in a savepoint,

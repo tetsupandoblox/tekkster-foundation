@@ -1,5 +1,6 @@
 // The migration-safety check (design §5.1, §5.2, §7): the owners, the roles, the bridges, the defaults and the
-// hook's grant are what the design says. Catalog SELECTS only: nothing is written, so it can run against live.
+// hook's grant are what the design says; so are the extensions, the app list and its overlaps, the master's unmapped
+// objects in public, the sign-in chokepoints and the ledgers' columns. (The printed name lists only the first five.) Catalog SELECTS only: nothing is written, so it can run against live.
 // Positive counts: a line that looked at nothing is red. Never prints anything but names of roles and objects.
 import type pg from 'pg';
 import { type CheckResult, lineCollector } from './types';

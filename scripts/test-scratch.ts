@@ -21,7 +21,7 @@ import { addSnapshotWorld, checkFoundationDatabase, checkFoundationIdentity, che
 const VERSION = JSON.parse(readFileSync('package.json', 'utf8')).version as string;
 const OWNER = 'owner@scratch-test.example.com';
 // The block access0007 below runs on the database as it was at L3 plus 0007 (0001–0007): 0008's and 0009's doorways don't
-// exist yet there. (Since Ostiarch Task 4 the full db:roles and behaviour-snapshot rehearsals run later, on 0001–0009,
+// exist yet there. (Since Ostiarch Task 4 the full db:roles and behaviour-snapshot rehearsals run later, on 0001–0010,
 // where the app list is read from foundation.apps.)
 const LATER_0007 = [...DOORWAYS_0008, ...DOORWAYS_0009]; // the doorways of the migrations after 0007
 const WRAPPERS_0006 = PUBLIC_WRAPPERS.filter((n) => !DOORWAYS_0007.includes(n) && !LATER_0007.includes(n));
@@ -404,9 +404,9 @@ async function main() {
       expect(`the adopted guest-list functions' bridge (${(e as Error).message})`, false);
     } finally { await db.query('rollback to savepoint adopted'); }
     // db:roles over the WHOLE ownership map (Task 4 Step 5) and the before-and-after behaviour snapshot (Task 6) used to run
-    // here, on 0001–0006. Ostiarch Task 4 moved them to after 0009 (below): the app list they hand over is read from
-    // foundation.apps, which exists only from 0007. What stays here is the 0006-only proof: live sits at 0006 until the
-    // owner applies 0007, so the migration-safety check must be green on a database that old, reading the app list from code.
+    // here, on 0001–0006. Ostiarch Task 4 moved them to after 0010 (below): the app list they hand over is read from
+    // foundation.apps, which exists only from 0007. What stays here is the 0006-only proof: a database can still sit at
+    // 0006 (live did, until 13 Dec 2026), so the migration-safety check must be green on a database that old, reading the app list from code.
     // The security-definer functions 0006 had (the snapshot rehearsal's coverage claim is about these):
     const definersAt0006 = await coverageAt0006(db, expect);
     await ownershipAt0006(db, expect);
@@ -566,7 +566,7 @@ async function main() {
     // live. Everything here is rolled back at the end; 0007 is then applied again for the checks below.
     // Supabase-style default privileges, from here to the end of the run (rolled back with it), so BEFORE 0007 is applied:
     // a function master creates in public or foundation starts open to anon, authenticated and service_role, as stock
-    // Supabase does. Every revoke in 0007, 0008 and 0009 is then load-bearing, and the checks below prove each one.
+    // Supabase does. Every revoke in 0007 to 0010 is then load-bearing, and the checks below prove each one.
     // Not earlier: 0001–0006 were written for this project's real defaults, where master's new functions in public are
     // already locked (scratch's pg_default_acl shows it; docs/migration-safety-design.md says so), and their rehearsals
     // count on it. Not for foundation_owner: db:roles locks every owner role's new functions on purpose, live too.
@@ -908,12 +908,13 @@ async function main() {
     } finally { await db.query('rollback to savepoint access0007'); }
     // ── guestlist11b: the guest list changes only through the change path (Ostiarch phase 1, Task 11b) ────────────────
     // In scripts/scratch-guestlist11b.ts: the adopted live table's leftovers (VehicleComparo's three write rules and Supabase's
-    // rights for signed-in people) are put back, 0007-0009 applied over them, and everything is rolled back inside it before
-    // 0007-0009 are applied again just below.
+    // rights for signed-in people) are put back, 0007-0010 applied over them, and everything is rolled back inside it before
+    // 0007-0010 are applied again just below.
     await guestList11b(db, expect, { ownerSub: userId, ownerEmail: OWNER, version: VERSION });
     // ── phase1Rehearsal: the whole of phase 1 in live's order, with stand-ins for the apps (Ostiarch phase 1, Task 13) ─────────
-    // In scripts/scratch-phase1.ts: live today (0001-0006, the handover with its own check, the fingerprints), then P2 (0007-0009 as
-    // foundation_deploy) and P3 (each app's declaration as its deploy login), then the checks. Rolled back inside it; step timings printed.
+    // In scripts/scratch-phase1.ts: live before phase 1 (0001-0006, the handover with its own check, the fingerprints), then P2 (0007-0009 as
+    // foundation_deploy), P3 (each app's declaration as its deploy login) and 0.7.1's step (0010 as foundation_deploy),
+    // then the checks. Rolled back inside it; step timings printed.
     await phase1Rehearsal(db, expect, { ownerSub: userId, ownerEmail: OWNER, version: VERSION });
     try {
       const rest = await applyFoundationMigrations(db, { version: VERSION, mode: 'caller' });

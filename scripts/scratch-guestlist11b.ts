@@ -4,7 +4,7 @@
 // members_insert, members_update, members_delete, each "public.can_administer()"). After 0007, can_administer() is true for a
 // foundation Admin, who could then add a guest, change any guest's email or name, or delete a guest outright: no
 // request_change, no log line. A fresh scratch database has none of that, so this block puts the leftovers back first
-// (as they are live), then applies 0007-0009 over them, and proves the side door is shut while the real doors still work.
+// (as they were live before phase 1), then applies 0007-0010 over them, and proves the side door is shut while the real doors still work.
 // Run from scripts/test-scratch.ts on 0001-0006, inside the suite's one transaction; everything here is rolled back in its
 // own savepoint before it returns. Made-up people only, with .invalid addresses built at run time.
 // SUNSET(leaving-supabase): visitors are Supabase's authenticated role, signed in through request.jwt.claims (register entry 6).
@@ -68,7 +68,7 @@ export async function guestList11b(db: pg.Client, expect: Expect, ctx: { ownerSu
     const one = async (sql: string, params: unknown[] = []) => (await db.query(sql, params)).rows[0] as Record<string, unknown>;
     for (const s of legacySideDoorSql) await db.query(s);
     const leftovers = Number((await one(`select count(*) as n from pg_policy where polrelid = 'foundation.members'::regclass and polname = any($1)`, [LEGACY_WRITE_RULES])).n);
-    E(`the adopted table's leftovers are in place before 0007-0009, as live: VehicleComparo's three write rules (${leftovers}/3) and every right for signed-in people`,
+    E(`the adopted table's leftovers are in place before 0007-0010, as live had them: VehicleComparo's three write rules (${leftovers}/3) and every right for signed-in people`,
       leftovers === 3 && (await one(`select has_table_privilege('authenticated', 'foundation.members', 'insert,update,delete') as ok`)).ok === true);
     // A right given by someone other than the table's owner survives the owner's revoke: 0008 must then stop, naming it,
     // with nothing applied. Rehearsed with a made-up grantor that holds insert with grant option.

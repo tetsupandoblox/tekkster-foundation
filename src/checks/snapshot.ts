@@ -311,7 +311,9 @@ export const SUBSTANCE_ANCHORS: [string, RegExp, string][] = [
   A('foundation.current_email() as member', /^\[\{"e":"snap-member@/, 'current_email is the member\'s address for the member'),
   // At least two: the world's former guest and the one just made (a live database may already hold real former guests).
   A('foundation.add_former_guest() as server', /"former_guests":"(?:[2-9]|[1-9]\d+)"\}\]$/, 'add_former_guest added a second former guest (an observable effect)'),
-  // The real privacy rule (the world's open rule is dropped inside the probe): own row only, or everyone for owner and admin.
+  // The real privacy rule (the world's open rule is dropped inside the probe): own row only, or more for owner and admin
+  // (before 0007 everyone; from 0007 the owner every guest, an admin the guests with a role in an app they manage).
+  // The anchor asks only that owner and admin read at least the three made-up rows.
   A('guest list read (public.members) as member', /^\[\{"email":"snap-member@[^"]+","name":"Made-up member","role":"member"\}\]$/, 'a member reads only their own row'),
   ...['owner', 'admin'].map((v) => A(`guest list read (public.members) as ${v}`, /^\[.*"email":"snap-admin@.*"email":"snap-member@.*"email":"snap-owner@/, `the ${v} reads at least the three made-up rows`)),
   A('guest list read (public.members) as stranger', /^\[\]$/, 'a stranger reads no row'),

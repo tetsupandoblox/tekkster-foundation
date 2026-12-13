@@ -108,11 +108,11 @@ export async function ownershipFromTable(db: pg.Client, expect: Expect): Promise
   const drift = seedDrift(map, OWNERSHIP);
   expect(`ownershipFromTable: loadOwnership reads foundation.apps (source ${source}; ${ownersOf(map).join(', ')}), and its seed rows match the code map (${drift.length} drift${drift.length ? `: ${drift.join('; ')}` : ''})`,
     source === 'table' && same(ownersOf(map), [...OWNERS]) && ownersOf(map)[0] === 'foundation' && drift.length === 0);
-  // The same statements as the code's, in the same entries; at 0009 the foundation's list is in another ORDER than the code's
+  // The same statements as the code's, in the same entries; at 0010 the foundation's list is in another ORDER than the code's
   // (0008 and 0009 append their doorways after 0007's seed, which lists the adopted rules first), so as sets here. At 0007,
   // where the two lists have the same order, they are byte-identical: block access0007.
   const [h, hc, u, uc, s, sc] = [handoverSql(map), handoverSql(OWNERSHIP), undoSql(map), undoSql(OWNERSHIP), setupSql(map), setupSql(OWNERSHIP)];
-  expect(`ownershipFromTable: at 0009 the table's handover, undo and setup statements are the code's, entry for entry (${h.length}, ${u.length} and ${s.length} statements; same set, order aside)`,
+  expect(`ownershipFromTable: at 0010 the table's handover, undo and setup statements are the code's, entry for entry (${h.length}, ${u.length} and ${s.length} statements; same set, order aside)`,
     h.length > 20 && same(h, hc) && same(u, uc) && JSON.stringify(s) === JSON.stringify(sc));
 
   await db.query('savepoint fromtable');
@@ -202,7 +202,7 @@ export async function ownershipFromTable(db: pg.Client, expect: Expect): Promise
 
 // A fourth app added to a database that is ALREADY handed over (the real case: live after L3). After the handover
 // foundation_owner owns the schema and the functions, and master holds no grant option on them, so setup must grant the
-// standard bridges as foundation_owner. Run on the database as it is at 0009 (before any handover): hands over the three
+// standard bridges as foundation_owner. Run on the database as it is at 0010 (before any handover): hands over the three
 // seed apps first, then sets up a fourth.
 export async function fourthAppAfterHandover(db: pg.Client, expect: Expect): Promise<void> {
   await db.query('savepoint fourth_after');

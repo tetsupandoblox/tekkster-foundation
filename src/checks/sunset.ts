@@ -1,4 +1,4 @@
-// The sunset-register check (migration-safety design §8, layer 1): a workaround that exists only because of where
+// The sunset-register check (migration-safety design §5.8, layer 3): a workaround that exists only because of where
 // we live is never forgotten. Every tag of the form SUNSET(<condition>) in src/, db/ and scripts/ must be named in
 // the register under that condition, and every register entry must name a file that still holds its tag. Files
 // only; no database. Positive counts: no tags at all, or no entries at all, is red (a check that saw nothing).

@@ -1,6 +1,6 @@
 // Task 6 — the before-and-after behaviour snapshot, on scratch (design §7, Review Focus 1). Called by
 // scripts/test-scratch.ts after the foundation is installed and setup has run, inside its one rolled-back
-// transaction; every part runs in a savepoint that is rolled back. Since Ostiarch Task 4 it runs on 0001-0009 (the app
+// transaction; every part runs in a savepoint that is rolled back. Since 0.7.1 it runs on 0001-0010 (the app
 // list is read from foundation.apps, which exists from 0007), with the Supabase-style default privileges in force.
 import type pg from 'pg';
 import { addMadeUpSignIn, handoverSql, HANDOVER_PRECONDITION, OWNERSHIP, PUBLIC_WRAPPERS, verifyHandover, type OwnershipMap } from '../src/db/index';
@@ -33,7 +33,7 @@ export const DEFINERS_0007_TO_0009: Record<string, 'access0007' | 'change0008' |
 };
 const blockCounts = () => ['access0007', 'change0008', 'reads0009'].map((b) => `${Object.values(DEFINERS_0007_TO_0009).filter((x) => x === b).length} by ${b}`).join(', ');
 
-// At 0009: the functions no probe names must be exactly the listed 0007-0009 ones (and every 0006 one is named).
+// After 0010 (which adds no new definer): the functions no probe names must be exactly the listed 0007-0009 ones (and every 0006 one is named).
 export function definerCoverageAfter0009(cov: { found: string[]; uncovered: string[] }, definersAt0006: string[], listed: string[] = Object.keys(DEFINERS_0007_TO_0009)) {
   const uncovered0006 = cov.uncovered.filter((f) => definersAt0006.includes(f));
   const extra = cov.uncovered.filter((f) => !definersAt0006.includes(f) && !listed.includes(f));
@@ -68,7 +68,7 @@ export async function snapshotRehearsal(db: pg.Client, expect: Expect, definersA
   // kind of visitor, before and after ownership moves to foundation_owner. Identical answers and effects.
   const PEOPLE = { owner: 'snap-owner@scratch-test.example.com', admin: 'snap-admin@scratch-test.example.com', member: 'snap-member@scratch-test.example.com', stranger: 'snap-stranger@scratch-test.example.com' };
   const none = { foundation: [], palimpath: [], vehiclecomparo: [] };
-  // The foundation's part of the handover, on the database as it is now (0001-0009): every wrapper, 0007's, 0008's and 0009's doorways included.
+  // The foundation's part of the handover, on the database as it is now (0001-0010): every wrapper, 0007's, 0008's and 0009's doorways included.
   const FOUNDATION_ONLY: OwnershipMap = { schemas: { ...none, foundation: ['foundation'] }, publicObjects: { ...none, foundation: [...PUBLIC_WRAPPERS] }, ledgers: OWNERSHIP.ledgers };
   // withPrecondition false: the old sabotage C below must reach the snapshot, so it skips the precondition (which,
   // since the final fix wave, refuses that very state first: case C0).
@@ -98,7 +98,7 @@ export async function snapshotRehearsal(db: pg.Client, expect: Expect, definersA
     expect('...a guest added through the guest list is stamped with who added them', /"stamped_by_owner":true/.test(q('a guest added by the server (the stamp)')));
     const cov = await snapshotCoverage(db, FOUNDATION_PROBES);
     const line = await checkSnapshotCoverage(db);
-    // Coverage at the end (0009). The 0006 definers must ALL be named by a probe, and the ones 0007-0009 added are not (their
+    // Coverage at the end (after 0010, which adds no new definer). The 0006 definers must ALL be named by a probe, and the ones 0007-0009 added are not (their
     // behaviour is proved by their own blocks, named in DEFINERS_0007_TO_0009). So the unprobed set must EQUAL that list:
     // a new definer nobody listed, or one of the 0006 set gone unprobed, is red. (The strict 0006 claim is asserted at the
     // 0006 position, in scripts/test-scratch.ts.)
