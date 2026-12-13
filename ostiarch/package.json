@@ -4,7 +4,7 @@
   "private": true,
   "description": "The foundation's own admin website: who is on the guest list, and what each person may do in each app.",
   "scripts": {
-    "dev": "next dev",
+    "dev": "next dev -p 3200",
     "build": "next build",
     "start": "next start",
     "check": "tsx scripts/check.ts",

@@ -12,7 +12,7 @@ export default async function AccountPage() {
     <main>
       <h1>My account</h1>
       <p><strong>{me.name}</strong><br /><span className="muted">{me.email}</span></p>
-      <h2>Apps you can use</h2>
+      <h2 id="your-apps">Your apps</h2>
       {me.apps.length === 0 ? <p className="muted">None yet.</p> : (
         <table>
           <thead><tr><th>App</th><th>Your role</th></tr></thead>
