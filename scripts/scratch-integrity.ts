@@ -1,5 +1,5 @@
 // Block integrity of the scratch suite (Ostiarch phase 1, Task 6): checkAccessIntegrity against the real tables.
-// Green on the database as 0007–0010 leave it, both before the handover (master owns the foundation) and after it
+// Green on the database as 0007–0011 leave it, both before the handover (master owns the foundation) and after it
 // (foundation_owner owns it and master cannot run verify_change_log, though on Supabase it may still read the tables: the
 // check steps in).
 // In each stage every fact is broken once, separately, inside its own savepoint, and must turn exactly its own line red:

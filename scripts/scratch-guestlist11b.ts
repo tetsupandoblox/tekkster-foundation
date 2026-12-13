@@ -4,7 +4,7 @@
 // members_insert, members_update, members_delete, each "public.can_administer()"). After 0007, can_administer() is true for a
 // foundation Admin, who could then add a guest, change any guest's email or name, or delete a guest outright: no
 // request_change, no log line. A fresh scratch database has none of that, so this block puts the leftovers back first
-// (as they were live before phase 1), then applies 0007-0010 over them, and proves the side door is shut while the real doors still work.
+// (as they were live before phase 1), then applies 0007-0011 over them, and proves the side door is shut while the real doors still work.
 // Run from scripts/test-scratch.ts on 0001-0006, inside the suite's one transaction; everything here is rolled back in its
 // own savepoint before it returns. Made-up people only, with .invalid addresses built at run time.
 // SUNSET(leaving-supabase): visitors are Supabase's authenticated role, signed in through request.jwt.claims (register entry 6).
@@ -68,7 +68,7 @@ export async function guestList11b(db: pg.Client, expect: Expect, ctx: { ownerSu
     const one = async (sql: string, params: unknown[] = []) => (await db.query(sql, params)).rows[0] as Record<string, unknown>;
     for (const s of legacySideDoorSql) await db.query(s);
     const leftovers = Number((await one(`select count(*) as n from pg_policy where polrelid = 'foundation.members'::regclass and polname = any($1)`, [LEGACY_WRITE_RULES])).n);
-    E(`the adopted table's leftovers are in place before 0007-0010, as live had them: VehicleComparo's three write rules (${leftovers}/3) and every right for signed-in people`,
+    E(`the adopted table's leftovers are in place before 0007-0011, as live had them: VehicleComparo's three write rules (${leftovers}/3) and every right for signed-in people`,
       leftovers === 3 && (await one(`select has_table_privilege('authenticated', 'foundation.members', 'insert,update,delete') as ok`)).ok === true);
     // A right given by someone other than the table's owner survives the owner's revoke: 0008 must then stop, naming it,
     // with nothing applied. Rehearsed with a made-up grantor that holds insert with grant option.
@@ -88,8 +88,9 @@ export async function guestList11b(db: pg.Client, expect: Expect, ctx: { ownerSu
     E(`a right on the guest list given by someone other than its owner makes 0008 stop, naming it, rather than leave the door open (${stopped.replace(/^.*?foundation 0008: /, '').slice(0, 220) || 'NOT stopped'})`,
       /0008_change_path_and_log\.sql/.test(stopped) && /still held/.test(stopped) && /authenticated INSERT on foundation\.members/.test(stopped));
     const applied = await applyFoundationMigrations(db, { version: ctx.version, mode: 'caller' });
-    // Since foundation 0.7.1 the run applies 0010 too (app addresses): it changes nothing this block looks at.
-    E(`0007 to 0010 apply over them (${applied.applied.join(', ') || 'none'})`, applied.applied.length === 4 && applied.applied.at(-1) === '0010_app_addresses.sql');
+    // Since foundation 0.7.1 the run applies 0010 too (app addresses), and since 0.8.1 0011 (requests, leaving one app):
+    // neither changes anything this block looks at.
+    E(`0007 to 0011 apply over them (${applied.applied.join(', ') || 'none'})`, applied.applied.length === 5 && applied.applied.at(-1) === '0011_leave_and_requests.sql');
 
     // ── The people ──────────────────────────────────────────────────────────────────────────────────────────────
     const owner: Who = { label: 'the owner', sub: ctx.ownerSub, email: ctx.ownerEmail };
