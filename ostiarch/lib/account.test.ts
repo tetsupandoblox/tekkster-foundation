@@ -326,11 +326,25 @@ test('RequestAdminForm: the button, the label, "Send request" and Cancel, verbat
   assert.match(src, /state\.error/);
 });
 
-test('CancelRequestForm: one click sends cancelRequest(appId, requestId), no confirm; refusals shown', () => {
+// Fix round 1: closing the form and opening it again starts clean. The action state (an old refusal) and the note live
+// in NoteForm, which is drawn only while the form is open, so Cancel unmounts it and both go.
+test('RequestAdminForm: reopening starts clean (the note and any refusal live in NoteForm, drawn only while open)', () => {
+  const src = source('../components/RequestAdminForm.tsx');
+  const outer = src.slice(src.indexOf('export default function RequestAdminForm'));
+  const inner = src.slice(src.indexOf('function NoteForm'), src.indexOf('export default function RequestAdminForm'));
+  assert.ok(src.indexOf('function NoteForm') >= 0 && inner.length > 0, 'no NoteForm before the default export');
+  assert.match(inner, /useActionState/);
+  assert.match(inner, /useState\(""\)/);
+  assert.doesNotMatch(outer, /useActionState|setNote/);
+  assert.match(outer, /if \(!asking\) return <button/);
+  assert.match(outer, /<NoteForm appId=\{appId\} onClose=\{\(\) => setAsking\(false\)\} \/>/);
+});
+
+test('CancelRequestForm: "Cancel request", one click, sends cancelRequest(appId, requestId), no confirm; refusals shown', () => {
   const src = source('../components/CancelRequestForm.tsx');
   assert.ok(src.startsWith('"use client";'));
   assert.match(src, /cancelRequest\(appId, requestId\)/);
-  assert.match(src, />\{pending \? "Cancelling\\u2026" : "Cancel"\}</);
+  assert.match(src, />\{pending \? "Cancelling request\\u2026" : "Cancel request"\}</);
   assert.doesNotMatch(src, /useState|confirm\(/);
   assert.match(src, /state\.error/);
 });

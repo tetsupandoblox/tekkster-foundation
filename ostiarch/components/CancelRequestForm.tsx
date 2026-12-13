@@ -11,7 +11,7 @@ export default function CancelRequestForm({ appId, requestId }: { appId: string;
   return (
     <form action={act}>
       {state.error && <p className="error" role="alert">{state.error}</p>}
-      <button disabled={pending}>{pending ? "Cancelling\u2026" : "Cancel"}</button>
+      <button disabled={pending}>{pending ? "Cancelling request\u2026" : "Cancel request"}</button>
     </form>
   );
 }
