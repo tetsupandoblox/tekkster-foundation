@@ -170,17 +170,19 @@ Each app's Rules tab may raise it to "everyone" (§5.5).
   - **The honest limit:** someone holding master, or the log's database owner, *could* still rewrite the whole chain. They can't do it silently, unless they rewrite everything after the change. The compliance pages say exactly that. A copy kept outside the database would close the gap, and is designed-later.
 
 ### 5.7 My account (everyone)
-- A member visiting Ostiarch sees **only their own My account page.**
+- A member visiting Ostiarch sees **Apps (the launch pad of their apps) and their own My account page** (since 0.8.0; before, My account only).
 - It shows:
   - their display name;
   - their sign-ins (Google, Microsoft), and adding a second one;
   - **the authenticator-app switch;**
-  - which apps they can use;
+  - **their place in each app** (0.8.0): one row per app, with their role.
+    - An Admin may **Step down to Member** there. It asks first, goes through the one change path for their own id only, and is logged.
+    - An App owner is told the app has to be handed over first, and that for now the platform owner does that.
   - **"Leave the guest list"** (the existing former-guest tombstone, design.md §7.6). It goes through the one change path (kind `leave`, the caller only) and is logged. History keeps the name as "Jane Doe (left)". An App owner hands the app over first. (Was "delete my account" until 12 Dec 2026, when the owner named it.)
 
 ### 5.8 Each app checks its own door
 - Signed in, but without that app? The person sees a polite page: *"You don't have access to SlowLifeBuilder. Ask its admin."*
-- Whitelisted with no apps at all: they can reach only My account.
+- Whitelisted with no apps at all: they can reach only Apps (which says "No apps yet") and My account.
 
 ### 5.9 Sign-in
 - **The provider-account link (design.md §7.1's `foundation.identities`, "2a-ii"):**

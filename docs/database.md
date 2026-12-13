@@ -573,7 +573,7 @@ cd ~/tetsuapps/MapsInteractiveFun-ostiarch && git push origin ostiarch-phase-1:m
 - VehicleComparo's AI spend display still shows this month's spend (only the server reads it now).
 - From either app, "⌂ Your apps" when signed out of Ostiarch: after signing in, does the page still scroll to "Your apps" (`#your-apps`)? If not, tell Boswell; it is cosmetic.
 
-**Your open choice:** `tekkster.works` itself (the bare address) now ends on Ostiarch's My account, through Palimpath's old `/apps` page, which redirects there (since 0.8.0: Palimpath's `/apps` is unchanged by this, but Ostiarch's own `/account#your-apps` link now lands on Apps, not My account). Keep that, or point `tekkster.works` somewhere else in Vercel. Your call; nothing depends on it.
+**Your open choice:** `tekkster.works` itself (the bare address) goes through Palimpath's old `/apps` page, which redirects to Ostiarch's `/account#your-apps`. Until 0.8.0 that ended on My account. **Since 0.8.0 it ends on Apps**, the launch pad, because Ostiarch now sends `/account#your-apps` to `/`. Keep that, or point `tekkster.works` somewhere else in Vercel. Your call; nothing depends on it.
 
 **The two worktrees' `.env.local` copies stay until step E of the 0.7.1 steps below is run.** Those steps use them. 0.7.1 is live (13 Dec 2026), but step E has not run yet. Their cleanup is the last step of that section, so there is one cleanup for both releases.
 
@@ -689,6 +689,87 @@ Only once B to D are done and both live sites look right (this was the 0.7.0 sec
 ```
 
 *What this does:* removes the second copy of each app's live database addresses and deploy logins. Nothing is lost: the originals stay in `~/tetsuapps/VehicleComparo` and `~/tetsuapps/MapsInteractiveFun`. **This cannot be undone,** except by copying the file again from those folders.
+
+## Ostiarch 0.8.0 (with 0.7.2): going live
+
+**What this is:** 0.8.0 gives Ostiarch its new tabs: Apps (a launch pad of cards), People & Roles, App settings, Log and My account. My account gains "Your place in each app", with Step down for an Admin.
+
+**No database step.** Neither 0.7.2 nor 0.8.0 has a migration. There is nothing to rehearse on scratch and nothing to apply.
+
+**0.7.2 goes first, or together.** 0.8.0 is built on top of 0.7.2 (the Log's "address changed" wording and the brought-up-to-date notes). Tagging both and pushing `main` once ships both. Tagging 0.8.0 alone would skip a published 0.7.2.
+
+**The apps need nothing.** They may stay on their pins. Their "⌂ Your apps" links keep working.
+
+**The order at a glance:**
+
+| Step | What happens | Where |
+|---|---|---|
+| A | Check both releases | the foundation's two folders |
+| B | Publish both tags | the foundation |
+| C | Push `main`: Ostiarch redeploys | the foundation |
+| D | Check by hand | the browser |
+
+### A. Check both releases
+
+```
+! cd ~/tetsuapps/tekkster-foundation && git checkout stale-notes-0.7.2 && npm run release:check
+```
+
+```
+! cd ~/tetsuapps/tekkster-foundation-0.8.0 && npm run release:check
+```
+
+*What this does:* runs every test and the release checks, once on 0.7.2's branch and once on 0.8.0's folder. Nothing is changed or sent.
+*What to look for:* `RELEASE CHECK PASS — ready to tag v0.7.2`, then `RELEASE CHECK PASS — ready to tag v0.8.0`.
+*Undo:* none needed.
+
+### B. Publish both tags
+
+**With your go:**
+
+```
+cd ~/tetsuapps/tekkster-foundation && git tag v0.7.2 stale-notes-0.7.2 && git tag v0.8.0 ostiarch-0.8.0 && git push origin v0.7.2 v0.8.0
+```
+
+*What this does:* names each branch's last commit with its version, and sends only those two names to GitHub (a public repository). `main` does not move yet, so Vercel builds nothing.
+*What to look for:* the push lists `v0.7.2` and `v0.8.0`.
+*Undo:* a pushed tag is never moved: a fix would be 0.8.1.
+
+### C. Push `main`: Ostiarch redeploys
+
+**With your go:**
+
+```
+cd ~/tetsuapps/tekkster-foundation && git checkout main && git merge --ff-only ostiarch-0.8.0 && git push origin main
+```
+
+*What this does:* moves the foundation's `main` to 0.8.0 (which carries 0.7.2 inside it) and sends it to GitHub. Ostiarch's Vercel project builds from `main`, so this push starts its new build.
+*What to look for:* the push lists `main`; the Vercel build says "Ready".
+*Undo:* in Vercel, "Promote" the previous deployment. The database is untouched, so nothing else goes back.
+
+### D. Check by hand after 0.8.0 goes live
+
+No test or gate could run these: they need a real browser, a real sign-in and the live database. A test Admin is any made-up guest you give Admin in one app for the purpose.
+
+- **The tabs, as a plain member:** only **Apps** and **My account**.
+- **The tabs, as a manager:** **Apps**, **People & Roles**, **App settings**, **Log**, **My account**, in that order.
+- **The Apps cards:**
+  - each app has its shape: VehicleComparo a triangle, Palimpath a circle, Ostiarch a square;
+  - each has its tagline, word for word;
+  - the **Ostiarch card** shows, first, only for someone who manages an app. A plain member never sees it;
+  - an app with no address shows a **greyed card** saying "No address yet", and it is not a link. (To see one, clear a test app's address on App settings, then set it back.)
+  - at phone width the cards sit in one column.
+- **The old App settings address:** open `/apps?app=palimpath`. It lands on **App settings**, showing Palimpath.
+- **The old "Your apps" address:** from each app, click **⌂ Your apps**. It lands on Ostiarch's **Apps**, not My account. Try it once signed out of Ostiarch too: after signing in you should still end on Apps.
+- **Step down, as a test Admin:** on My account, "Step down to Member", then confirm.
+  - The row now says **Member**, and the button is gone.
+  - The grid shows them as Member in that app.
+  - The **Log** has one line for the change.
+- **An App owner on My account** reads: "To step down, the app has to be handed over to someone else first. For now, the platform owner does that for you." There is no link.
+- **A plain member opening `/people`** directly lands on **Apps**.
+- **0.7.2's fix:** change a test app's address, then open the Log. The line says "address set to … (was …)" in words, not `set_app_address`.
+
+If anything looks wrong, tell Boswell. Rolling back is step C's undo.
 
 ## If something says no
 
