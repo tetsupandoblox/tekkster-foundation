@@ -1,8 +1,8 @@
 // The one runner every app uses (migration-safety design §5.5). An app's scripts/migrate.ts is:
 //   appMigrateCli({ dir: 'db/migrations', policy, owner: 'palimpath', ledger: 'palimpath_ops.applied_migrations', access })
 // In order: the gate (before connecting, on a snapshot of the folder: what runs is what was judged) →
-// the address is this owner's deploy login → logged in as it →
-// the applied files are still the files that were applied → one live step at a time (--until) → each file in
+// the address is this owner's deploy login → logged in as it → the objects are handed over (the ledger
+// belongs to <owner>_owner) → the applied files are still the files that were applied → one live step at a time (--until) → each file in
 // its own transaction, stepped into <owner>_owner with an empty search path, recorded with its fingerprint.
 // With an access file (src/access.ts), the run is ONE transaction instead: every file, then foundation.declare(app, names)
 // as the owner. If declare refuses, or any file fails, none of the run's files stays (docs: Ostiarch phase 1, Task 5).

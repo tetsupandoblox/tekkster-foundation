@@ -31,6 +31,8 @@ The scratch database is a free test project holding only made-up data (see [`scr
 
 Then run the app's preflight. Its "foundation database version" line turns ✅.
 
+**Applied migrations never change.** The runner checks each applied file's fingerprint, so even a comment inside one can't be corrected in place. Corrections to those comments live in [`frozen-migration-notes.md`](frozen-migration-notes.md).
+
 ## Former guests (0.3.0)
 
 **What it is:** when someone leaves the guest list, their row stays under the same member ID, so every "who did this" stamp still points somewhere true. Their name becomes "Former guest", their email is removed, and their sign-in record is deleted. Someone re-invited later gets a **new** member ID.

@@ -11,7 +11,8 @@
 //     can_use): only the seed apps have them.
 //   - ADOPTED and LEDGERS are DERIVED from the same constants the grants are built from (ADOPTED_CALLED in
 //     src/db/roles.ts, the ownership map's ledgers), so they cannot differ.
-//   - CHOKEPOINT_GUEST_LIST and PUBLIC_CREATE mirror db:roles' handover and setup by hand (same rehearsal guard).
+//   - The master's read of the guest list (stage handover) and create on public (stage setup) mirror db:roles' handover
+//     and setup by hand (same rehearsal guard).
 import { OWNERSHIP } from '../../db/roles/ownership';
 import { ADOPTED_CALLED, ownersOf, STANDARD_FUNCTIONS, type OwnershipMap } from './roles';
 

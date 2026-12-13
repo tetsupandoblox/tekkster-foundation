@@ -1,7 +1,7 @@
 // Where the online commands and the migration-safety check get the app list (Ostiarch phase 1, design §6.1).
 // Since foundation 0007 the list of apps is DATA: foundation.apps, seeded with exactly the code map in
 // db/roles/ownership.ts. This file reads it. The code map stays as the offline seed: the file gate and GATE_CONTEXT
-// never touch the database, and a database not yet at 0007 (live, until the owner applies it) has no table.
+// never touch the database, and a database not yet at 0007 (a scratch or fresh database before it) has no table.
 //
 //   loadOwnership(db)  'table' when foundation.apps exists (active rows, the foundation first); else the code map.
 //   ownershipFromRows  the pure half: rows to a map. Kept apart so a test can feed it a fourth app.
@@ -38,8 +38,8 @@ export async function appsTableState(db: Pick<pg.Client, 'query'>): Promise<'abs
   return r.readable === true ? 'readable' : 'unreadable';
 }
 
-// The code map lists the public doorways of 0007, 0008 and 0009. A database that has not had those migrations (live, until
-// the owner applies 0007) has no such objects, and a handover that names them would stop ("matches no object"). So where the
+// The code map lists the public doorways of 0007, 0008 and 0009. A database that has not had those migrations (a scratch or
+// fresh database before 0007) has no such objects, and a handover that names them would stop ("matches no object"). So where the
 // code stands in for the table, a doorway no object of that name backs is left out: the code map as that database is.
 async function codeMapAsDatabaseIs(db: Pick<pg.Client, 'query'>): Promise<OwnershipMap> {
   const later = [...DOORWAYS_0007, ...DOORWAYS_0008, ...DOORWAYS_0009];

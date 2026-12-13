@@ -1,6 +1,6 @@
 // The foundation's migration runner (spec §15.2). Applies db/migrations/*.sql in filename order, once each,
-// recording them in foundation.applied_migrations, then writes foundation.installed — which only this runner
-// does. Refuses to run at all if the fence fails. Every file runs with an empty search path, so an
+// recording them in foundation.applied_migrations, then writes foundation.installed through recordInstalledVersion
+// (defined here; the deploy path in foundation-run.ts calls it too). Refuses to run at all if the fence fails. Every file runs with an empty search path, so an
 // unqualified name fails instead of reaching an app's schema.
 //
 // mode 'commit' (the default): each file in its own transaction — applies completely or not at all. Refuses to

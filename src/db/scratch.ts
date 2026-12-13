@@ -72,8 +72,8 @@ export async function addMadeUpSignIn(db: pg.Client, email: string): Promise<str
   return id;
 }
 
-// For the LIVE runner (src/db/cli.ts): the database address and the app's API address must name the same
-// Supabase project, so a pasted-in wrong address can't send the foundation's changes somewhere else.
+// For the LIVE runners (src/db/cli.ts, src/db/roles-cli.ts): the database address and the app's API address must name
+// the same Supabase project, so a pasted-in wrong address can't send the foundation's changes somewhere else.
 export function liveTargetProblem(dbUrl: string, apiUrl: string): string | null {
   const a = projectRefOf(dbUrl), b = projectRefOf(apiUrl);
   if (!a || !b) return "can't tell which Supabase project the addresses belong to";

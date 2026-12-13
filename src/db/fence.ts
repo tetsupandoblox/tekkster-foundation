@@ -300,12 +300,12 @@ function namesInList(list: string): string[] {
   do { before = s; s = s.replace(/\([^()]*\)/g, ' '); } while (s !== before);
   return s.split(',').map((item) => item.trim().replace(/^only\s+/i, '').match(new RegExp(`^${NAME}`))?.[1]).filter((n): n is string => !!n);
 }
-// Global settings a migration may never change: each is the setting, quoted or not.
 // Transaction control in every spelling Postgres reads (rule 12). commit/rollback cover "commit prepared",
 // "commit and chain", "rollback to [savepoint]" and "rollback prepared".
 const TRANSACTION_CONTROL = new RegExp(
   '(?<!\\.\\s*)(?<!\\bon\\s+)\\b(commit|rollback|abort|savepoint|release|start\\s+transaction|prepare\\s+transaction|'
   + 'begin\\s+(?:transaction|work|isolation|read|not|deferrable)|end\\s+(?:transaction|work))\\b', 'gi');
+// Global settings a migration may never change: each is the setting, quoted or not.
 const setting = (name: string) => `(?:"${name}"|\\b${name}\\b)`;
 // search_path set to exactly '' and nothing after it ('', public and '''' are not empty).
 const EMPTY_PATH = `\\s*(?:=|to)\\s*''(?!\\s*[,'])`;

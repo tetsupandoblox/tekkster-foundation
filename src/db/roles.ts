@@ -2,7 +2,7 @@
 // test/roles.test.ts. No database here except onSupabaseProblem's one read: roles-cli.ts carries these out,
 // as master, in one transaction.
 //
-//   setupSql()       L1: the six roles (no passwords), the sign-in chokepoints, the ledgers and their new columns,
+//   setupSql()       L1: two roles per app (six for the three seed apps; no passwords), the sign-in chokepoints, the ledgers and their new columns,
 //                    each owner's "start locked" default, and create on public for the two owners that live there.
 //   handoverSql(map) L3: every entry of the ownership map handed to its <owner>_owner.
 //   undoSql(map)     L3's undo: the same entries, back to postgres.
@@ -128,7 +128,7 @@ begin
 end $ledger$`;
 }
 
-// One owner/deploy pair, exactly as setup makes each of the six roles (design §5.1): the owner and the login,
+// One owner/deploy pair, exactly as setup makes one for every app (design §5.1): the owner and the login,
 // the login's step-in (never inheriting), master's step-in, and the owner's "new functions start locked" default.
 // Kept apart so the login proof (scripts/login-proof.ts) makes its throwaway pair with the same statements.
 export function pairSql(name: string): { roles: string[]; grants: string[]; defaults: string[] } {
@@ -454,7 +454,7 @@ export function passwordSql(role: string, password: string, apps: readonly strin
   return loginPasswordSql(role, password);
 }
 
-// The statement itself, for any *_deploy login: passwordSql for the six real roles, and the login proof's
+// The statement itself, for any *_deploy login: passwordSql for every app's real deploy login, and the login proof's
 // throwaway proof_deploy.
 export function loginPasswordSql(role: string, password: string): string {
   if (!/^[a-z][a-z0-9_]*_deploy$/.test(role)) throw new Error(`new-password: ${JSON.stringify(role)} is not a deploy login`);

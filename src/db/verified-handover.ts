@@ -5,8 +5,9 @@
 // probe is named.
 //
 // How, for each suite (the foundation's own, then each app's), inside one savepoint that is always rolled back:
-//   1. any owner on the guest list who isn't one of the suite's made-up people steps down to admin (the apps allow
-//      exactly one owner, and on live the real owner is there), then the suite builds its made-up world;
+//   1. any App owner of the foundation who isn't one of the suite's made-up people loses that square (before 0007: any
+//      such owner on the guest list steps down to admin), since there is exactly one owner and on live the real owner
+//      is there; then the suite builds its made-up world;
 //   2. its probes are asked (before);
 //   3. the handover's statements run;
 //   4. its probes are asked again (after);
