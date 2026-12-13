@@ -370,7 +370,8 @@ export async function reads0009(db: pg.Client, expect: Expect, ctx: { ownerSub: 
     E(`Jane's my_account is hers, and lists exactly Palimpath, as Member (${janeAcc ? `${janeAcc.name}; email ${janeAcc.email === JANE ? 'hers' : 'WRONG'}; ${janeAcc.apps.map((a) => `${a.id} ${a.role_label}`).join(',')}` : 'null'})`,
       !!janeAcc && janeAcc.name === 'Jane Doe' && janeAcc.email === JANE && janeAcc.apps.length === 1 && janeAcc.apps[0].id === 'palimpath'
       && janeAcc.apps[0].role_label === 'Member' && janeAcc.apps[0].name === 'Palimpath' && Object.keys(janeAcc).sort().join() === 'apps,email,is_platform_owner,name' && janeAcc.is_platform_owner === false
-      && Object.keys(janeAcc.apps[0]).sort().join() === 'address,id,name,role_label');
+      // 'role' (the role key) since foundation 0.7.1: the suite runs this block with 0010 applied, which adds it on purpose.
+      && Object.keys(janeAcc.apps[0]).sort().join() === 'address,id,name,role,role_label' && (janeAcc.apps[0] as { role?: string }).role === 'member');
     E(`...the owner's lists all three apps as App owner, and Joan's only Palimpath, as Admin (${ownerAcc?.apps.map((a) => `${a.id} ${a.role_label}`).join(',')}; ${joanAcc?.apps.map((a) => `${a.id} ${a.role_label}`).join(',')})`,
       ownerAcc?.apps.map((a) => a.id).sort().join() === [...OWNERS].sort().join() && ownerAcc.apps.every((a) => a.role_label === 'App owner') && ownerAcc.email === ctx.ownerEmail
       && joanAcc?.apps.length === 1 && joanAcc.apps[0].id === 'palimpath' && joanAcc.apps[0].role_label === 'Admin');

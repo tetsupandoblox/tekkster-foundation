@@ -604,8 +604,9 @@ export async function change0008(db: pg.Client, expect: Expect, ctx: { ownerSub:
       from pg_proc p where p.oid = any($1::regprocedure[])`, [NEW_DEFINERS]);
     const unprivileged = Number((await one(`select count(*) as n from pg_proc p where p.pronamespace = 'foundation'::regnamespace and not p.prosecdef
       and (p.proname like 'apply\\_%' or p.proname in ('log_change', 'put_square', 'caller_rank', 'require_capability', 'require_details', 'require_current_guest', 'refuse_change', 'isolation_level', 'require_read_committed'))`)).n);
-    E(`0008's four privileged functions, and every other in foundation, set search_path = ''; log_change and the seventeen functions behind request_change and declare run with their caller's rights (${Number(definers.n) - Number(definers.loose)}/${definers.n}; ${definers.loose_anywhere} loose anywhere in foundation; ${unprivileged}/18 unprivileged)`,
-      Number(definers.n) === NEW_DEFINERS.length && Number(definers.loose) === 0 && Number(definers.loose_anywhere) === 0 && unprivileged === 18);
+    // 19 since foundation 0.7.1: 0010 adds apply_set_app_address (the change kind set_app_address), also with its caller's rights.
+    E(`0008's four privileged functions, and every other in foundation, set search_path = ''; log_change and the eighteen functions behind request_change and declare run with their caller's rights (${Number(definers.n) - Number(definers.loose)}/${definers.n}; ${definers.loose_anywhere} loose anywhere in foundation; ${unprivileged}/19 unprivileged)`,
+      Number(definers.n) === NEW_DEFINERS.length && Number(definers.loose) === 0 && Number(definers.loose_anywhere) === 0 && unprivileged === 19);
     const appRow = await one(`select public_objects from foundation.apps where id = 'foundation'`);
     E(`the foundation's apps row lists the new doorway, and equals the ownership map again (${(appRow.public_objects as string[]).includes('request_change')})`,
       JSON.stringify([...(appRow.public_objects as string[])].sort()) === JSON.stringify([...OWNERSHIP.publicObjects.foundation].sort()));

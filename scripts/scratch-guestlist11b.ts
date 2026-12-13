@@ -88,7 +88,8 @@ export async function guestList11b(db: pg.Client, expect: Expect, ctx: { ownerSu
     E(`a right on the guest list given by someone other than its owner makes 0008 stop, naming it, rather than leave the door open (${stopped.replace(/^.*?foundation 0008: /, '').slice(0, 220) || 'NOT stopped'})`,
       /0008_change_path_and_log\.sql/.test(stopped) && /still held/.test(stopped) && /authenticated INSERT on foundation\.members/.test(stopped));
     const applied = await applyFoundationMigrations(db, { version: ctx.version, mode: 'caller' });
-    E(`0007, 0008 and 0009 apply over them (${applied.applied.join(', ') || 'none'})`, applied.applied.length === 3);
+    // Since foundation 0.7.1 the run applies 0010 too (app addresses): it changes nothing this block looks at.
+    E(`0007 to 0010 apply over them (${applied.applied.join(', ') || 'none'})`, applied.applied.length === 4 && applied.applied.at(-1) === '0010_app_addresses.sql');
 
     // ── The people ──────────────────────────────────────────────────────────────────────────────────────────────
     const owner: Who = { label: 'the owner', sub: ctx.ownerSub, email: ctx.ownerEmail };

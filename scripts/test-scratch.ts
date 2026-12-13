@@ -9,6 +9,7 @@ import { coverageAt0006, snapshotRehearsal } from './scratch-snapshot';
 import { isolationOnScratch } from './scratch-isolation';
 import { change0008 } from './scratch-change0008';
 import { reads0009 } from './scratch-reads0009';
+import { addresses0010 } from './scratch-addresses0010';
 import { guestList11b } from './scratch-guestlist11b';
 import { phase1Rehearsal } from './scratch-phase1';
 import { declareViaRunner } from './scratch-declaration';
@@ -916,9 +917,9 @@ async function main() {
     await phase1Rehearsal(db, expect, { ownerSub: userId, ownerEmail: OWNER, version: VERSION });
     try {
       const rest = await applyFoundationMigrations(db, { version: VERSION, mode: 'caller' });
-      expect(`0007, 0008 and 0009 applied for the checks below (${rest.applied.join(', ') || 'none'})`, rest.applied.join(',') === `${FILE_0007},0008_change_path_and_log.sql,0009_ostiarch_reads.sql`);
+      expect(`0007 to 0010 applied for the checks below (${rest.applied.join(', ') || 'none'})`, rest.applied.join(',') === `${FILE_0007},0008_change_path_and_log.sql,0009_ostiarch_reads.sql,0010_app_addresses.sql`);
     } catch (e) {
-      expect(`0007, 0008 and 0009 applied for the checks below (${(e as Error).message})`, false);
+      expect(`0007 to 0010 applied for the checks below (${(e as Error).message})`, false);
     }
 
     // ── The app list is read from foundation.apps (Ostiarch phase 1, Task 4) ────────────────────────────────────────
@@ -947,6 +948,10 @@ async function main() {
     // ── reads0009: Ostiarch's read doorways, who sees whom and whose email (Ostiarch phase 1, Task 3) ──────────────
     // In scripts/scratch-reads0009.ts. Everything it does is rolled back inside it.
     await reads0009(db, expect, { ownerSub: userId, ownerEmail: OWNER });
+
+    // ── addresses0010: who may set an app's address, and what counts as one (foundation 0.7.1) ─────────────────────
+    // In scripts/scratch-addresses0010.ts. Everything it does is rolled back inside it.
+    await addresses0010(db, expect, { ownerSub: userId, ownerEmail: OWNER });
 
     // ── declareViaRunner: access.ts, sent by the shared runner (Ostiarch phase 1, Task 5) ──────────────────────────
     // In scripts/scratch-declaration.ts, with the Supabase-style defaults still in force. Everything it does is rolled back inside it.
