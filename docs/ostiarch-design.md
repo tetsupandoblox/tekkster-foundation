@@ -146,7 +146,7 @@ Each app's Rules tab may raise it to "everyone" (§5.5).
 - **+ New role** adds a role, such as "Content admin". Ticking boxes gives it capabilities. No code change.
 - The app's **parts** are listed: the things grants can point at, such as Sales pages, HR reports or Price lists. Each app declares its own parts.
 - **+ Add an app** (platform owner only). §6.1 covers what that does and doesn't do.
-- **The app's address** (0.7.1): the platform owner and that app's App owner see an address box and Save; everyone else sees it read-only (§6.5, `set_app_address`). My account's **Your apps** turns each address into an "Open … ↗" button, and a **Your apps** tab, for everyone, opens that list.
+- **The app's address** (0.7.1): the platform owner and that app's App owner see an address box and Save; everyone else sees it read-only (§6.5, `set_app_address`). My account's **Your apps** turned each address into an "Open … ↗" button, and a **Your apps** tab opened that list. (0.8.0: the launch pad is now the **Apps** tab at `/`, and this screen is called **App settings** at `/settings`; My account shows "Your place in each app".)
 
 ### 5.4 Groups tab
 - A group is a named set of people who get the same access together: roles in some apps, plus grants.

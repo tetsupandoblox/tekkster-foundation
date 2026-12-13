@@ -2,6 +2,14 @@
 
 One entry per release, one line per module, every time.
 
+## 0.8.0 — 2026-12-13 (not yet released)
+  Identity:        no migration. The database is unchanged.
+  Access:          Ostiarch's tabs are now Apps, People & Roles, App settings, Log and My account (a plain member sees Apps and My account). For a guest: Apps (at /) is a launch pad, one card per app you can open, each with a shape and a line about what it is; an app with no address yet is greyed and says "No address yet". My account now has "Your place in each app", and an Admin can "Step down to Member" there (it asks first; an App owner is told to hand the app over first). For a manager: the grid is People & Roles (/people), the old Apps tab is App settings (/settings), and Ostiarch itself is the first card on the launch pad. Stepping down goes through the one change path, for your own id only, and a refusal shows the database's own words. Old addresses still work: /apps?app=x goes to /settings?app=x, and /account#your-apps goes to Apps.
+  Classification:  not yet
+  Security:        unchanged. The door lets every guest into /; /people and /settings are for someone who manages an app, anyone else is sent to /. The step-down action takes no member id from the browser: it sends the caller's own id and the role member, and a gate check pins that.
+  Compliance:      not yet
+  Upgrading:       nothing runs on the database. Ostiarch redeploys when main is pushed (it rebuilds on Vercel). Apps: their "⌂ Your apps" link may switch from /account#your-apps to / whenever convenient; the old address keeps working. This release builds on 0.7.2, whose entry is below.
+
 ## 0.7.2 — 2026-12-13 (not yet released)
   Identity:        no migration. The database is unchanged.
   Access:          fix: Ostiarch's Log tab now says in plain words when an app's address changes ("address set to https://… (was empty)", "address set to … (was …)" "address cleared (was …)", or "address changed" when an address can't be shown). Before, it showed the raw kind, set_app_address, which 0.7.1 added without words. The address is plain text, never a link.

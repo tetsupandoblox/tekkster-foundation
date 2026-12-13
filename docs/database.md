@@ -676,7 +676,7 @@ cd ~/tetsuapps/tekkster-foundation && git checkout main && git merge --ff-only o
 - the tabs end with **Your apps** and **My account**; Your apps lists each app with an "Open … ↗" button, and each one opens that app;
 - the grid's first app column reads **Ostiarch**;
 - someone who is an Admin or App owner of another app, with no role in Ostiarch, shows a grey "Member · via Palimpath Admin" (or "… App owner") there;
-- on the Apps tab, each app shows its address, with an address box and Save (you are the platform owner).
+- on the App settings tab, each app shows its address, with an address box and Save (you are the platform owner).
 *Undo:* in Vercel, "Promote" the previous deployment. The database keeps 0010, which the old Ostiarch also works with.
 
 ### E. Delete the worktrees' live settings
