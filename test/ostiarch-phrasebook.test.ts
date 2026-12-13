@@ -73,9 +73,26 @@ test("P3's undo names VehicleComparo's 0020 undo file", () => {
   assert.match(stepText('P3'), /supabase\/undo\/0020_undo\.sql/);
 });
 
-test('the after-going-live part: bake-in checks, the tekkster.works choice, the .env.local copies', () => {
+test('the after-going-live part: bake-in checks, the tekkster.works choice, and where the .env.local cleanup went', () => {
   assert.match(section, /### After going live/);
-  for (const s of ['303', '#your-apps', 'spend', 'tekkster.works', `rm ${VC}/.env.local`, `rm ${PP}/.env.local`]) assert.ok(section.includes(s), `mentions ${s}`);
+  for (const s of ['303', '#your-apps', 'spend', 'tekkster.works', '.env.local', '0.7.1']) assert.ok(section.includes(s), `mentions ${s}`);
+  // The cleanup moved to the end of the 0.7.1 steps (review I1): those steps use the worktrees' .env.local files.
+  assert.ok(!section.includes(`rm ${VC}/.env.local`), 'the 0.7.0 section no longer deletes the files');
+});
+
+// Foundation 0.7.1's live steps (review I1, M1): the files are checked first; the database goes before the push that
+// redeploys Ostiarch; the cleanup comes last.
+const s071 = (() => { const at = doc.indexOf('## Foundation 0.7.1: the live steps'); return at < 0 ? '' : doc.slice(at, (doc.indexOf('\n## ', at + 1) + 1 || doc.length + 1) - 1); })();
+test('0.7.1: the .env.local check first, then 0010 before the push of main, then the cleanup', () => {
+  const pos = (t: string) => { const i = s071.indexOf(t); assert.ok(i >= 0, `mentions ${t}`); return i; };
+  const check = pos(`ls ${VC}/.env.local ${PP}/.env.local`);
+  const tagOnly = pos('git push origin v0.7.1');
+  const apply = pos('npm run db:foundation -- --until 0010_app_addresses.sql');
+  const pushMain = pos('git push origin main');
+  const clean = pos(`rm ${VC}/.env.local`);
+  pos(`rm ${PP}/.env.local`);
+  assert.ok(check < tagOnly && tagOnly < apply && apply < pushMain && pushMain < clean);
+  assert.ok(s071.includes('`tekkster-foundation`'), 'names the Vercel project');
 });
 
 test('the phrasebook names no real address or project', () => {

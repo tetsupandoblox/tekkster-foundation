@@ -504,7 +504,7 @@ It was rehearsed (the gate accepts it as 0021, and the old answers come back). T
 ### P5. Create Ostiarch on Vercel, and tell Supabase its address
 
 In Vercel's dashboard, add a new project from the foundation's GitHub repository:
-1. **Project name:** `ostiarch`.
+1. **Project name:** `tekkster-foundation`. (It was created under this name on 13 Dec 2026. The name says which repository it builds from; the Root Directory below makes it Ostiarch.)
 2. **Root Directory:** `ostiarch` (the folder inside the foundation repository).
 3. **Include source files outside of the Root Directory in the Build Step:** must be **on**. Ostiarch is built from its folder but installs the foundation from the folder above it.
 4. **Environment variables:** exactly two, the same values the apps use: `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`. **No service key**, and no database address. Ostiarch acts only as the signed-in person.
@@ -535,7 +535,7 @@ https://ostiarch.tekkster.works/**
 
 ### P7. `ostiarch.com` points at Ostiarch
 
-In Vercel, on the `ostiarch` project, add the domain `ostiarch.com` and choose **Redirect to** `ostiarch.tekkster.works`.
+In Vercel, on the `tekkster-foundation` project (Ostiarch), add the domain `ostiarch.com` and choose **Redirect to** `ostiarch.tekkster.works`.
 
 *What this does:* anyone typing `ostiarch.com` lands on Ostiarch's real address. Sign-in stays on one address, the one Supabase knows.
 *What to look for:* visiting `https://ostiarch.com` ends on `https://ostiarch.tekkster.works`.
@@ -573,14 +573,7 @@ cd ~/tetsuapps/MapsInteractiveFun-ostiarch && git push origin ostiarch-phase-1:m
 
 **Your open choice:** `tekkster.works` itself (the bare address) now ends on Ostiarch's My account, through Palimpath's old `/apps` page, which redirects there. Keep that, or point `tekkster.works` somewhere else in Vercel. Your call; nothing depends on it.
 
-**When everything is done, delete the two copies of the live settings** the worktrees hold (your usual folders keep theirs):
-
-```
-! rm ~/tetsuapps/VehicleComparo-ostiarch/.env.local
-! rm ~/tetsuapps/MapsInteractiveFun-ostiarch/.env.local
-```
-
-*What this does:* removes the second copy of each app's live database addresses and deploy logins. Nothing is lost: the originals stay in `~/tetsuapps/VehicleComparo` and `~/tetsuapps/MapsInteractiveFun`. **This cannot be undone,** except by copying the file again from those folders.
+**The two worktrees' `.env.local` copies stay until 0.7.1 is live.** The foundation 0.7.1 steps below use them. Their cleanup is the last step of that section, so there is one cleanup for both releases.
 
 ### A note on what the scratch rehearsal assumes about new functions
 
@@ -590,15 +583,27 @@ Supabase gives every new function in `public` a run right for signed-out visitor
 
 **What this is:** foundation 0.7.1 lets Ostiarch launch your apps. Migration 0010 gives each app its address, renames the foundation app to Ostiarch, and adds one new kind of change: setting an app's address. Ostiarch's My account then shows each app as an "Open … ↗" button. Nothing here has run on live yet.
 
+**First, check the two worktrees still have their live settings.** Steps B and C need them:
+
+```
+! ls ~/tetsuapps/VehicleComparo-ostiarch/.env.local ~/tetsuapps/MapsInteractiveFun-ostiarch/.env.local
+```
+
+*What this does:* lists the two files by name only. It never shows what is inside.
+*What to look for:* both paths printed back. If either says "No such file or directory", stop and tell Boswell. That means the 0.7.0 cleanup already ran, and these steps need another folder.
+
 **The order at a glance:**
 
 | Step | What happens | Where |
 |---|---|---|
 | 0 | Rehearse on scratch | the foundation |
-| A | Release the foundation (tag `v0.7.1`) | the foundation |
+| A | Check the release, then publish its tag only | the foundation |
 | B | Apply 0010, as the foundation's own login | VehicleComparo's worktree |
 | C | Both preflights, all green | both worktrees |
-| D | Ostiarch redeploys, and you check My account | Vercel, then the browser |
+| D | Push `main`: Ostiarch redeploys; you check it | the foundation, then the browser |
+| E | Delete the worktrees' live settings (the cleanup for 0.7.0 and 0.7.1) | both worktrees |
+
+**Why the database goes first (B before D):** the new Ostiarch expects 0010's change kind and the role key in My account. Applying 0010 before pushing `main` means the new Ostiarch never runs against the old database. The old Ostiarch works fine on the new database in between: it just shows the new names and addresses, without the buttons.
 
 ### 0. Rehearse
 
@@ -610,7 +615,7 @@ Supabase gives every new function in `public` a run right for signed-out visitor
 *What to look for:* `SCRATCH TESTS PASS`. A red cross outside a line that says `sabotage` means stop.
 *Undo:* none needed. Nothing was saved.
 
-### A. Release the foundation
+### A. Check the release, then publish its tag only
 
 ```
 ! cd ~/tetsuapps/tekkster-foundation && npm run release:check
@@ -619,22 +624,22 @@ Supabase gives every new function in `public` a run right for signed-out visitor
 Then, **with your go**:
 
 ```
-cd ~/tetsuapps/tekkster-foundation && git checkout main && git merge --ff-only ostiarch-0.7.1 && git tag v0.7.1 && git push origin main v0.7.1
+cd ~/tetsuapps/tekkster-foundation && git tag v0.7.1 ostiarch-0.7.1 && git push origin v0.7.1
 ```
 
-*What this does:* checks the release, moves the foundation's `main` to the branch, names that point `v0.7.1`, and sends both to GitHub (a public repository).
-*What to look for:* `RELEASE CHECK PASS — ready to tag v0.7.1`; the push lists `main` and `v0.7.1`.
+*What this does:* checks the release, names the branch's last commit `v0.7.1`, and sends only that name to GitHub (a public repository). `main` does not move yet, so Vercel builds nothing: Ostiarch stays as it is until step D.
+*What to look for:* `RELEASE CHECK PASS — ready to tag v0.7.1`; the push lists `v0.7.1` only.
 *Undo:* a pushed tag is never moved: a fix would be 0.7.2.
 
 ### B. Apply 0010, as the foundation's own login
 
 ```
-! cd ~/tetsuapps/VehicleComparo-ostiarch && npm install github:tetsupandoblox/tekkster-foundation#v0.7.1 && npm run db:foundation -- --until 0010_app_addresses.sql
+! cd ~/tetsuapps/VehicleComparo-ostiarch && npm install --no-save github:tetsupandoblox/tekkster-foundation#v0.7.1 && npm run db:foundation -- --until 0010_app_addresses.sql
 ```
 
-*What this does:* installs 0.7.1 in VehicleComparo's worktree, only so the command has 0010 to apply. Then it applies 0010, logged in as `foundation_deploy` (from `FOUNDATION_MIGRATE_DATABASE_URL`), and records 0.7.1 as the database's foundation version. Only one file waits, so `--until` is not strictly needed; naming it keeps the step exact.
+*What this does:* puts 0.7.1 into VehicleComparo's worktree for this one command, without changing its `package.json` (`--no-save`). Then it applies 0010, logged in as `foundation_deploy` (from `FOUNDATION_MIGRATE_DATABASE_URL`), and records 0.7.1 as the database's foundation version. Only one file waits, so `--until` is not strictly needed; naming it keeps the step exact.
 *What to look for:* `✅ applied` for `0010_app_addresses.sql`, then `Done: 1 applied now, …`.
-*Then put the app's pin back:* `! cd ~/tetsuapps/VehicleComparo-ostiarch && git checkout package.json package-lock.json && npm install`. The app's own pin stays `#v0.7.0`. That is fine: an app works with a newer foundation database.
+*Then put the worktree back on its own pin:* `! cd ~/tetsuapps/VehicleComparo-ostiarch && npm install`. The app stays pinned to `#v0.7.0`. That is fine: an app works with a newer foundation database.
 *Undo:* none in one line. 0010 only adds a kind of change and fills empty addresses. If something must go back, stop and tell Boswell; a new migration would be written and rehearsed.
 
 ### C. Both preflights, all green
@@ -645,19 +650,35 @@ cd ~/tetsuapps/tekkster-foundation && git checkout main && git merge --ff-only o
 ```
 
 *What this does:* each app's read-only live checks. Nothing is saved.
-*What to look for:* every line green. The foundation version line says the database (`0.7.1`) is at least the app's (`0.7.0`).
+*What to look for:* every line green. The foundation version line says the database (`0.7.1`) is at least the app's (`0.7.0`). (Not verified on live yet: scratch shows it green.)
 *Undo:* none needed.
 
-### D. Ostiarch redeploys, and you check My account
+### D. Push `main`: Ostiarch redeploys, and you check it
 
-Ostiarch deploys itself from the foundation's `main`: the Vercel project `tekkster-foundation`, root directory `ostiarch`. Step A's push starts that build. Nothing to type.
+**With your go:**
 
-*What to look for:* the Vercel build says "Ready". Open Ostiarch:
+```
+cd ~/tetsuapps/tekkster-foundation && git checkout main && git merge --ff-only ostiarch-0.7.1 && git push origin main
+```
+
+*What this does:* moves the foundation's `main` to the release and sends it to GitHub. Ostiarch's Vercel project, `tekkster-foundation` (Root Directory `ostiarch`), builds from `main`, so this push starts its new build.
+*What to look for:* the push lists `main`; the Vercel build says "Ready". Then open Ostiarch:
 - the tabs end with **Your apps** and **My account**; Your apps lists each app with an "Open … ↗" button, and each one opens that app;
 - the grid's first app column reads **Ostiarch**;
-- someone who is an Admin of another app, with no role in Ostiarch, shows a grey "Member · via … Admin" there;
-- on the Apps tab, each app shows its address with an address box and Save (you are the platform owner).
-*Undo:* in Vercel, "Promote" the previous deployment. The database keeps 0010, which the old Ostiarch also works with (it shows the new names and addresses, without the button).
+- someone who is an Admin or App owner of another app, with no role in Ostiarch, shows a grey "Member · via Palimpath Admin" (or "… App owner") there;
+- on the Apps tab, each app shows its address, with an address box and Save (you are the platform owner).
+*Undo:* in Vercel, "Promote" the previous deployment. The database keeps 0010, which the old Ostiarch also works with.
+
+### E. Delete the worktrees' live settings
+
+Only once B to D are done and both live sites look right (this was the 0.7.0 section's last step, moved here so the 0.7.1 steps could use the files):
+
+```
+! rm ~/tetsuapps/VehicleComparo-ostiarch/.env.local
+! rm ~/tetsuapps/MapsInteractiveFun-ostiarch/.env.local
+```
+
+*What this does:* removes the second copy of each app's live database addresses and deploy logins. Nothing is lost: the originals stay in `~/tetsuapps/VehicleComparo` and `~/tetsuapps/MapsInteractiveFun`. **This cannot be undone,** except by copying the file again from those folders.
 
 ## If something says no
 
