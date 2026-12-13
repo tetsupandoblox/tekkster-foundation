@@ -4,7 +4,7 @@ One entry per release, one line per module, every time.
 
 ## 0.7.2 — 2026-12-13 (not yet released)
   Identity:        no migration. The database is unchanged.
-  Access:          fix: Ostiarch's Log tab now says in plain words when an app's address changes ("address set to https://… (was empty)", "address set to … (was …)" or "address cleared (was …)"). Before, it showed the raw kind, set_app_address, which 0.7.1 added without words. The address is plain text, never a link.
+  Access:          fix: Ostiarch's Log tab now says in plain words when an app's address changes ("address set to https://… (was empty)", "address set to … (was …)" "address cleared (was …)", or "address changed" when an address can't be shown). Before, it showed the raw kind, set_app_address, which 0.7.1 added without words. The address is plain text, never a link.
   Classification:  not yet
   Security:        unchanged. Notes brought up to date: comments, test names and a few printed check lines now say what the code does today (0010 is live; the guest-list read rule is 0007's; a plain member's tabs are Your apps and My account). Comments inside applied migrations can't be edited (the runner checks their fingerprints), so their corrections are in docs/frozen-migration-notes.md. The test about /checks and pg now states the true rule: five check files load pg, through src/db/connect.ts only (pg is a peer dependency), and any new path to it goes red.
   Compliance:      not yet
