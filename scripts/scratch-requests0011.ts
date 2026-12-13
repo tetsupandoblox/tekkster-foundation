@@ -699,7 +699,7 @@ export async function requests0011(db: pg.Client, expect: Expect, ctx: { ownerSu
     const open = (await whoRuns(FUNCS)).filter((r) => r.who || r.to_public > 0);
     const door = (await whoRuns([DOORWAY]))[0];
     // Named with their schema whatever the search path (a regprocedure drops "public." when public is on the path).
-    const definer = (await db.query(`select n.nspname || '.' || regexp_replace(p.oid::regprocedure::text, '^[^(]*\.', '') as f from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+    const definer = (await db.query(`select n.nspname || '.' || regexp_replace(p.oid::regprocedure::text, '^[^(]*\\.', '') as f from pg_proc p join pg_namespace n on n.oid = p.pronamespace
       where p.oid = any($1::regprocedure[]) and p.prosecdef`, [[...FUNCS, DOORWAY]])).rows.map((r) => r.f as string).sort().join(',');
     E(`who may call what: 0011's functions are nobody's but their owner's, and its doorway public.ostiarch_requests is signed-in visitors' only, with the Supabase-style defaults in force (${open.length ? open.map((r) => `${r.f}: ${r.who ?? 'PUBLIC'}`).join('; ') : `0/${FUNCS.length} open`}; the doorway: ${door?.who ?? 'nobody'}${door?.to_public ? ', PUBLIC' : ''}); the definers are exactly the two reads, my_account and request_change (definers: ${definer})`,
       open.length === 0 && door?.who === 'authenticated' && door?.to_public === 0
