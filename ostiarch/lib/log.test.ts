@@ -50,6 +50,15 @@ test('add_app names the app and its address', () => {
   assert.equal(d('add_app', { name: 'Sketchbook', address: 'https://sketch.example.invalid' }, null), 'app added: Sketchbook (https://sketch.example.invalid)');
   assert.equal(d('add_app', { name: 'Sketchbook', address: null }, null), 'app added: Sketchbook');
 });
+test('set_app_address says what the address became and what it was (0010), as plain text', () => {
+  const a = 'https://sketch.example.invalid', b = 'http://localhost:3300';
+  assert.equal(d('set_app_address', { address: a, from_address: null }, null), `address set to ${a} (was empty)`);
+  assert.equal(d('set_app_address', { address: b, from_address: a }, null), `address set to ${b} (was ${a})`);
+  assert.equal(d('set_app_address', { address: null, from_address: a }, null), `address cleared (was ${a})`);
+  assert.equal(d('set_app_address', {}, null), 'address cleared');
+  // Text only: no markup is added around the address (the Log table prints the sentence as text, never as a link).
+  assert.ok(!/<|href/i.test(d('set_app_address', { address: a, from_address: b }, null)));
+});
 test('transfer_app_owner names the new owner, never an ID', () => {
   const s = d('transfer_app_owner', { from: '4f0c1d52-0000-4000-8000-000000000001' }, 'John Smith');
   assert.equal(s, 'App owner handed to John Smith');
@@ -63,8 +72,8 @@ test('an unknown kind gives its name', () => {
   assert.equal(d('teleport', { x: 1 }), 'teleport');
 });
 test('an email in detail never reaches the sentence, for any kind', () => {
-  for (const kind of ['whitelist', 'set_role', 'remove_from_guest_list', 'leave', 'new_role', 'role_capability', 'add_app', 'transfer_app_owner', 'declare', 'teleport']) {
-    const s = d(kind, { email: mail, role: 'member', from_role: mail, name: mail, label: 'x', address: null });
+  for (const kind of ['whitelist', 'set_role', 'remove_from_guest_list', 'leave', 'new_role', 'role_capability', 'add_app', 'set_app_address', 'transfer_app_owner', 'declare', 'teleport']) {
+    const s = d(kind, { email: mail, role: 'member', from_role: mail, name: mail, label: 'x', address: mail, from_address: mail });
     assert.ok(!s.includes(mail) && !s.includes('@'), `${kind}: ${s}`);
   }
 });

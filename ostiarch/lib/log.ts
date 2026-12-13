@@ -31,6 +31,12 @@ export function describeChange(line: { kind: string; detail: Record<string, unkn
     case 'new_role': return `new role: ${text(d.label) || text(d.role)} (${text(d.role)}, rank ${typeof d.rank === 'number' ? d.rank : '?'})`;
     case 'role_capability': return `${roleName(d.role)}: ${text(d.capability)} ${d.on === true ? 'granted' : 'taken away'}`;
     case 'add_app': return `app added${text(d.name) ? `: ${text(d.name)}` : ''}${text(d.address) ? ` (${text(d.address)})` : ''}`;
+    case 'set_app_address': {
+      // 0010 logs {address, from_address}; null is "no address". Printed as text only, never as a link.
+      const now = text(d.address), was = text(d.from_address);
+      const before = was ? ` (was ${was})` : '';
+      return now ? `address set to ${now}${before || ' (was empty)'}` : `address cleared${before}`;
+    }
     case 'transfer_app_owner': return subject ? `App owner handed to ${subject}` : 'App owner handed over';
     case 'declare': return 'declared its roles and capabilities';
     default: return line.kind;
