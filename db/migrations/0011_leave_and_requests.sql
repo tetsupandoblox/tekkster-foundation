@@ -4,17 +4,22 @@
 --   1. Two locked tables: the requests (foundation.role_requests) and the abstentions (foundation.request_abstentions).
 --      One waiting request per person and app, enforced by a unique rule, not only by the code.
 --   2. The note rule (request_note_problem): a short, one-line, plain-text note, with no direction marks.
---   3. Three new change kinds on the one change path, each logged as one line, like every other change:
+--   3. Five new change kinds on the one change path, each logged as one line, like every other change:
 --        request_role   {role, note}  a guest ranked below Admin in an app asks to be its Admin. The note stays with the
 --                                     request; the Log line carries only its SHA-256 fingerprint, never the text.
 --        cancel_request {request}     the requester takes back their own waiting request.
 --        leave_app      {}            a guest removes their own role in one app (not its App owner, who hands over first).
+--        decide_request {request, decision}  someone who could give that role directly approves or declines. Approve
+--                                     gives it through set_role's own rules, and its one line holds the role change.
+--        abstain_request {request}    a decider steps out, for good. Never the platform owner (the final stop), and never
+--                                     the last decider left ("It's on you"), so someone always decides.
 --   4. The shared rules each kind and each read asks, so they can't disagree: request_problem (may the caller ask now?),
 --      request_still_needed (has the requester's place changed since they asked?) and take_request (find a request by
 --      id and app, lock it, and refuse one already answered or no longer needed). Every refusal that names a time says
---      it in UTC, to the minute (when_words): the database can't know the reader's own time zone.
+--      it in UTC, to the minute (when_words): the database can't know the reader's own time zone. And the deciding
+--      rules: may_decide (the one "who decides" rule, held to set_role's), deciders_left and abstain_problem.
 -- 0001-0010 are applied live and never change: request_change is re-created here whole, with every kind it had kept
--- exactly, and the three new branches added before 'setting'.
+-- exactly, and the five new branches added before 'setting'.
 -- Every check here is written so that "unknown" (null) refuses, as in 0008. Every new function runs with its caller's
 -- rights; the only definer touched is request_change, re-created.
 -- SUNSET(leaving-supabase): the grants and revokes name Supabase's API roles anon, authenticated and service_role (register entry 6).
@@ -42,7 +47,7 @@ create table foundation.role_requests (
 -- One waiting request per person per app: the database's own rule behind request_problem's words.
 create unique index one_waiting_request on foundation.role_requests (member_id, app) where status = 'waiting';
 
--- Who stepped out of deciding a request (Abstain). Written by 0.8.1's later kinds; made here with the requests table.
+-- Who stepped out of deciding a request (Abstain): written by abstain_request, read by deciders_left and abstain_problem.
 create table foundation.request_abstentions (
   request_id bigint references foundation.role_requests (id),
   member_id  uuid references foundation.members (id),
@@ -180,8 +185,8 @@ end $$;
 --     so a request id tells nobody anything (pre-flight F9);
 --   - not waiting: "Already answered", saying how and when;
 --   - no longer needed (request_still_needed).
--- Returns the row. cancel_request uses it with p_mine; 0.8.1's decide and abstain use it without, then ask their own
--- "who may" question.
+-- Returns the row. cancel_request uses it with p_mine; decide_request and abstain_request use it without, then ask their
+-- own "who may" question (may_decide).
 create or replace function foundation.take_request(p_app text, p_request bigint, p_mine boolean)
 returns foundation.role_requests language plpgsql set search_path = '' as $$
 declare
@@ -206,7 +211,101 @@ begin
   return q;
 end $$;
 
--- ── 3. The three new kinds (each runs inside request_change, with its owner's rights) ───────────────────
+-- ── 2b. Who decides, and who may abstain ────────────────────────────────────────────────────────────────
+-- Is this member the platform owner? 0007's is_platform_owner, asked for any member rather than the caller: the App owner
+-- of the app foundation. Null-safe: an unknown member is false.
+create or replace function foundation.member_is_platform_owner(p_member uuid)
+returns boolean language sql stable set search_path = '' as $$
+  select coalesce(exists (select 1 from foundation.role_assignments r
+                           where r.app = 'foundation' and r.role = 'app_owner' and r.member_id = p_member), false)
+$$;
+
+-- Who could decide this request: the one rule, used by the checks here and by Ostiarch's reads, so they can't disagree.
+-- A current guest who is not the requester, and either the platform owner, or someone whose square in that app holds a
+-- role that:
+--   - holds manage_people there;
+--   - ranks at least the asked-for role (Admin), and at least the requester's current role;
+--   - holds every capability the asked-for role holds there.
+-- These are set_role's own rules (0008's put_square, with apply_set_role's manage_people), asked for any member rather
+-- than the caller: whoever this says yes to could give that person the role directly today. It ignores abstentions (it
+-- says who COULD decide; deciders_left and abstain_problem count those). An unknown member or request: false.
+create or replace function foundation.may_decide(p_member uuid, p_request bigint)
+returns boolean language sql stable set search_path = '' as $$
+  select coalesce((
+    select exists (select 1 from foundation.members m where m.id = p_member and m.left_at is null)
+       and q.member_id is distinct from p_member
+       and (foundation.member_is_platform_owner(p_member)
+            or exists (
+              select 1 from foundation.role_assignments mine
+                join foundation.roles my_role on my_role.app = mine.app and my_role.role = mine.role
+               where mine.member_id = p_member and mine.app = q.app
+                 and exists (select 1 from foundation.role_capabilities rc
+                              where rc.app = mine.app and rc.role = mine.role and rc.capability = 'manage_people')
+                 and my_role.rank >= (select ro.rank from foundation.roles ro where ro.app = q.app and ro.role = q.role)
+                 and my_role.rank >= coalesce((select ro.rank from foundation.role_assignments theirs
+                                                 join foundation.roles ro on ro.app = theirs.app and ro.role = theirs.role
+                                                where theirs.member_id = q.member_id and theirs.app = q.app), 0)
+                 -- you can't give what you don't have: begin
+                 and not exists (select 1 from foundation.role_capabilities need
+                                  where need.app = q.app and need.role = q.role
+                                    and not exists (select 1 from foundation.role_capabilities have
+                                                     where have.app = mine.app and have.role = mine.role
+                                                       and have.capability = need.capability))
+                 -- you can't give what you don't have: end
+            ))
+      from foundation.role_requests q where q.id = p_request), false)
+$$;
+
+-- How many could still decide this request: current guests for whom may_decide says yes and who haven't abstained.
+-- Only the platform owner and people with a square in the request's app can be among them, so only they are asked.
+create or replace function foundation.deciders_left(p_request bigint)
+returns integer language sql stable set search_path = '' as $$
+  select count(*)::integer
+    from foundation.members m
+   where m.left_at is null
+     and (exists (select 1 from foundation.role_assignments r
+                   join foundation.role_requests q on q.app = r.app
+                  where q.id = p_request and r.member_id = m.id)
+          or foundation.member_is_platform_owner(m.id))
+     and foundation.may_decide(m.id, p_request)
+     and not exists (select 1 from foundation.request_abstentions a where a.request_id = p_request and a.member_id = m.id)
+$$;
+
+-- May this member abstain from this request now? Null when they may, else {code, words}. In this order:
+--   - not someone who could decide (may_decide): the same words as a request that doesn't exist (take_request's), so
+--     the answer tells nobody anything;
+--   - already abstained: abstaining is final;
+--   - the platform owner never abstains: the final stop, so someone can always decide even if every Admin leaves;
+--   - the last decider who hasn't abstained can't: "It's on you". Asked inside request_change's lock, with the request
+--     row locked (take_request), so two people can't both abstain and leave nobody.
+-- Writes nothing. abstain_request raises with its answer; Ostiarch's requests read asks it too (0.8.1, later), so the
+-- two can't disagree.
+create or replace function foundation.abstain_problem(p_member uuid, p_request bigint)
+returns jsonb language plpgsql stable set search_path = '' as $$
+begin
+  if not coalesce(foundation.may_decide(p_member, p_request), false) then
+    return jsonb_build_object('code', '42501', 'words', 'Not allowed: there is no such request here for you to act on.');
+  end if;
+  if exists (select 1 from foundation.request_abstentions a where a.request_id = p_request and a.member_id = p_member) then
+    return jsonb_build_object('code', '42501',
+      'words', 'You abstained from this request, and abstaining is final: the others who can decide will answer it.');
+  end if;
+  -- the platform owner never abstains: begin
+  if coalesce(foundation.member_is_platform_owner(p_member), false) then
+    return jsonb_build_object('code', '42501',
+      'words', 'Not allowed: the platform owner can''t abstain: you are the final stop, so someone can always decide. Approve or decline it.');
+  end if;
+  -- the platform owner never abstains: end
+  -- the last decider can't abstain: begin
+  if not coalesce(foundation.deciders_left(p_request) > 1, false) then
+    return jsonb_build_object('code', '42501',
+      'words', 'It''s on you: you are the last person left who can decide this request, so you can''t abstain. Approve or decline it.');
+  end if;
+  -- the last decider can't abstain: end
+  return null;
+end $$;
+
+-- ── 3. The five new kinds (each runs inside request_change, with its owner's rights) ────────────────────
 
 -- request_role {role, note}: the caller asks to be the app's Admin. In this order: the details; request_problem (who may
 -- ask, and when); the note rule; then any waiting request of theirs that is no longer needed is closed for good
@@ -306,6 +405,82 @@ begin
   return foundation.log_change('leave_app', p_app, me, jsonb_build_object('from_role', was, 'cancelled', cancelled));
 end $$;
 
+-- decide_request {request, decision}: approve or decline someone's waiting request. In this order (pre-flight F4):
+--   1. manage_people in the named app (require_capability). It says nothing about any request, and it gives "the decider
+--      lost a power" its own reason;
+--   2. the details;
+--   3. take_request, not only the caller's own: the request by id and app, locked, then "Already answered" and "No longer
+--      needed" (never repeated here, F9);
+--   4. not someone who could decide (may_decide): the same words as a request that doesn't exist. After the stale check,
+--      so a decider whose power changed because the request went stale (the requester was handed the app) still reads
+--      "No longer needed";
+--   5. already abstained: abstaining is final, so no Approve or Decline after it.
+-- Approve then gives the role through put_square, set_role's own rules, so its refusals come through word for word; the
+-- request ends approved. Decline ends it declined (the requester may ask again 7 days later: request_problem).
+-- Logged as one line: kind decide_request, the app, the requester as subject. Approve: {request, decision, role,
+-- from_role}, the line holding the role change too (no set_role line); Decline: {request, decision, role}.
+create or replace function foundation.apply_decide_request(p_app text, p_detail jsonb)
+returns bigint language plpgsql set search_path = '' as $$
+declare
+  me uuid := foundation.caller_member_id();
+  decision text;
+  q foundation.role_requests;
+  was text;
+begin
+  perform foundation.require_capability(p_app, 'manage_people');
+  perform foundation.require_details('decide_request', p_detail, array['request', 'decision']);
+  if jsonb_typeof(p_detail -> 'request') is distinct from 'number' or (p_detail ->> 'request') !~ '^[0-9]{1,18}$' then
+    raise exception using errcode = '22023', message = 'decide_request names a request by its number.';
+  end if;
+  decision := p_detail ->> 'decision';
+  if jsonb_typeof(p_detail -> 'decision') is distinct from 'string' or not coalesce(decision in ('approve', 'decline'), false) then
+    raise exception using errcode = '22023', message = 'decide_request''s decision is approve or decline.';
+  end if;
+  q := foundation.take_request(p_app, (p_detail ->> 'request')::bigint, false);
+  if not coalesce(foundation.may_decide(me, q.id), false) then
+    raise exception using errcode = '42501', message = 'Not allowed: there is no such request here for you to act on.';
+  end if;
+  if exists (select 1 from foundation.request_abstentions a where a.request_id = q.id and a.member_id = me) then
+    raise exception using errcode = '42501',
+      message = 'You abstained from this request, and abstaining is final: the others who can decide will answer it.';
+  end if;
+  if decision = 'approve' then
+    select r.role into was from foundation.role_assignments r where r.member_id = q.member_id and r.app = p_app;
+    perform foundation.put_square(p_app, q.member_id, q.role, me);
+    update foundation.role_requests r set status = 'approved', decided_at = now(), decided_by = me where r.id = q.id;
+    return foundation.log_change('decide_request', p_app, q.member_id,
+      jsonb_build_object('request', q.id, 'decision', 'approve', 'role', q.role, 'from_role', was));
+  end if;
+  update foundation.role_requests r set status = 'declined', decided_at = now(), decided_by = me where r.id = q.id;
+  return foundation.log_change('decide_request', p_app, q.member_id,
+    jsonb_build_object('request', q.id, 'decision', 'decline', 'role', q.role));
+end $$;
+
+-- abstain_request {request}: the caller steps out of deciding someone's waiting request, visibly and for good. Steps 1-3
+-- as decide_request's; then abstain_problem (who could decide, already abstained, the platform owner, the last decider),
+-- raised with its own code and words. The request stays waiting for the others.
+-- Logged as one line: kind abstain_request, the app, the requester as subject, detail {request}.
+create or replace function foundation.apply_abstain_request(p_app text, p_detail jsonb)
+returns bigint language plpgsql set search_path = '' as $$
+declare
+  me uuid := foundation.caller_member_id();
+  q foundation.role_requests;
+  problem jsonb;
+begin
+  perform foundation.require_capability(p_app, 'manage_people');
+  perform foundation.require_details('abstain_request', p_detail, array['request']);
+  if jsonb_typeof(p_detail -> 'request') is distinct from 'number' or (p_detail ->> 'request') !~ '^[0-9]{1,18}$' then
+    raise exception using errcode = '22023', message = 'abstain_request names a request by its number.';
+  end if;
+  q := foundation.take_request(p_app, (p_detail ->> 'request')::bigint, false);
+  problem := foundation.abstain_problem(me, q.id);
+  if problem is not null then
+    raise exception using errcode = problem ->> 'code', message = problem ->> 'words';
+  end if;
+  insert into foundation.request_abstentions (request_id, member_id) values (q.id, me);
+  return foundation.log_change('abstain_request', p_app, q.member_id, jsonb_build_object('request', q.id));
+end $$;
+
 -- ── The one change path, re-created with the new branches (0010's, every other line unchanged) ─────────
 -- Refuses other isolation levels, then strangers (before the lock, so nobody who isn't a guest can queue on it). Takes
 -- the log's lock, so two changes never interleave; then hands the request to its kind. Setting values
@@ -328,6 +503,8 @@ returns bigint language sql security definer set search_path = '' as $$
     when 'request_role' then foundation.apply_request_role($2, $3)
     when 'cancel_request' then foundation.apply_cancel_request($2, $3)
     when 'leave_app' then foundation.apply_leave_app($2, $3)
+    when 'decide_request' then foundation.apply_decide_request($2, $3)
+    when 'abstain_request' then foundation.apply_abstain_request($2, $3)
     when 'setting' then foundation.refuse_change('App settings can''t be changed yet: not yet (design §5.10).')
     else foundation.refuse_change('Not allowed: unknown kind of change.')
   end
@@ -339,4 +516,6 @@ $$;
 revoke execute on function foundation.request_note_problem(text), foundation.when_words(timestamptz),
   foundation.request_still_needed(bigint), foundation.request_problem(text, text), foundation.take_request(text, bigint, boolean),
   foundation.apply_request_role(text, jsonb), foundation.apply_cancel_request(text, jsonb), foundation.apply_leave_app(text, jsonb),
+  foundation.member_is_platform_owner(uuid), foundation.may_decide(uuid, bigint), foundation.deciders_left(bigint),
+  foundation.abstain_problem(uuid, bigint), foundation.apply_decide_request(text, jsonb), foundation.apply_abstain_request(text, jsonb),
   foundation.request_change(text, text, jsonb) from public, anon, authenticated, service_role;

@@ -955,7 +955,7 @@ async function main() {
     // In scripts/scratch-addresses0010.ts. Everything it does is rolled back inside it.
     await addresses0010(db, expect, { ownerSub: userId, ownerEmail: OWNER });
 
-    // ── requests0011: asking for Admin, cancelling, leaving one app, and the note rule (foundation 0.8.1) ──────────
+    // ── requests0011: asking for Admin, cancelling, leaving one app, the note rule, deciding and abstaining (0.8.1) ─
     // In scripts/scratch-requests0011.ts. Everything it does is rolled back inside it.
     await requests0011(db, expect, { ownerSub: userId, ownerEmail: OWNER });
 

@@ -1,8 +1,9 @@
-// Block requests0011 of the scratch suite (foundation 0.8.1, Task 1): the locked requests tables, the note rule, and the
-// change kinds request_role, cancel_request and leave_app, which 0011 adds to the one change path. Run from
+// Block requests0011 of the scratch suite (foundation 0.8.1, Tasks 1 and 2): the locked requests tables, the note rule, the
+// change kinds request_role, cancel_request and leave_app, and the deciding kinds decide_request and abstain_request with
+// their one "who decides" rule (may_decide), which 0011 adds to the one change path. Run from
 // scripts/test-scratch.ts after 0011 is applied, inside the suite's one transaction; everything here is rolled back in its
 // own savepoint before it returns.
-// Made-up people only (Jane Doe, John Smith, Joan Anderson, Yuri Yellow), with .invalid addresses built at run time.
+// Made-up people only (Jane Doe, John Smith, Joan Anderson, Yuri Yellow, Vera Violet), with .invalid addresses built at run time.
 // SUNSET(leaving-supabase): visitors are Supabase's authenticated role, signed in through request.jwt.claims (register entry 6).
 import { createHash } from 'node:crypto';
 import type pg from 'pg';
@@ -75,14 +76,14 @@ export async function requests0011(db: pg.Client, expect: Expect, ctx: { ownerSu
         return { code: (e as { code?: string }).code ?? 'none', message: (e as Error).message };
       }
     };
-    // Accepted: a log id back, exactly one more line, of this kind, by this person, for this app, about them (the subject of
-    // every kind here is the requester or the leaver: the caller).
-    const accepted = async (who: Who, kind: string, app: string, detail: unknown) => {
+    // Accepted: a log id back, exactly one more line, of this kind, by this person, for this app, about the subject: the
+    // caller for asking, cancelling and leaving; the requester for deciding and abstaining.
+    const accepted = async (who: Who, kind: string, app: string, detail: unknown, subject: Who = who) => {
       const before = await logCount();
       const r = await act(who, kind, app, detail);
       const after = await logCount();
       const line = r.id ? await lastLine() : undefined;
-      const ok = !!r.id && after === before + 1 && String(line?.id) === r.id && line?.kind === kind && line?.actor === who.id && line?.app === app && line?.subject === who.id;
+      const ok = !!r.id && after === before + 1 && String(line?.id) === r.id && line?.kind === kind && line?.actor === who.id && line?.app === app && line?.subject === subject.id;
       return { ok, line, words: r.id ? `log ${before} → ${after}` : `refused ${r.code}: ${cut(r.message ?? '', 100)}` };
     };
     // Refused: the code given, these words, no @ in them, nothing written, nothing logged.
@@ -273,6 +274,202 @@ export async function requests0011(db: pg.Client, expect: Expect, ctx: { ownerSu
       joanLeft.ok && flat(joanLeft.line?.detail) === flat({ from_role: 'admin', cancelled: null }) && copyBefore === 'admin' && copyAfter === 'member'
       && (await squareOf(joan, 'foundation')) === null && (await squareOf(joan, 'palimpath')) === 'admin');
 
+    // ── Who decides: one rule, held to set_role's ───────────────────────────────────────────────────────────────
+    // Vera: Member of vehiclecomparo only. John is back in palimpath as Member (as master, with a new set_at: clock time),
+    // and asks. Any other palimpath square (from earlier in the suite) is cleared, as master, so the people who could
+    // decide are exactly the platform owner, Jane and Joan.
+    const vera = await signUp('Vera (Member of vehiclecomparo only)', at('vera.violet'), 'Vera Violet');
+    await db.query(`insert into foundation.role_assignments (member_id, app, role) values ($1, 'vehiclecomparo', 'member')
+      on conflict (member_id, app) do update set role = excluded.role`, [vera.id]);
+    await db.query(`insert into foundation.role_assignments (member_id, app, role, set_at) values ($1, 'palimpath', 'member', clock_timestamp())`, [john.id]);
+    const cleared = (await db.query(`delete from foundation.role_assignments where app = 'palimpath' and not (member_id = any($1::uuid[]))`,
+      [[owner.id, jane.id, joan.id, john.id, yuri.id]])).rowCount;
+    const asked = await accepted(john, 'request_role', 'palimpath', ask('Ready to look after the volunteers'));
+    const reqId = await waitingOf(john, 'palimpath');
+    E(`for the deciding lines, John (Member of palimpath again) asks to be its Admin (${asked.words}; ${cleared} other palimpath square(s) cleared)`,
+      asked.ok && reqId > 0);
+
+    const short = (w: Who) => (w === owner ? 'the platform owner' : w.label.replace(/ \(.*/, ''));
+    const mayDecide = async (w: Who, id = reqId) => (await one('select foundation.may_decide($1::uuid, $2::bigint) as d', [w.id, id])).d as boolean;
+    const decidersLeft = async (id = reqId) => Number((await one('select foundation.deciders_left($1::bigint) as n', [id])).n);
+    const six = [owner, jane, joan, john, yuri, vera];
+    const said = new Map<Who, boolean>();
+    for (const w of six) said.set(w, await mayDecide(w));
+    const sees = said.get(owner) === true && said.get(jane) === true && said.get(joan) === true
+      && said.get(john) === false && said.get(yuri) === false && said.get(vera) === false;
+    E(`who could decide John's request (may_decide): the platform owner, Jane and Joan; never John (the requester), Yuri (helper lacks read_log) or Vera (a Member of vehiclecomparo) (${six.map((w) => `${short(w)}: ${said.get(w)}`).join(', ')})`, sees);
+
+    // For each of the six, in its own savepoint: may_decide says yes exactly when an Approve is accepted.
+    const agreement = async () => {
+      const differ: string[] = [];
+      for (const w of six) {
+        await db.query('savepoint agree');
+        try {
+          const may = await mayDecide(w);
+          const r = await act(w, 'decide_request', 'palimpath', { request: reqId, decision: 'approve' });
+          if (!!r.id !== may) differ.push(`${short(w)}: may_decide ${may}, Approve ${r.id ? 'accepted' : `refused (${r.code} ${cut(r.message ?? '', 80)})`}`);
+        } finally { await db.query('rollback to savepoint agree'); }
+      }
+      return differ;
+    };
+    const agree = await agreement();
+    E(`the one rule agrees with set_role: for each of the six, Approve (in its own savepoint) is accepted exactly when may_decide says yes (${six.length - agree.length}/${six.length} agree${agree.length ? `; differ: ${agree.join('; ')}` : ''})`,
+      sees && agree.length === 0);
+    // Sabotage: "holds every capability of admin" cut out of may_decide. Yuri (rank 60, manage_people, no read_log) now reads
+    // as a decider, but put_square still refuses him: the agreement line goes red, naming him.
+    await db.query('savepoint no_capability_clause');
+    try {
+      const done = await cutOut('foundation.may_decide(uuid, bigint)', "you can't give what you don't have");
+      const differ = await agreement();
+      E(`...sabotage: with "you can't give what you don't have" cut out of may_decide (${done ? 'cut' : 'NOT cut: markers missing'}), the agreement line goes red, naming Yuri (${differ.length ? differ.join('; ') : 'all agree'})`,
+        sees && agree.length === 0 && done && differ.length === 1 && differ[0].startsWith('Yuri'));
+    } catch (e) { E(`...sabotage: the capability clause cut (${describeDbError(e)})`, false); }
+    finally { await db.query('rollback to savepoint no_capability_clause'); }
+
+    // ── Decline: refusals ───────────────────────────────────────────────────────────────────────────────────────
+    // Yuri has manage_people in palimpath, so he passes the first check; then John's request reads to him exactly as a
+    // request that doesn't exist. Vera has nothing in palimpath: stopped at manage_people, words that say nothing of it.
+    const NEEDS_PEOPLE = /^Not allowed: this needs manage_people in palimpath\.$/;
+    await refusals('declining: Yuri (manage_people, but no decider) reads exactly as for a request that does not exist; Vera and John are stopped at manage_people, which says nothing about the request; a decision is approve or decline', [
+      ["Yuri declines John's request", yuri, 'decide_request', 'palimpath', { request: reqId, decision: 'decline' }, NO_SUCH, '42501'],
+      ['Yuri declines request 999999 (none such), under palimpath', yuri, 'decide_request', 'palimpath', { request: 999999, decision: 'decline' }, NO_SUCH, '42501'],
+      ["the platform owner names John's request under vehiclecomparo", owner, 'decide_request', 'vehiclecomparo', { request: reqId, decision: 'decline' }, NO_SUCH, '42501'],
+      ["Vera (Member of vehiclecomparo) declines John's request, under palimpath", vera, 'decide_request', 'palimpath', { request: reqId, decision: 'decline' }, NEEDS_PEOPLE, '42501'],
+      ['John declines his own request', john, 'decide_request', 'palimpath', { request: reqId, decision: 'decline' }, NEEDS_PEOPLE, '42501'],
+      ["Joan, the decision 'promote'", joan, 'decide_request', 'palimpath', { request: reqId, decision: 'promote' }, /^decide_request's decision is approve or decline\.$/, '22023'],
+      ['Joan, a request that is not a number', joan, 'decide_request', 'palimpath', { request: 'x', decision: 'decline' }, /^decide_request names a request by its number\.$/, '22023'],
+      ['Joan, a detail too many', joan, 'decide_request', 'palimpath', { request: reqId, decision: 'decline', member: john.id }, /takes exactly these details: request, decision/, '22023'],
+      ['a signed-in stranger', stranger, 'decide_request', 'palimpath', { request: reqId, decision: 'decline' }, /only a current guest/, '42501'],
+    ]);
+
+    // ── Abstain, and the final stop ─────────────────────────────────────────────────────────────────────────────
+    const ABSTAINED = /^You abstained from this request, and abstaining is final: the others who can decide will answer it\.$/;
+    const FINAL_STOP = /^Not allowed: the platform owner can't abstain: you are the final stop, so someone can always decide\. Approve or decline it\.$/;
+    const ON_YOU = /^It's on you: you are the last person left who can decide this request, so you can't abstain\. Approve or decline it\.$/;
+    const abstainedBy = async () => (await db.query('select member_id from foundation.request_abstentions where request_id = $1', [reqId])).rows.map((r) => r.member_id as string);
+    // Sabotage trio, each in its own savepoint: the owner's abstain with one or both rules cut out of abstain_problem.
+    const trio = async (label: string, markers: string[], through: boolean, words?: RegExp) => {
+      await db.query('savepoint trio');
+      try {
+        const done: boolean[] = [];
+        for (const m of markers) done.push(await cutOut('foundation.abstain_problem(uuid, bigint)', m));
+        const before = await logCount();
+        const r = await act(owner, 'abstain_request', 'palimpath', { request: reqId });
+        const grew = (await logCount()) - before;
+        const ok = done.every(Boolean) && (through ? !!r.id && grew === 1 : !r.id && r.code === '42501' && !!words?.test(r.message ?? '') && grew === 0);
+        E(`...sabotage: ${label} (${done.every(Boolean) ? 'cut' : 'NOT cut: markers missing'}): ${r.id ? `accepted (log +${grew})` : `refused ${r.code}: ${cut(r.message ?? '', 90)}`}`, ok);
+      } catch (e) { E(`...sabotage: ${label} (${describeDbError(e)})`, false); }
+      finally { await db.query('rollback to savepoint trio'); }
+    };
+    // (a) before anyone has abstained.
+    await trio('(a) with "the platform owner never abstains" cut and nobody else abstained yet, the platform owner\'s abstain goes through',
+      ['the platform owner never abstains'], true);
+
+    const joanOut = await accepted(joan, 'abstain_request', 'palimpath', { request: reqId }, john);
+    const afterJoan = await abstainedBy();
+    E(`Joan abstains: one abstain_request line about John, detail exactly {request}, and she is recorded (${joanOut.words}; ${JSON.stringify(joanOut.line?.detail)}; abstained: ${afterJoan.length})`,
+      joanOut.ok && flat(joanOut.line?.detail) === flat({ request: reqId }) && afterJoan.length === 1 && afterJoan[0] === joan.id);
+    await refusals("...and abstaining is final: Joan can't abstain again, approve or decline (\"You abstained\")", [
+      ['Joan abstains again', joan, 'abstain_request', 'palimpath', { request: reqId }, ABSTAINED, '42501'],
+      ['Joan approves after abstaining', joan, 'decide_request', 'palimpath', { request: reqId, decision: 'approve' }, ABSTAINED, '42501'],
+      ['Joan declines after abstaining', joan, 'decide_request', 'palimpath', { request: reqId, decision: 'decline' }, ABSTAINED, '42501'],
+    ]);
+    const janeOut = await accepted(jane, 'abstain_request', 'palimpath', { request: reqId }, john);
+    const oneLeft = await decidersLeft();
+    E(`Jane, the App owner, may abstain too (${janeOut.words}); then one decider is left (deciders_left: ${oneLeft})`,
+      janeOut.ok && flat(janeOut.line?.detail) === flat({ request: reqId }) && oneLeft === 1);
+    const stopHeld = await refusals('the platform owner is the final stop: his abstain is refused, naming it; and only a decider abstains', [
+      ['the platform owner abstains', owner, 'abstain_request', 'palimpath', { request: reqId }, FINAL_STOP, '42501'],
+      ['Yuri abstains (manage_people, but no decider)', yuri, 'abstain_request', 'palimpath', { request: reqId }, NO_SUCH, '42501'],
+      ['John abstains from his own request', john, 'abstain_request', 'palimpath', { request: reqId }, NEEDS_PEOPLE, '42501'],
+      ['Joan, a detail too many', joan, 'abstain_request', 'palimpath', { request: reqId, decision: 'approve' }, /takes exactly these details: request/, '22023'],
+    ]);
+    // (b) and (c), with Joan and Jane abstained: the last-decider rule still stops him alone; with both cut, nothing does.
+    if (stopHeld) {
+      await trio('(b) with "the platform owner never abstains" cut and Joan and Jane abstained, the platform owner\'s abstain is still refused: "It\'s on you"',
+        ['the platform owner never abstains'], false, ON_YOU);
+      await trio('(c) with both rules cut, the platform owner\'s abstain goes through',
+        ['the platform owner never abstains', 'the last decider can\'t abstain'], true);
+    } else E('...sabotage: (b) and (c) not run: the final-stop line above is red', false);
+
+    // ── Approve, and the first answer wins ──────────────────────────────────────────────────────────────────────
+    const lastId = (await one('select coalesce(max(id), 0) as m from foundation.change_log')).m;
+    const approved = await accepted(owner, 'decide_request', 'palimpath', { request: reqId, decision: 'approve' }, john);
+    const setRoleLines = Number((await one(`select count(*) as n from foundation.change_log where id > $1 and kind = 'set_role'`, [lastId])).n);
+    E(`the platform owner approves: exactly one new line, decide_request about John, detail exactly {request, decision: approve, role: admin, from_role: member}, and no set_role line (${approved.words}; ${JSON.stringify(approved.line?.detail)}; set_role lines: ${setRoleLines})`,
+      approved.ok && setRoleLines === 0 && flat(approved.line?.detail) === flat({ request: reqId, decision: 'approve', role: 'admin', from_role: 'member' }));
+    const aRow = await requestOf(reqId);
+    E(`...John is Admin of palimpath now, the request approved, decided by the platform owner (square ${await squareOf(john, 'palimpath')}; ${aRow?.status}, by ${aRow?.decided_by === owner.id ? 'the platform owner' : aRow?.decided_by})`,
+      (await squareOf(john, 'palimpath')) === 'admin' && aRow?.status === 'approved' && aRow?.decided_by === owner.id);
+    const ANSWERED = new RegExp(`^Already answered: this request was approved on ${WHEN}\\.$`);
+    await refusals('the first answer wins: after the Approve, a Decline, an Abstain and a Cancel all read "Already answered"', [
+      ['Jane declines', jane, 'decide_request', 'palimpath', { request: reqId, decision: 'decline' }, ANSWERED, '22023'],
+      ['Jane abstains', jane, 'abstain_request', 'palimpath', { request: reqId }, ANSWERED, '22023'],
+      ['John cancels', john, 'cancel_request', 'palimpath', { request: reqId }, ANSWERED, '22023'],
+    ]);
+
+    // ── Approve follows set_role's rules, and a Decline ─────────────────────────────────────────────────────────
+    await db.query(`update foundation.role_assignments set role = 'member', set_at = clock_timestamp() where member_id = $1 and app = 'palimpath'`, [john.id]);
+    const fresh = await accepted(john, 'request_role', 'palimpath', ask(null));
+    const freshId = await waitingOf(john, 'palimpath');
+    E(`...John is made Member again (as master) and asks afresh (${fresh.words})`, fresh.ok && freshId > 0 && freshId !== reqId);
+    // The decider lost a power: manage_people unticked from palimpath's Admin, as master. Joan's Approve is refused with
+    // require_capability's own words (the reason, spec 5.3): it is the first check.
+    await db.query('savepoint lost_power');
+    try {
+      await db.query(`delete from foundation.role_capabilities where app = 'palimpath' and role = 'admin' and capability = 'manage_people'`);
+      await refusals("Approve follows set_role's rules: with manage_people unticked from palimpath's Admin, Joan's Approve is refused with that reason", [
+        ["Joan approves John's fresh request", joan, 'decide_request', 'palimpath', { request: freshId, decision: 'approve' }, NEEDS_PEOPLE, '42501'],
+      ]);
+    } catch (e) { E(`the decider lost a power (${describeDbError(e)})`, false); }
+    finally { await db.query('rollback to savepoint lost_power'); }
+    await db.query('savepoint a_decline');
+    try {
+      const declined = await accepted(joan, 'decide_request', 'palimpath', { request: freshId, decision: 'decline' }, john);
+      const dRow = await requestOf(freshId);
+      const square = await squareOf(john, 'palimpath');
+      const wait = await refusal('John asks again at once', john, 'request_role', 'palimpath', ask(null), DECLINED, '22023');
+      E(`Joan declines John's fresh request: one decide_request line about John, detail exactly {request, decision: decline, role: admin}; declined, by Joan; his square unchanged; and he waits 7 days to ask again (${declined.words}; ${JSON.stringify(declined.line?.detail)}; ${dRow?.status}; square ${square}; ${wait || 'refused'})`,
+        declined.ok && flat(declined.line?.detail) === flat({ request: freshId, decision: 'decline', role: 'admin' })
+        && dRow?.status === 'declined' && dRow?.decided_by === joan.id && square === 'member' && wait === '');
+    } catch (e) { E(`a decline (${describeDbError(e)})`, false); }
+    finally { await db.query('rollback to savepoint a_decline'); }
+
+    // ── No longer needed, by every route ────────────────────────────────────────────────────────────────────────
+    // Each route in its own savepoint, on John's fresh request; then Joan's Approve reads "No longer needed", nothing written.
+    // A retired app is the exception to the Approve half: a retired app grants nobody manage_people (0007's can), so the
+    // Approve stops at the first check, as for any decider without the power. There the request still reads as no longer
+    // needed, and John's own Cancel (which asks no capability) says so.
+    const routes: [string, () => Promise<Reply>][] = [
+      ["Jane removes John's role (set_role null)", () => act(jane, 'set_role', 'palimpath', { member: john.id, role: null })],
+      ['Jane makes John Admin directly (set_role admin)', () => act(jane, 'set_role', 'palimpath', { member: john.id, role: 'admin' })],
+      ['the platform owner hands palimpath to John', () => act(owner, 'transfer_app_owner', 'palimpath', { member: john.id })],
+      ['John leaves the guest list (leave)', () => act(john, 'leave', null, {})],
+    ];
+    const staleWrong: string[] = [];
+    for (const [l, route] of routes) {
+      await db.query('savepoint route');
+      try {
+        const r = await route();
+        if (!r.id) { staleWrong.push(`${l}: the route itself was refused (${r.code} ${cut(r.message ?? '', 70)})`); continue; }
+        const w = await refusal(`${l}, then Joan approves`, joan, 'decide_request', 'palimpath', { request: freshId, decision: 'approve' }, /no longer needed/i, '22023');
+        if (w) staleWrong.push(w);
+      } catch (e) { staleWrong.push(`${l}: ${describeDbError(e)}`); }
+      finally { await db.query('rollback to savepoint route'); }
+    }
+    await db.query('savepoint route');
+    try {
+      await db.query(`update foundation.apps set status = 'retired' where id = 'palimpath'`);
+      const still = (await one('select foundation.request_still_needed($1) as n', [freshId])).n;
+      if (still !== false) staleWrong.push(`palimpath retired: request_still_needed ${still}`);
+      const joanW = await refusal('palimpath retired, then Joan approves', joan, 'decide_request', 'palimpath', { request: freshId, decision: 'approve' }, NEEDS_PEOPLE, '42501');
+      const johnW = await refusal('palimpath retired, then John cancels', john, 'cancel_request', 'palimpath', { request: freshId }, /no longer needed/i, '22023');
+      for (const w of [joanW, johnW]) if (w) staleWrong.push(w);
+    } catch (e) { staleWrong.push(`palimpath retired: ${describeDbError(e)}`); }
+    finally { await db.query('rollback to savepoint route'); }
+    E(`no longer needed, by every route: John's role removed, made Admin directly, handed the app, left the guest list: Joan's Approve reads "No longer needed", nothing written; palimpath retired: the request is no longer needed, Joan's Approve stops at manage_people and John's Cancel reads "No longer needed" (${staleWrong.length ? `wrong: ${staleWrong.join('; ')}` : '5/5 routes'})`,
+      staleWrong.length === 0);
+
     // ── The chain, the locks, and who may call what ─────────────────────────────────────────────────────────────
     const v = await one('select ok, checked, first_bad from foundation.verify_change_log()');
     E(`the change log's chain still verifies after these changes (${JSON.stringify(v)})`, v.ok === true && Number(v.checked) > 0 && v.first_bad === null);
@@ -287,7 +484,9 @@ export async function requests0011(db: pg.Client, expect: Expect, ctx: { ownerSu
       locks.length === 2 && locks.every((l) => l.forced === true && l.rules === 1 && l.rule_for === 'foundation_owner' && l.holders === null && l.seq === null));
     const FUNCS = ['foundation.request_note_problem(text)', 'foundation.when_words(timestamptz)', 'foundation.request_still_needed(bigint)',
       'foundation.request_problem(text,text)', 'foundation.take_request(text,bigint,boolean)', 'foundation.apply_request_role(text,jsonb)',
-      'foundation.apply_cancel_request(text,jsonb)', 'foundation.apply_leave_app(text,jsonb)', 'foundation.request_change(text,text,jsonb)'];
+      'foundation.apply_cancel_request(text,jsonb)', 'foundation.apply_leave_app(text,jsonb)', 'foundation.member_is_platform_owner(uuid)',
+      'foundation.may_decide(uuid,bigint)', 'foundation.deciders_left(bigint)', 'foundation.abstain_problem(uuid,bigint)',
+      'foundation.apply_decide_request(text,jsonb)', 'foundation.apply_abstain_request(text,jsonb)', 'foundation.request_change(text,text,jsonb)'];
     const open = (await db.query(`select f, (select string_agg(r, ',' order by r) from unnest($2::text[]) r where has_function_privilege(r, f::regprocedure, 'execute')) as who
       from unnest($1::text[]) f order by f`, [FUNCS, ROLES])).rows.filter((r) => r.who);
     const definer = (await db.query(`select p.oid::regprocedure::text as f from pg_proc p where p.oid = any($1::regprocedure[]) and p.prosecdef`, [FUNCS])).rows.map((r) => r.f as string).sort().join(',');

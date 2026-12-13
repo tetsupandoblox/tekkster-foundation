@@ -605,10 +605,11 @@ export async function change0008(db: pg.Client, expect: Expect, ctx: { ownerSub:
     const unprivileged = Number((await one(`select count(*) as n from pg_proc p where p.pronamespace = 'foundation'::regnamespace and not p.prosecdef
       and (p.proname like 'apply\\_%' or p.proname in ('log_change', 'put_square', 'caller_rank', 'require_capability', 'require_details', 'require_current_guest', 'refuse_change', 'isolation_level', 'require_read_committed'))`)).n);
     // 19 since foundation 0.7.1: 0010 adds apply_set_app_address (the change kind set_app_address), also with its caller's rights.
-    // 22 since foundation 0.8.1 (so far): 0011 adds apply_request_role, apply_cancel_request and apply_leave_app, likewise.
+    // 24 since foundation 0.8.1: 0011 adds five, apply_request_role, apply_cancel_request, apply_leave_app,
+    // apply_decide_request and apply_abstain_request, likewise.
     // 0011's other helpers (request_problem, take_request, ...) are not apply_ functions and not on the list: not counted.
-    E(`0008's four privileged functions, and every other in foundation, set search_path = ''; log_change and the twenty-one functions behind request_change and declare run with their caller's rights (${Number(definers.n) - Number(definers.loose)}/${definers.n}; ${definers.loose_anywhere} loose anywhere in foundation; ${unprivileged}/22 unprivileged)`,
-      Number(definers.n) === NEW_DEFINERS.length && Number(definers.loose) === 0 && Number(definers.loose_anywhere) === 0 && unprivileged === 22);
+    E(`0008's four privileged functions, and every other in foundation, set search_path = ''; log_change and the twenty-three functions behind request_change and declare run with their caller's rights (${Number(definers.n) - Number(definers.loose)}/${definers.n}; ${definers.loose_anywhere} loose anywhere in foundation; ${unprivileged}/24 unprivileged)`,
+      Number(definers.n) === NEW_DEFINERS.length && Number(definers.loose) === 0 && Number(definers.loose_anywhere) === 0 && unprivileged === 24);
     const appRow = await one(`select public_objects from foundation.apps where id = 'foundation'`);
     E(`the foundation's apps row lists the new doorway, and equals the ownership map again (${(appRow.public_objects as string[]).includes('request_change')})`,
       JSON.stringify([...(appRow.public_objects as string[])].sort()) === JSON.stringify([...OWNERSHIP.publicObjects.foundation].sort()));
