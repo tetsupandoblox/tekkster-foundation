@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { handOverCandidates, handOverConfirm, handOverFor, mayHandOver } from './handover.ts';
+import { FOUNDATION_NOT_HERE, handOverCandidates, handOverConfirm, handOverFor, mayHandOver } from './handover.ts';
 import type { GridRow, Square } from './grid.ts';
 import { OstiarchError } from './ostiarch-core.ts';
 
@@ -77,6 +77,13 @@ test('handOverFor: sends nothing for an empty or missing member, or a bad app', 
   }
 });
 
+test('handOverFor: Ostiarch itself is refused before anything is sent (a direct post to the action included)', async () => {
+  const r = recorder();
+  assert.deepEqual(await handOverFor('foundation', 'm-john', r.send), { error: FOUNDATION_NOT_HERE });
+  assert.deepEqual(r.sent, []);
+  assert.equal(FOUNDATION_NOT_HERE, "Ostiarch itself isn't handed over here. That's done by hand, with the platform owner.");
+});
+
 test("handOverFor: a refusal comes back in the database's own words", async () => {
   const words = 'Not allowed: only the App owner of palimpath, or the platform owner, hands it over.';
   const out = await handOverFor('palimpath', 'm-john', async () => { throw new OstiarchError(words, '42501'); });
@@ -107,7 +114,7 @@ test('handOver: sends through handOverFor and refreshes App settings, People & R
   const src = source('../app/actions.ts');
   const body = src.slice(src.indexOf('export async function handOver('));
   assert.match(body, /^export async function handOver\(app: string, member: string\): Promise<ChangeState>/);
-  for (const call of ['handOverFor(app, member, requestChange)', 'revalidatePath("/settings")', 'revalidatePath("/people")', 'revalidatePath("/account")']) {
+  for (const call of ['handOverFor(app, member, requestChange)', 'revalidatePath("/settings")', 'revalidatePath("/people")', 'revalidatePath("/account")', 'revalidatePath("/", "layout")']) {
     assert.ok(body.includes(call), call);
   }
 });

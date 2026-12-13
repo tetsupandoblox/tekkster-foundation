@@ -83,8 +83,9 @@ export async function abstainRequest(app: string, request: number): Promise<Chan
 }
 
 // Hand an app over to someone already in it (0.8.1): kind "transfer_app_owner" {member} (lib/handover.ts handOverFor).
-// Only the app and the receiver come from the browser; who hands over is the database's caller. Never for Ostiarch itself
-// (the box isn't shown, and the database refuses anyone but the platform owner there).
+// Only the app and the receiver come from the browser; who hands over is the database's caller. Never for Ostiarch itself:
+// the box isn't shown, and handOverFor refuses foundation before sending. The database would admit foundation's own
+// App owner (0008), so that refusal is the guard, not the database.
 // Refreshed whether accepted or refused: a refusal can mean the page was stale (handed over already, or the person left).
 // App settings (the App owner line), People & Roles (the squares), My account (the roles) and the layout (the tab count,
 // since the old App owner becomes Admin) are all refreshed.

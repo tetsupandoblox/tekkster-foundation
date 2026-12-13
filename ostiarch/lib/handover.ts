@@ -4,10 +4,15 @@
 import { fail, isAppId, type ChangeState, type Send } from './change-state';
 import type { GridRow } from './grid';
 
+// Ostiarch itself. Never handed over from a screen: the page hides the box, and handOverFor refuses it before sending.
+// The database is not the backstop here: 0008 admits foundation's own App owner (the platform owner, on a normal install).
+const FOUNDATION = 'foundation';
+export const FOUNDATION_NOT_HERE = "Ostiarch itself isn't handed over here. That's done by hand, with the platform owner.";
+
 // Who sees the Hand over box. Never for foundation, on any install, whoever asks (the owner's decision).
 // Otherwise the platform owner, or the app's App owner. The database checks again regardless.
 export function mayHandOver(isPlatformOwner: boolean, appId: string, myRoleThere: string | null | undefined): boolean {
-  if (appId === 'foundation') return false;
+  if (appId === FOUNDATION) return false;
   return isPlatformOwner || myRoleThere === 'app_owner';
 }
 
@@ -28,7 +33,9 @@ export function handOverCandidates(rows: GridRow[], appId: string): { id: string
 // The hand-over itself, with the sender handed in so it is tested without a database.
 // app and member come from the browser: each must be a plain non-empty string; the database checks the rest
 // (the app exists, the member is a current guest the caller may see, and is not already its App owner).
+// foundation is refused here, before anything is sent, whoever asks (a direct post to the action included).
 export async function handOverFor(app: unknown, member: unknown, send: Send): Promise<ChangeState> {
+  if (app === FOUNDATION) return { error: FOUNDATION_NOT_HERE };
   if (!isAppId(app) || !isAppId(member)) return { error: 'Something went wrong. Nothing was changed.' };
   try { await send('transfer_app_owner', app, { member }); }
   catch (e) { return fail(e); }

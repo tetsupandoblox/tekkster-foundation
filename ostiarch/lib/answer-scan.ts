@@ -1,6 +1,6 @@
-// The source scan for answering a request (0.8.1, F11), in check 7's style (step-down-scan.ts): decideRequest and
-// abstainRequest in app/actions.ts must refresh People & Roles, My account and the tab count whether the database
-// accepted the answer or refused it, so a stale row (already answered, no longer needed) goes away.
+// The source scan for answering a request (0.8.1, F11), in check 7's style (step-down-scan.ts): decideRequest,
+// abstainRequest and handOver in app/actions.ts must refresh their screens whether the database accepted the change
+// or refused it, so a stale row (already answered, no longer needed, handed over already) goes away.
 // So each body must call revalidatePath at its top level (brace depth 0): not inside an if, a loop or a callback,
 // not after an early return, and not only in a comment (comments are removed first, as check 7 does).
 // Pure, so it is tested with small made-up sources (answer-scan.test.ts).
@@ -44,7 +44,7 @@ function refreshesAlways(body: string): boolean {
 
 export function scanAnswers(source: string): ScanLine[] {
   const src = stripComments(source);
-  return ['decideRequest', 'abstainRequest'].flatMap((name) => {
+  return ['decideRequest', 'abstainRequest', 'handOver'].flatMap((name) => {
     const decl = new RegExp(`export\\s+async\\s+function\\s+${name}\\s*\\(([^)]*)\\)\\s*(?::\\s*Promise<[^>{}]*>\\s*)?`).exec(src);
     const body = decl ? bodyAfter(src, decl.index + decl[0].length) : null;
     return [

@@ -150,8 +150,8 @@ test('step down: the real ostiarch/app/account/actions.ts passes check 7', () =>
 
 // Answering a request always refreshes People & Roles, My account and the tab count, accepted or refused (F11).
 // The red cases are in ostiarch/lib/answer-scan.test.ts (made-up sources).
-test('answers: the real ostiarch/app/actions.ts revalidates at the top of decideRequest and abstainRequest', () => {
+test('answers: the real ostiarch/app/actions.ts revalidates at the top of decideRequest, abstainRequest and handOver', () => {
   const lines = scanAnswers(readFileSync(join(import.meta.dirname, '..', 'ostiarch', 'app', 'actions.ts'), 'utf8'));
-  assert.equal(lines.length, 4);
+  assert.equal(lines.length, 6);
   for (const l of lines) assert.ok(l.ok, l.label);
 });
