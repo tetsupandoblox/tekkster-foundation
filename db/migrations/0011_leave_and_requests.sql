@@ -85,7 +85,7 @@ begin
   if char_length(given) > 280 then
     return 'A note is at most 280 characters.';
   end if;
-  if given ~ '[\u0001-\u001F\u007F-\u009F؜‎‏  ‪-‮⁦-⁩]' then
+  if given ~ '[\u0001-\u001F\u007F-\u009F\u061C\u200E\u200F\u2028\u2029\u202A-\u202E\u2066-\u2069]' then
     return 'A note is one line of plain text: no line breaks, tabs, control characters or direction marks.';
   end if;
   return null;

@@ -30,8 +30,8 @@ export const ADDRESS_CASES: [string, boolean][] = [
   ['https://palimpath.example.invalid:0', false],
   ['https://palimpath.example.invalid:70000', false],
   [`https://${'a'.repeat(301 - 'https://'.length - '.invalid'.length)}.invalid`, false],
-  ['https://palimpath.example.invalid/‮fdp.exe', false],   // a right-to-left override
-  ['https://palimpath.example.invalid/a​b', false],        // a zero-width space
+  ['https://palimpath.example.invalid/\u202Efdp.exe', false],   // a right-to-left override
+  ['https://palimpath.example.invalid/a\u200Bb', false],        // a zero-width space
   ['https://palimpath.example.invalid/café', false],       // an accented letter
   ['https://pаlimpath.example.invalid', false],            // a look-alike (Cyrillic a)
 ];

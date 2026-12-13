@@ -17,10 +17,10 @@ export const NOTE_CASES: [note: string, ok: boolean][] = [
   ['a\tb', false],                               // a tab
   ['a\u0007b', false],                           // a C0 control (bell)
   ['a\u0085b', false],                           // a C1 control (next line)
-  ['a؜b', false],                           // an Arabic letter mark (a direction mark)
-  ['a‏b', false],                           // a right-to-left mark
-  ['a‮b', false],                           // a right-to-left override
-  ['a⁦b', false],                           // a left-to-right isolate
-  ['a b', false],                           // a line separator
+  ['a\u061Cb', false],                           // an Arabic letter mark (a direction mark)
+  ['a\u200Fb', false],                           // a right-to-left mark
+  ['a\u202Eb', false],                           // a right-to-left override
+  ['a\u2066b', false],                           // a left-to-right isolate
+  ['a\u2028b', false],                           // a line separator
   ['\thi', false],                               // a leading tab: only plain spaces are trimmed
 ];
