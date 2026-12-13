@@ -77,17 +77,22 @@ test('app files: data, public and assets are skipped only at the app root', () =
 // The guard: the set of check files that load pg is exactly this list, only connect.ts loads pg itself, and pg stays
 // a peer dependency. A new path to pg turns this red until someone looks and updates the list on purpose.
 const LOADS_PG = ['access-integrity.ts', 'declaration.ts', 'foundation-read.ts', 'index.ts', 'snapshot.ts'];
+// Every run-time import: "import … from", "export … from" and a bare side-effect "import '…'", in either quote style.
+// "import type" and "export type" load nothing, so they are skipped.
 function runtimeImports(file: string): string[] {
   const src = readFileSync(file, 'utf8');
-  return [...src.matchAll(/^(?:import|export)\s+(?!type\b)[^;]*?from\s+'([^']+)'/gm)].map((m) => m[1]);
+  const from = [...src.matchAll(/^(?:import|export)\s+(?!type\b)[^;]*?from\s+(['"])([^'"]+)\1/gm)].map((m) => m[2]);
+  const bare = [...src.matchAll(/^import\s+(['"])([^'"]+)\1/gm)].map((m) => m[2]);
+  return [...from, ...bare];
 }
+const isPg = (spec: string) => spec === 'pg' || spec.startsWith('pg/');
 // Every module a file loads at run time (relative imports followed, .ts added), and which of them import pg by name.
 function pgLoaders(start: string, seen = new Set<string>()): string[] {
   if (seen.has(start)) return [];
   seen.add(start);
   const found: string[] = [];
   for (const spec of runtimeImports(start)) {
-    if (spec === 'pg') found.push(start);
+    if (isPg(spec)) found.push(start);
     else if (spec.startsWith('.')) {
       const next = join(dirname(start), spec).replace(/(\.ts)?$/, '.ts');
       found.push(...pgLoaders(next, seen));
