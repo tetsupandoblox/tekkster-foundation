@@ -129,7 +129,8 @@ Each app's Rules tab may raise it to "everyone" (§5.5).
 - **"App owner" means the person.** The database's `palimpath_owner` and so on, from migration safety, are database roles, not people. Documents always say *App owner* for the person.
 - **Boswell's call:** one App owner per app, handed over rather than shared. This mirrors today's "exactly one owner" rule. A second "co-owner" would be a new role with the same capabilities, if ever wanted.
 
-### 5.2 The People × Apps grid (the main tab)
+### 5.2 The People × Apps grid (since 0.8.0: the People & Roles tab, at /people)
+- Before 0.8.0 this was called "the main tab". Since 0.8.0 the main tab, the landing page, is **Apps** at `/` (the launch pad); this grid lives at `/people`, for anyone who manages an app.
 - **Rows are people; columns are apps;** each square shows that person's role in that app, or is empty.
 - **Sort and filter on every column,** like a spreadsheet.
 - **The header row and the name column are frozen** while scrolling right or down.
@@ -141,7 +142,8 @@ Each app's Rules tab may raise it to "everyone" (§5.5).
 - **Clicking a square** opens a panel for *that person in that app*: their role, their grants, their groups, and that square's history.
 - **An Admin sees only their apps' columns,** and only people who have something in those apps.
 
-### 5.3 The Apps & their roles tab
+### 5.3 The Apps & their roles tab (since 0.8.0: the App settings tab, at /settings)
+- Before 0.8.0 this was called "Apps" ("Apps & their roles"); the name Apps now belongs to the launch pad at `/`.
 - Left: the apps. Right: the chosen app's address and App owner, and its **capability table**: capabilities down the side, roles across the top, ✔ where a role has a capability.
 - **+ New role** adds a role, such as "Content admin". Ticking boxes gives it capabilities. No code change.
 - The app's **parts** are listed: the things grants can point at, such as Sales pages, HR reports or Price lists. Each app declares its own parts.

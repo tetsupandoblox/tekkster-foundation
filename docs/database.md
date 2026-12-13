@@ -573,7 +573,7 @@ cd ~/tetsuapps/MapsInteractiveFun-ostiarch && git push origin ostiarch-phase-1:m
 - VehicleComparo's AI spend display still shows this month's spend (only the server reads it now).
 - From either app, "⌂ Your apps" when signed out of Ostiarch: after signing in, does the page still scroll to "Your apps" (`#your-apps`)? If not, tell Boswell; it is cosmetic.
 
-**Your open choice:** `tekkster.works` itself (the bare address) now ends on Ostiarch's My account, through Palimpath's old `/apps` page, which redirects there. Keep that, or point `tekkster.works` somewhere else in Vercel. Your call; nothing depends on it.
+**Your open choice:** `tekkster.works` itself (the bare address) now ends on Ostiarch's My account, through Palimpath's old `/apps` page, which redirects there (since 0.8.0: Palimpath's `/apps` is unchanged by this, but Ostiarch's own `/account#your-apps` link now lands on Apps, not My account). Keep that, or point `tekkster.works` somewhere else in Vercel. Your call; nothing depends on it.
 
 **The two worktrees' `.env.local` copies stay until step E of the 0.7.1 steps below is run.** Those steps use them. 0.7.1 is live (13 Dec 2026), but step E has not run yet. Their cleanup is the last step of that section, so there is one cleanup for both releases.
 
