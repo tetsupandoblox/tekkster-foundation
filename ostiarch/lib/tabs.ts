@@ -1,4 +1,4 @@
-// Which tabs the header shows (final review I2; design §5.7: a plain member sees only their own My account).
+// Which tabs the header shows (final review I2; design §5.7: a plain member sees only Your apps and My account).
 // Grid and Apps only for someone who manages at least one app (ostiarch_apps gave a row). Log only for someone who can
 // read at least one line (ostiarch_log(1) gave a row), so a custom role holding only read_log still gets its Log.
 // "Your apps" (0.7.1) is there for everyone: one click to the list of apps you can open. It always sits just before

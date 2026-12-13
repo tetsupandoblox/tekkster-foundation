@@ -48,8 +48,8 @@ test('sort by Whitelisted, both directions', () => {
 });
 
 
-// Ranks as the page builds them from each app's role list: higher rank = more power (owner 90, admin 50, member 10).
-const ranks = { vc: { app_owner: 90, admin: 50, member: 10 }, pp: { admin: 50, member: 10 } };
+// Ranks as the page builds them from each app's role list: higher rank = more power (owner 100, admin 50, member 10, as 0007 seeds them).
+const ranks = { vc: { app_owner: 100, admin: 50, member: 10 }, pp: { admin: 50, member: 10 } };
 const sqr = (id: string, name: string, app: string, role: string, label: string) => sq(id, name, app, role, label);
 const ranked = toGridRows([
   sqr('o', 'Owen Owner', 'vc', 'app_owner', 'App owner'), sqr('z', 'Zed Admin', 'vc', 'admin', 'Admin'),

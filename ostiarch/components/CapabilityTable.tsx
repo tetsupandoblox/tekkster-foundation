@@ -25,7 +25,7 @@ export default function CapabilityTable(props: { appId: string; rows: AppRoleRow
   return (
     <>
       <table className="caps">
-        <caption className="muted">{canEdit ? "Tick a box to give that role the capability. The App owner always holds every capability." : "You can see these, but only the App owner changes them."}</caption>
+        <caption className="muted">{canEdit ? "Tick a box to give that role the capability. The App owner always holds every capability." : "You can see these, but only someone who may manage roles in this app changes them (out of the box, the App owner)."}</caption>
         <thead>
           <tr><th scope="col">Capability</th>{roles.map((r) => <th key={r.role} scope="col">{r.label}</th>)}</tr>
         </thead>

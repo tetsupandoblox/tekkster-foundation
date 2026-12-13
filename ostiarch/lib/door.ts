@@ -9,7 +9,7 @@
 
 export const PUBLIC_PATHS = ['/login', '/auth/callback', '/privacy'] as const;
 
-// The routes behind the door. Later tasks add theirs; the route check goes red until they do.
+// The routes behind the door. A new page must be added here; the route check goes red until it is.
 export const DOOR_ROUTES = ['/', '/account', '/apps', '/log', '/not-invited', '/auth/signout'] as const;
 
 export type DoorInput = { path: string; signedIn: boolean; isGuest: boolean; hasApps?: boolean };
