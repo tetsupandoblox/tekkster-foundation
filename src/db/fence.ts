@@ -37,8 +37,11 @@ export const DOORWAYS_0008 = ['request_change'];
 // The public doorways 0009 adds (Ostiarch design §5.2, §5.3, §5.6, §5.7): Ostiarch's reads, each answering only what the
 // signed-in person may see. Listed apart for the same reason: a rehearsal of a database from before 0009 leaves them out.
 export const DOORWAYS_0009 = ['ostiarch_grid', 'ostiarch_apps', 'ostiarch_app_roles', 'ostiarch_log', 'my_account', 'log_check'];
+// The public doorway 0011 adds (foundation 0.8.1): ostiarch_requests, the Admin requests the signed-in person could decide.
+// (0010 adds none.) Listed apart for the same reason: a rehearsal of a database from before 0011 leaves it out.
+export const DOORWAYS_0011 = ['ostiarch_requests'];
 // The public names that are compatibility wrappers for the foundation (§15.4), and its public doorways.
-export const PUBLIC_WRAPPERS = ['members', 'current_email', 'my_member', 'member_directory', 'hook_before_user_created', 'leave_guest_list', ...DOORWAYS_0007, ...DOORWAYS_0008, ...DOORWAYS_0009];
+export const PUBLIC_WRAPPERS = ['members', 'current_email', 'my_member', 'member_directory', 'hook_before_user_created', 'leave_guest_list', ...DOORWAYS_0007, ...DOORWAYS_0008, ...DOORWAYS_0009, ...DOORWAYS_0011];
 // The guest-list rules VehicleComparo wrote, which the foundation adopts as they are (design §5.3).
 export const ADOPTED_PUBLIC = ['check_one_owner', 'guard_members', 'transfer_ownership', 'is_member', 'can_administer', 'can_manage_admins'];
 // The system schemas every owner may name as a reference, with no policy saying so (rule 13). Only pg_catalog:

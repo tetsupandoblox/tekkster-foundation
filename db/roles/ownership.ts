@@ -16,7 +16,8 @@
 //   rows to this map. Foundation 0008 adds the doorway request_change (the one change path) to both: here
 //   through PUBLIC_WRAPPERS, in the table by 0008's own update (block change0008 holds them equal again). Foundation 0009
 //   adds Ostiarch's six read doorways (ostiarch_grid, ostiarch_apps, ostiarch_app_roles, ostiarch_log, my_account,
-//   log_check) the same way (block reads0009 holds them equal).
+//   log_check) the same way (block reads0009 holds them equal). Foundation 0011 adds ostiarch_requests (the Admin requests
+//   the signed-in person could decide) the same way (block requests0011 holds them equal).
 import { ADOPTED_PUBLIC, PUBLIC_WRAPPERS } from '../../src/db/fence';
 import type { OwnershipMap } from '../../src/db/roles';
 

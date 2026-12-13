@@ -1,19 +1,24 @@
-// Block requests0011 of the scratch suite (foundation 0.8.1, Tasks 1 and 2): the locked requests tables, the note rule, the
+// Block requests0011 of the scratch suite (foundation 0.8.1, Tasks 1 to 3): the locked requests tables, the note rule, the
 // change kinds request_role, cancel_request and leave_app, and the deciding kinds decide_request and abstain_request with
-// their one "who decides" rule (may_decide), which 0011 adds to the one change path. Run from
+// their one "who decides" rule (may_decide), which 0011 adds to the one change path; and Ostiarch's reads of them, the
+// doorway ostiarch_requests and my_account's request state, each held to the rule its change kind refuses with. Run from
 // scripts/test-scratch.ts after 0011 is applied, inside the suite's one transaction; everything here is rolled back in its
 // own savepoint before it returns.
-// Made-up people only (Jane Doe, John Smith, Joan Anderson, Yuri Yellow, Vera Violet), with .invalid addresses built at run time.
+// Made-up people only (Jane Doe, John Smith, Joan Anderson, Yuri Yellow, Vera Violet, Rita Rose), with .invalid addresses built at run time.
 // SUNSET(leaving-supabase): visitors are Supabase's authenticated role, signed in through request.jwt.claims (register entry 6).
 import { createHash } from 'node:crypto';
 import type pg from 'pg';
-import { addMadeUpSignIn, describeDbError } from '../src/db/index';
+import { addMadeUpSignIn, describeDbError, OWNERSHIP } from '../src/db/index';
 import { NOTE_CASES } from '../ostiarch/lib/note-cases';
 
 type Expect = (label: string, pass: boolean) => void;
 type Who = { label: string; sub: string; email: string; id: string };
 type Reply = { id?: string; code?: string; message?: string };
 type Line = { id: string; actor: string | null; kind: string; app: string | null; subject: string | null; detail: Record<string, unknown> };
+type Row = Record<string, unknown>;
+type Account = { apps: { id: string; may_request: boolean; request: Record<string, unknown> | null }[] } | null;
+// A full ISO time with its offset, as Postgres writes a timestamptz into JSON: never a bare date.
+const FULL_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}(:\d{2})?)$/;
 const cut = (s: string, n = 110) => (s.length <= n ? s : `${s.slice(0, Math.max(s.lastIndexOf(' ', n), 1))}…`);
 // A flat JSON object, keys in order, so two details compare whatever order the database wrote them in.
 const flat = (o: unknown) => JSON.stringify(Object.fromEntries(Object.entries((o ?? {}) as Record<string, unknown>).sort(([a], [b]) => a.localeCompare(b))));
@@ -76,6 +81,17 @@ export async function requests0011(db: pg.Client, expect: Expect, ctx: { ownerSu
         return { code: (e as { code?: string }).code ?? 'none', message: (e as Error).message };
       }
     };
+    // A read, signed in as the person (Supabase's authenticated role), rolled back so it leaves nothing behind.
+    const claims = (who: Who) => JSON.stringify({ sub: who.sub, email: who.email });
+    const read = async (who: Who, sql = 'select * from public.ostiarch_requests()'): Promise<Row[]> => {
+      await db.query('savepoint rd');
+      try {
+        await db.query("select set_config('request.jwt.claims', $1, true)", [claims(who)]);
+        await db.query('set local role authenticated');
+        return (await db.query(sql)).rows as Row[];
+      } finally { await db.query('rollback to savepoint rd'); }
+    };
+    const accountOf = async (who: Who) => (await read(who, 'select public.my_account() as a'))[0]?.a as Account;
     // Accepted: a log id back, exactly one more line, of this kind, by this person, for this app, about the subject: the
     // caller for asking, cancelling and leaving; the requester for deciding and abstaining.
     const accepted = async (who: Who, kind: string, app: string, detail: unknown, subject: Who = who) => {
@@ -298,6 +314,16 @@ export async function requests0011(db: pg.Client, expect: Expect, ctx: { ownerSu
     const sees = said.get(owner) === true && said.get(jane) === true && said.get(joan) === true
       && said.get(john) === false && said.get(yuri) === false && said.get(vera) === false;
     E(`who could decide John's request (may_decide): the platform owner, Jane and Joan; never John (the requester), Yuri (helper lacks read_log) or Vera (a Member of vehiclecomparo) (${six.map((w) => `${short(w)}: ${said.get(w)}`).join(', ')})`, sees);
+    // The app must be active, as can() asks: on a retired app nobody could decide, the platform owner included.
+    await db.query('savepoint retired_deciders');
+    try {
+      await db.query(`update foundation.apps set status = 'retired' where id = 'palimpath'`);
+      const yes: string[] = [];
+      for (const w of six) if (await mayDecide(w)) yes.push(short(w));
+      E(`...and nobody could decide it once palimpath is retired, the platform owner included, as can() says (${yes.length}/${six.length} say yes${yes.length ? `: ${yes.join(', ')}` : ''}; 3/${six.length} while it was active)`,
+        sees && yes.length === 0);
+    } catch (e) { E(`...nobody decides on a retired app (${describeDbError(e)})`, false); }
+    finally { await db.query('rollback to savepoint retired_deciders'); }
 
     // For each of the six, in its own savepoint: may_decide says yes exactly when an Approve is accepted.
     const agreement = async () => {
@@ -325,6 +351,107 @@ export async function requests0011(db: pg.Client, expect: Expect, ctx: { ownerSu
         sees && agree.length === 0 && done && differ.length === 1 && differ[0].startsWith('Yuri'));
     } catch (e) { E(`...sabotage: the capability clause cut (${describeDbError(e)})`, false); }
     finally { await db.query('rollback to savepoint no_capability_clause'); }
+    // The owner's literal question, asked directly: may_decide says yes exactly when that person could make John Admin
+    // with set_role today (each in its own savepoint, rolled back).
+    const direct: string[] = [];
+    for (const w of six) {
+      await db.query('savepoint agree_direct');
+      try {
+        const may = await mayDecide(w);
+        const r = await act(w, 'set_role', 'palimpath', { member: john.id, role: 'admin' });
+        if (!!r.id !== may) direct.push(`${short(w)}: may_decide ${may}, set_role ${r.id ? 'accepted' : `refused (${r.code} ${cut(r.message ?? '', 80)})`}`);
+      } finally { await db.query('rollback to savepoint agree_direct'); }
+    }
+    E(`...and with set_role itself: for each of the six, making John Admin directly (in its own savepoint) is accepted exactly when may_decide says yes (${six.length - direct.length}/${six.length} agree${direct.length ? `; differ: ${direct.join('; ')}` : ''})`,
+      sees && direct.length === 0);
+
+    // ── Ostiarch's reads: ostiarch_requests and my_account ──────────────────────────────────────────────────────
+    // Rita: in palimpath with a custom role, reader (rank 20), ticked with read_log only. Set as master. She reads the
+    // Log there, and still sees no request: reading the Log is not deciding.
+    const rita = await signUp('Rita (reader of palimpath: read_log only)', at('rita.rose'), 'Rita Rose');
+    await db.query(`insert into foundation.roles (app, role, label, rank) values ('palimpath', 'reader', 'Reader', 20)`);
+    await db.query(`insert into foundation.role_capabilities (app, role, capability) values ('palimpath', 'reader', 'read_log')`);
+    await db.query(`insert into foundation.role_assignments (member_id, app, role) values ($1, 'palimpath', 'reader')`, [rita.id]);
+    const ASK_NOTE = 'Ready to look after the volunteers';
+    const callers = [owner, jane, joan, john, yuri, vera, rita, stranger];
+    const rowOf = async (w: Who) => (await read(w)).find((r) => Number(r.id) === reqId);
+    const seen = new Map<Who, Row[]>();
+    for (const w of callers) seen.set(w, await read(w));
+    const deciders = [owner, jane, joan];
+    const readsRight = deciders.every((w) => {
+      const r = seen.get(w)?.find((x) => Number(x.id) === reqId);
+      return !!r && r.note === ASK_NOTE && r.requester_name === 'John Smith' && r.app === 'palimpath' && Array.isArray(r.abstained) && (r.abstained as string[]).length === 0
+        && r.i_abstained === false && r.on_you === false;
+    }) && callers.filter((w) => !deciders.includes(w)).every((w) => seen.get(w)?.length === 0);
+    E(`who sees which request (ostiarch_requests): the platform owner, Jane and Joan see John's, with his note; John (the requester), Yuri (helper, no decider), Vera, Rita (read_log only) and a stranger see none (${callers.map((w) => `${short(w)}: ${seen.get(w)?.length}`).join(', ')})`,
+      readsRight);
+    // No new eyes: for every row any caller gets, that caller may already see the requester and every abstainer
+    // (may_see_member, asked with that caller's sign-in, as master). Run at three moments; one line after the last.
+    const eyesWrong: string[] = [];
+    let eyesChecked = 0;
+    const noNewEyes = async (moment: string) => {
+      for (const w of callers) {
+        const ids = (await read(w)).map((r) => Number(r.id));
+        if (!ids.length) continue;
+        await db.query('savepoint eyes');
+        try {
+          await db.query("select set_config('request.jwt.claims', $1, true)", [claims(w)]);
+          const e = await one(`select count(*)::int as n, count(*) filter (where not coalesce(foundation.may_see_member(p.m), false))::int as hidden from (
+              select q.member_id as m from foundation.role_requests q where q.id = any($1::bigint[])
+              union all select x.member_id from foundation.request_abstentions x where x.request_id = any($1::bigint[])) p`, [ids]);
+          eyesChecked += Number(e.n);
+          if (Number(e.hidden) > 0) eyesWrong.push(`${moment}, ${short(w)}: ${e.hidden} of ${e.n} people not otherwise visible`);
+        } finally { await db.query('rollback to savepoint eyes'); }
+      }
+    };
+    // The abstaining agreement (pre-flight F8): may_abstain on a decider's row says yes exactly when their abstain is
+    // accepted (tried in a savepoint, rolled back). Run at three moments; one line after the last.
+    const abstainWrong: string[] = [];
+    const abstainSaid: string[] = [];
+    const abstainAgreement = async (moment: string) => {
+      for (const w of deciders) {
+        const row = await rowOf(w);
+        const may = row?.may_abstain === true;
+        await db.query('savepoint abstain_try');
+        try {
+          const r = await act(w, 'abstain_request', 'palimpath', { request: reqId });
+          abstainSaid.push(`${short(w)} ${may ? 'yes' : 'no'}`);
+          if (!!r.id !== may) abstainWrong.push(`${moment}, ${short(w)}: may_abstain ${row ? row.may_abstain : 'no row'}, abstain ${r.id ? 'accepted' : `refused (${r.code} ${cut(r.message ?? '', 60)})`}`);
+        } finally { await db.query('rollback to savepoint abstain_try'); }
+      }
+    };
+    await noNewEyes('before anyone abstained');
+    await abstainAgreement('before anyone abstained');
+
+    // my_account for John: his request in palimpath, waiting, with his note; he may not ask again there, nor for foundation.
+    const johnAcc = await accountOf(john);
+    const jPp = johnAcc?.apps.find((a) => a.id === 'palimpath');
+    const jFd = johnAcc?.apps.find((a) => a.id === 'foundation');
+    const ownerAcc = await accountOf(owner);
+    E(`John's my_account: palimpath's request is his waiting one, with his note, and may_request is false there and for foundation; every request key is there, the times full ISO times (${jPp ? `${jPp.request?.status}, ${JSON.stringify(jPp.request?.note)}, may_request ${jPp.may_request}` : 'no palimpath row'}; foundation may_request ${jFd?.may_request}; keys ${Object.keys(jPp?.request ?? {}).sort().join(',')})`,
+      !!jPp && Number(jPp.request?.id) === reqId && jPp.request?.status === 'waiting' && jPp.request?.note === ASK_NOTE && jPp.may_request === false
+      && Object.keys(jPp.request ?? {}).sort().join() === 'ask_again_from,asked_at,decided_at,id,note,status'
+      && FULL_TIME.test(String(jPp.request?.asked_at)) && jPp.request?.decided_at === null && jPp.request?.ask_again_from === null
+      && jFd?.may_request === false);
+    E(`...and the platform owner's: may_request is false in every app (rank 100 everywhere) (${ownerAcc?.apps.map((a) => `${a.id} ${a.may_request}`).join(', ')})`,
+      (ownerAcc?.apps.length ?? 0) >= 3 && !!ownerAcc?.apps.every((a) => a.may_request === false));
+    // The asking agreement: may_request says yes exactly when an ask is accepted, for John, Joan and the platform owner, in
+    // each app they see (tried in a savepoint, rolled back). Run now and again once John's request is no longer needed.
+    const askWrong: string[] = [];
+    const askSaid: string[] = [];
+    const askAgreement = async (moment: string) => {
+      for (const w of [john, joan, owner]) {
+        for (const a of (await accountOf(w))?.apps ?? []) {
+          await db.query('savepoint ask_try');
+          try {
+            const r = await act(w, 'request_role', a.id, ask(null));
+            askSaid.push(`${moment}: ${short(w)} ${a.id} ${a.may_request ? 'yes' : 'no'}`);
+            if (!!r.id !== a.may_request) askWrong.push(`${moment}, ${short(w)} in ${a.id}: may_request ${a.may_request}, ask ${r.id ? 'accepted' : `refused (${r.code} ${cut(r.message ?? '', 60)})`}`);
+          } finally { await db.query('rollback to savepoint ask_try'); }
+        }
+      }
+    };
+    await askAgreement('John waiting');
 
     // ── Decline: refusals ───────────────────────────────────────────────────────────────────────────────────────
     // Yuri has manage_people in palimpath, so he passes the first check; then John's request reads to him exactly as a
@@ -369,6 +496,14 @@ export async function requests0011(db: pg.Client, expect: Expect, ctx: { ownerSu
     const afterJoan = await abstainedBy();
     E(`Joan abstains: one abstain_request line about John, detail exactly {request}, and she is recorded (${joanOut.words}; ${JSON.stringify(joanOut.line?.detail)}; abstained: ${afterJoan.length})`,
       joanOut.ok && flat(joanOut.line?.detail) === flat({ request: reqId }) && afterJoan.length === 1 && afterJoan[0] === joan.id);
+    {
+      const [janeRow, joanRow, ownerRow] = [await rowOf(jane), await rowOf(joan), await rowOf(owner)];
+      E(`...the read shows it: Jane's row says Joan abstained; Joan still sees the request, marked as hers to abstain no more; the platform owner's never offers abstaining (Jane: ${JSON.stringify(janeRow?.abstained)}; Joan: i_abstained ${joanRow?.i_abstained}, may_abstain ${joanRow?.may_abstain}; the platform owner: may_abstain ${ownerRow?.may_abstain})`,
+        JSON.stringify(janeRow?.abstained) === JSON.stringify(['Joan Anderson']) && janeRow?.i_abstained === false && janeRow?.may_abstain === true
+        && joanRow?.i_abstained === true && joanRow?.may_abstain === false && joanRow?.on_you === false && ownerRow?.may_abstain === false && ownerRow?.on_you === false);
+    }
+    await noNewEyes('after Joan abstained');
+    await abstainAgreement('after Joan abstained');
     await refusals("...and abstaining is final: Joan can't abstain again, approve or decline (\"You abstained\")", [
       ['Joan abstains again', joan, 'abstain_request', 'palimpath', { request: reqId }, ABSTAINED, '42501'],
       ['Joan approves after abstaining', joan, 'decide_request', 'palimpath', { request: reqId, decision: 'approve' }, ABSTAINED, '42501'],
@@ -378,6 +513,17 @@ export async function requests0011(db: pg.Client, expect: Expect, ctx: { ownerSu
     const oneLeft = await decidersLeft();
     E(`Jane, the App owner, may abstain too (${janeOut.words}); then one decider is left (deciders_left: ${oneLeft})`,
       janeOut.ok && flat(janeOut.line?.detail) === flat({ request: reqId }) && oneLeft === 1);
+    {
+      const ownerRow = await rowOf(owner);
+      E(`...and the platform owner's row says it's on him, and still never offers abstaining (on_you ${ownerRow?.on_you}, may_abstain ${ownerRow?.may_abstain}, abstained ${JSON.stringify(ownerRow?.abstained)})`,
+        ownerRow?.on_you === true && ownerRow?.may_abstain === false && ownerRow?.i_abstained === false && (ownerRow?.abstained as string[] | undefined)?.length === 2);
+    }
+    await noNewEyes('after Jane abstained');
+    await abstainAgreement('after Jane abstained');
+    E(`no new eyes: for every request row any caller gets, at each of the three moments, that caller may already see the requester and every abstainer (may_see_member) (${eyesChecked} people checked${eyesWrong.length ? `; wrong: ${eyesWrong.join('; ')}` : ''})`,
+      eyesChecked >= 9 && eyesWrong.length === 0);
+    E(`may_abstain agrees with abstain_request: for the platform owner, Jane and Joan, before and after Joan and then Jane abstain, the read says yes exactly when an abstain is accepted (${abstainSaid.length - abstainWrong.length}/${abstainSaid.length} agree; yes: ${abstainSaid.filter((s) => s.endsWith('yes')).length}${abstainWrong.length ? `; differ: ${abstainWrong.join('; ')}` : ''})`,
+      abstainSaid.length === 9 && abstainWrong.length === 0 && abstainSaid.some((s) => s.endsWith('yes')) && abstainSaid.some((s) => s.endsWith('no')));
     const stopHeld = await refusals('the platform owner is the final stop: his abstain is refused, naming it; and only a decider abstains', [
       ['the platform owner abstains', owner, 'abstain_request', 'palimpath', { request: reqId }, FINAL_STOP, '42501'],
       ['Yuri abstains (manage_people, but no decider)', yuri, 'abstain_request', 'palimpath', { request: reqId }, NO_SUCH, '42501'],
@@ -432,8 +578,31 @@ export async function requests0011(db: pg.Client, expect: Expect, ctx: { ownerSu
       E(`Joan declines John's fresh request: one decide_request line about John, detail exactly {request, decision: decline, role: admin}; declined, by Joan; his square unchanged; and he waits 7 days to ask again (${declined.words}; ${JSON.stringify(declined.line?.detail)}; ${dRow?.status}; square ${square}; ${wait || 'refused'})`,
         declined.ok && flat(declined.line?.detail) === flat({ request: freshId, decision: 'decline', role: 'admin' })
         && dRow?.status === 'declined' && dRow?.decided_by === joan.id && square === 'member' && wait === '');
+      const dReq = (await accountOf(john))?.apps.find((a) => a.id === 'palimpath');
+      const [from, until] = [String(dReq?.request?.decided_at), String(dReq?.request?.ask_again_from)];
+      const gap = FULL_TIME.test(from) && FULL_TIME.test(until)
+        ? await one(`select ($2::timestamptz - $1::timestamptz) = interval '7 days' as exact, ($2::timestamptz - $1::timestamptz)::text as d`, [from, until]) : undefined;
+      E(`...John's my_account says declined, and ask_again_from is exactly 7 days after decided_at, both full timestamps, never dates; may_request is false (${dReq?.request?.status}; ${from} → ${until}: ${gap?.d ?? 'not times'}; may_request ${dReq?.may_request})`,
+        Number(dReq?.request?.id) === freshId && dReq?.request?.status === 'declined' && gap?.exact === true && dReq?.may_request === false
+        && !Number.isNaN(Date.parse(from)) && !Number.isNaN(Date.parse(until)));
     } catch (e) { E(`a decline (${describeDbError(e)})`, false); }
     finally { await db.query('rollback to savepoint a_decline'); }
+
+    // my_account once John's request is no longer needed (his square removed and re-added, as master, with a new set_at):
+    // it reads no_longer_needed, never waiting, and he may ask again; then the asking agreement runs a second time.
+    await db.query('savepoint stale_account');
+    try {
+      await db.query(`delete from foundation.role_assignments where member_id = $1 and app = 'palimpath'`, [john.id]);
+      await db.query(`insert into foundation.role_assignments (member_id, app, role, set_at) values ($1, 'palimpath', 'member', clock_timestamp())`, [john.id]);
+      const sReq = (await accountOf(john))?.apps.find((a) => a.id === 'palimpath');
+      E(`...once John's square is removed and re-added, his my_account reads the request as no_longer_needed (stored: waiting), and may_request is true (${sReq?.request?.status}; may_request ${sReq?.may_request})`,
+        Number(sReq?.request?.id) === freshId && sReq?.request?.status === 'no_longer_needed' && sReq?.may_request === true
+        && (await requestOf(freshId))?.status === 'waiting');
+      await askAgreement('John no longer needed');
+    } catch (e) { E(`my_account once the request is no longer needed (${describeDbError(e)})`, false); }
+    finally { await db.query('rollback to savepoint stale_account'); }
+    E(`may_request agrees with request_role: for John, Joan and the platform owner, in each app they see, while John waits and once his request is no longer needed, the read says yes exactly when an ask is accepted (${askSaid.length - askWrong.length}/${askSaid.length} agree; yes: ${askSaid.filter((s) => s.endsWith('yes')).join(', ') || 'none'}${askWrong.length ? `; differ: ${askWrong.join('; ')}` : ''})`,
+      askSaid.length >= 8 && askWrong.length === 0 && askSaid.some((s) => s.endsWith('yes')));
 
     // ── No longer needed, by every route ────────────────────────────────────────────────────────────────────────
     // Each route in its own savepoint, on John's fresh request; then Joan's Approve reads "No longer needed", nothing written.
@@ -474,24 +643,53 @@ export async function requests0011(db: pg.Client, expect: Expect, ctx: { ownerSu
     const v = await one('select ok, checked, first_bad from foundation.verify_change_log()');
     E(`the change log's chain still verifies after these changes (${JSON.stringify(v)})`, v.ok === true && Number(v.checked) > 0 && v.first_bad === null);
     const ROLES = ['anon', 'authenticated', 'service_role', 'palimpath_owner', 'vehiclecomparo_owner'];
-    const locks = (await db.query(`select c.relname as t, c.relrowsecurity and c.relforcerowsecurity as forced,
-        (select count(*) from pg_policy p where p.polrelid = c.oid)::int as rules,
-        (select string_agg(pg_get_userbyid(u), ',') from pg_policy p, unnest(p.polroles) u where p.polrelid = c.oid) as rule_for,
-        (select string_agg(r, ',') from unnest($1::text[]) r where has_table_privilege(r, c.oid, 'select,insert,update,delete,truncate,references,trigger')) as holders,
-        (select string_agg(r, ',') from unnest($1::text[]) r where has_sequence_privilege(r, 'foundation.role_requests_id_seq', 'usage,select,update')) as seq
-      from pg_class c where c.oid = any(array['foundation.role_requests', 'foundation.request_abstentions']::regclass[]) order by c.relname`, [ROLES])).rows;
-    E(`the two new tables are locked: forced row rules, one rule for foundation_owner only, no rights for visitors, the server or the apps (${JSON.stringify(locks)})`,
-      locks.length === 2 && locks.every((l) => l.forced === true && l.rules === 1 && l.rule_for === 'foundation_owner' && l.holders === null && l.seq === null));
+    const lockState = async () => {
+      const locks = (await db.query(`select c.relname as t, c.relrowsecurity and c.relforcerowsecurity as forced,
+          (select count(*) from pg_policy p where p.polrelid = c.oid)::int as rules,
+          (select string_agg(pg_get_userbyid(u), ',') from pg_policy p, unnest(p.polroles) u where p.polrelid = c.oid) as rule_for,
+          (select string_agg(r, ',') from unnest($1::text[]) r where has_table_privilege(r, c.oid, 'select,insert,update,delete,truncate,references,trigger')) as holders,
+          (select string_agg(r, ',') from unnest($1::text[]) r where has_sequence_privilege(r, 'foundation.role_requests_id_seq', 'usage,select,update')) as seq
+        from pg_class c where c.oid = any(array['foundation.role_requests', 'foundation.request_abstentions']::regclass[]) order by c.relname`, [ROLES])).rows;
+      return { locks, ok: locks.length === 2 && locks.every((l) => l.forced === true && l.rules === 1 && l.rule_for === 'foundation_owner' && l.holders === null && l.seq === null) };
+    };
+    const locked = await lockState();
+    E(`the two new tables are locked: forced row rules, one rule for foundation_owner only, no rights for visitors, the server or the apps (${JSON.stringify(locked.locks)})`, locked.ok);
+    // Sabotage: select on the requests table granted to signed-in visitors (as master), and the lock line goes red.
+    await db.query('savepoint lock_sabotage');
+    try {
+      await db.query('grant select on foundation.role_requests to authenticated');
+      const leaky = await lockState();
+      E(`...sabotage: with select on foundation.role_requests granted to authenticated, the lock line goes red (${JSON.stringify(leaky.locks.map((l) => `${l.t}: ${l.holders ?? 'nobody'}`))})`,
+        locked.ok && !leaky.ok && leaky.locks.some((l) => l.t === 'role_requests' && l.holders === 'authenticated'));
+    } catch (e) { E(`...sabotage: a grant on the requests table (${describeDbError(e)})`, false); }
+    finally { await db.query('rollback to savepoint lock_sabotage'); }
     const FUNCS = ['foundation.request_note_problem(text)', 'foundation.when_words(timestamptz)', 'foundation.request_still_needed(bigint)',
       'foundation.request_problem(text,text)', 'foundation.take_request(text,bigint,boolean)', 'foundation.apply_request_role(text,jsonb)',
       'foundation.apply_cancel_request(text,jsonb)', 'foundation.apply_leave_app(text,jsonb)', 'foundation.member_is_platform_owner(uuid)',
       'foundation.may_decide(uuid,bigint)', 'foundation.deciders_left(bigint)', 'foundation.abstain_problem(uuid,bigint)',
-      'foundation.apply_decide_request(text,jsonb)', 'foundation.apply_abstain_request(text,jsonb)', 'foundation.request_change(text,text,jsonb)'];
-    const open = (await db.query(`select f, (select string_agg(r, ',' order by r) from unnest($2::text[]) r where has_function_privilege(r, f::regprocedure, 'execute')) as who
-      from unnest($1::text[]) f order by f`, [FUNCS, ROLES])).rows.filter((r) => r.who);
-    const definer = (await db.query(`select p.oid::regprocedure::text as f from pg_proc p where p.oid = any($1::regprocedure[]) and p.prosecdef`, [FUNCS])).rows.map((r) => r.f as string).sort().join(',');
-    E(`who may call what: 0011's functions are nobody's but their owner's, with the Supabase-style defaults in force (${open.length ? open.map((r) => `${r.f}: ${r.who}`).join('; ') : `0/${FUNCS.length} open`}); the new ones run with their caller's rights (definers: ${definer})`,
-      open.length === 0 && definer === 'foundation.request_change(text,text,jsonb)');
+      'foundation.apply_decide_request(text,jsonb)', 'foundation.apply_abstain_request(text,jsonb)', 'foundation.request_change(text,text,jsonb)',
+      'foundation.ostiarch_requests()', 'foundation.my_account()'];
+    const DOORWAY = 'public.ostiarch_requests()';
+    const whoRuns = async (fns: string[]) => (await db.query(`select f, (select string_agg(r, ',' order by r) from unnest($2::text[]) r where has_function_privilege(r, f::regprocedure, 'execute')) as who,
+        (select count(*) from aclexplode(coalesce((select proacl from pg_proc where oid = f::regprocedure), '{}')) a where a.grantee = 0)::int as to_public
+      from unnest($1::text[]) f order by f`, [fns, ROLES])).rows;
+    const open = (await whoRuns(FUNCS)).filter((r) => r.who || r.to_public > 0);
+    const door = (await whoRuns([DOORWAY]))[0];
+    // Named with their schema whatever the search path (a regprocedure drops "public." when public is on the path).
+    const definer = (await db.query(`select n.nspname || '.' || regexp_replace(p.oid::regprocedure::text, '^[^(]*\.', '') as f from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+      where p.oid = any($1::regprocedure[]) and p.prosecdef`, [[...FUNCS, DOORWAY]])).rows.map((r) => r.f as string).sort().join(',');
+    E(`who may call what: 0011's functions are nobody's but their owner's, and its doorway public.ostiarch_requests is signed-in visitors' only, with the Supabase-style defaults in force (${open.length ? open.map((r) => `${r.f}: ${r.who ?? 'PUBLIC'}`).join('; ') : `0/${FUNCS.length} open`}; the doorway: ${door?.who ?? 'nobody'}${door?.to_public ? ', PUBLIC' : ''}); the definers are exactly the two reads, my_account and request_change (definers: ${definer})`,
+      open.length === 0 && door?.who === 'authenticated' && door?.to_public === 0
+      && definer === 'foundation.my_account(),foundation.ostiarch_requests(),foundation.request_change(text,text,jsonb),public.ostiarch_requests()');
+    const appRow = await one(`select public_objects from foundation.apps where id = 'foundation'`);
+    E(`the foundation's apps row lists ostiarch_requests, and equals the ownership map again (${(appRow.public_objects as string[]).includes('ostiarch_requests')})`,
+      (appRow.public_objects as string[]).includes('ostiarch_requests')
+      && JSON.stringify([...(appRow.public_objects as string[])].sort()) === JSON.stringify([...OWNERSHIP.publicObjects.foundation].sort()));
+    // request_change takes the change log's lock before its case: that is what makes "the first answer wins" and "the last
+    // decider can't abstain" one locked step, whoever else is answering at the same moment.
+    const rc = (await one(`select pg_get_functiondef('foundation.request_change(text,text,jsonb)'::regprocedure) as d`)).d as string;
+    const [lockAt, caseAt] = [rc.indexOf("pg_advisory_xact_lock(hashtext('foundation.change_log'))"), rc.indexOf('select case $1')];
+    E(`request_change still takes the change log's lock before its case (lock at ${lockAt}, case at ${caseAt})`, lockAt > 0 && caseAt > lockAt);
   } catch (e) {
     expect(`requests0011 (${describeDbError(e)})`, false);
   } finally {

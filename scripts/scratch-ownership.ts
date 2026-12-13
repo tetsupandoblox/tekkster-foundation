@@ -8,7 +8,7 @@
 //                     drifts; and a FOURTH app, only a row in the table, is set up, bridged and judged like the first three.
 // Made-up names only (a made-up fourth app, filemakerclone).
 import type pg from 'pg';
-import { DOORWAYS_0007, DOORWAYS_0008, DOORWAYS_0009, handoverSql, loadOwnership, ownersOf, OWNERS, OWNERSHIP, seedDrift, setupSql, undoSql, type OwnershipMap } from '../src/db/index';
+import { DOORWAYS_0007, DOORWAYS_0008, DOORWAYS_0009, DOORWAYS_0011, handoverSql, loadOwnership, ownersOf, OWNERS, OWNERSHIP, seedDrift, setupSql, undoSql, type OwnershipMap } from '../src/db/index';
 import { standardBridges } from '../src/db/bridges';
 import { checkMigrationSafety } from '../src/checks/migration-safety';
 import { standIns } from './scratch-roles';
@@ -21,9 +21,9 @@ const run = async (db: pg.Client, sqls: string[]) => { for (const s of sqls) awa
 const PINNED_LINES_0006 = 12;
 const same = (a: string[], b: string[]) => a.length === b.length && JSON.stringify([...a].sort()) === JSON.stringify([...b].sort());
 
-// What the code map says at 0007: the doorways of 0008 and 0009 are not there yet.
+// What the code map says at 0007: the doorways of 0008, 0009 and 0011 are not there yet.
 export const codeAt0007 = (): OwnershipMap =>
-  ({ ...OWNERSHIP, publicObjects: { ...OWNERSHIP.publicObjects, foundation: OWNERSHIP.publicObjects.foundation.filter((n) => ![...DOORWAYS_0008, ...DOORWAYS_0009].includes(n)) } });
+  ({ ...OWNERSHIP, publicObjects: { ...OWNERSHIP.publicObjects, foundation: OWNERSHIP.publicObjects.foundation.filter((n) => ![...DOORWAYS_0008, ...DOORWAYS_0009, ...DOORWAYS_0011].includes(n)) } });
 
 // Called inside block access0007, right after 0007 is applied (and before 0008): the statements the commands build from the
 // table are BYTE-IDENTICAL to the ones built from the code map (cut to what 0007 holds).
@@ -45,8 +45,8 @@ export async function ownershipAt0006(db: pg.Client, expect: Expect): Promise<vo
     const there = (await db.query(`select to_regclass('foundation.apps') is not null as t`)).rows[0].t as boolean;
     const got = await loadOwnership(db);
     expect(`ownership0006: at 0006 foundation.apps is not there (${there}), so loadOwnership gives the code map, source "${got.source}"`,
-      there === false && got.source === 'code' && got.map.publicObjects.foundation.length === OWNERSHIP.publicObjects.foundation.length - [...DOORWAYS_0007, ...DOORWAYS_0008, ...DOORWAYS_0009].length
-      && [...DOORWAYS_0007, ...DOORWAYS_0008, ...DOORWAYS_0009].every((n) => !got.map.publicObjects.foundation.includes(n)));
+      there === false && got.source === 'code' && got.map.publicObjects.foundation.length === OWNERSHIP.publicObjects.foundation.length - [...DOORWAYS_0007, ...DOORWAYS_0008, ...DOORWAYS_0009, ...DOORWAYS_0011].length
+      && [...DOORWAYS_0007, ...DOORWAYS_0008, ...DOORWAYS_0009, ...DOORWAYS_0011].every((n) => !got.map.publicObjects.foundation.includes(n)));
     const r = await checkMigrationSafety(db, OWNERSHIP);
     const listLine = r.lines.find((l) => /app list/.test(l)) ?? 'no app list line';
     const bridgeLine = r.lines.find((l) => /the bridges are exactly/.test(l)) ?? '';
@@ -142,6 +142,8 @@ export async function ownershipFromTable(db: pg.Client, expect: Expect): Promise
       (red) => red.some((l) => /public\.request_change: nothing found/.test(l)));
     await sabotage("a 0009 doorway (public.my_account) missing, with 0009 applied", [dropPublic('my_account')],
       (red) => red.some((l) => /public\.my_account: nothing found/.test(l)));
+    await sabotage("a 0011 doorway (public.ostiarch_requests) missing, with 0011 applied", [dropPublic('ostiarch_requests')],
+      (red) => red.some((l) => /public\.ostiarch_requests: nothing found/.test(l)));
     await sabotage("a 0007 bridge taken away (vehiclecomparo_owner loses foundation.can), with 0007 applied", ['revoke execute on function foundation.can(text, text) from vehiclecomparo_owner'],
       (red) => red.length === 1 && /the bridges are exactly.*1 missing: vehiclecomparo_owner execute on function foundation\.can/.test(red[0]));
     await sabotage('a seed row drifts (palimpath loses a schema in foundation.apps)', ["update foundation.apps set schemas = '{palimpath}' where id = 'palimpath'"],

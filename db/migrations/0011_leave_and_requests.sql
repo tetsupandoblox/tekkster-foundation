@@ -18,10 +18,14 @@
 --      id and app, lock it, and refuse one already answered or no longer needed). Every refusal that names a time says
 --      it in UTC, to the minute (when_words): the database can't know the reader's own time zone. And the deciding
 --      rules: may_decide (the one "who decides" rule, held to set_role's), deciders_left and abstain_problem.
--- 0001-0010 are applied live and never change: request_change is re-created here whole, with every kind it had kept
--- exactly, and the five new branches added before 'setting'.
--- Every check here is written so that "unknown" (null) refuses, as in 0008. Every new function runs with its caller's
--- rights; the only definer touched is request_change, re-created.
+--   5. Ostiarch's reads: ostiarch_requests() (a new public doorway: the waiting requests the signed-in person could
+--      decide, with who abstained), and my_account() re-created with each app's request state (request, may_request).
+--      Both ask the shared rules above, never a copy of them, so a screen and a refusal can't disagree.
+-- 0001-0010 are applied live and never change: request_change and my_account are re-created here whole, with everything
+-- they did before kept exactly, the five new branches added before 'setting', and the two new keys added.
+-- Every check here is written so that "unknown" (null) refuses, as in 0008. Every new rule runs with its caller's
+-- rights; the definers are the two reads (foundation.ostiarch_requests and its public doorway) and the two re-created
+-- (request_change and my_account).
 -- SUNSET(leaving-supabase): the grants and revokes name Supabase's API roles anon, authenticated and service_role (register entry 6).
 
 -- ── 1. The tables, locked ───────────────────────────────────────────────────────────────────────────────
@@ -127,7 +131,7 @@ $$;
 --     holds a square there (asking to join an app is not this);
 --   - one waiting request per person and app: a still-needed waiting one is refused, naming when it was asked;
 --   - after a decline, ask again only 7 days after it was decided: exact time, compared as instants, never days.
--- Writes nothing. request_role raises with its answer; my_account asks it too (0.8.1, later), so the two can't disagree.
+-- Writes nothing. request_role raises with its answer; my_account asks it too (may_request), so the two can't disagree.
 create or replace function foundation.request_problem(p_app text, p_role text)
 returns jsonb language plpgsql stable set search_path = '' as $$
 declare
@@ -221,8 +225,8 @@ returns boolean language sql stable set search_path = '' as $$
 $$;
 
 -- Who could decide this request: the one rule, used by the checks here and by Ostiarch's reads, so they can't disagree.
--- A current guest who is not the requester, and either the platform owner, or someone whose square in that app holds a
--- role that:
+-- The app is active (a retired app has no deciders: can() says no there, for everyone), and the member is a current
+-- guest who is not the requester, and either the platform owner, or someone whose square in that app holds a role that:
 --   - holds manage_people there;
 --   - ranks at least the asked-for role (Admin), and at least the requester's current role;
 --   - holds every capability the asked-for role holds there.
@@ -232,7 +236,8 @@ $$;
 create or replace function foundation.may_decide(p_member uuid, p_request bigint)
 returns boolean language sql stable set search_path = '' as $$
   select coalesce((
-    select exists (select 1 from foundation.members m where m.id = p_member and m.left_at is null)
+    select exists (select 1 from foundation.apps a where a.id = q.app and a.status = 'active')
+       and exists (select 1 from foundation.members m where m.id = p_member and m.left_at is null)
        and q.member_id is distinct from p_member
        and (foundation.member_is_platform_owner(p_member)
             or exists (
@@ -278,8 +283,8 @@ $$;
 --   - the platform owner never abstains: the final stop, so someone can always decide even if every Admin leaves;
 --   - the last decider who hasn't abstained can't: "It's on you". Asked inside request_change's lock, with the request
 --     row locked (take_request), so two people can't both abstain and leave nobody.
--- Writes nothing. abstain_request raises with its answer; Ostiarch's requests read asks it too (0.8.1, later), so the
--- two can't disagree.
+-- Writes nothing. abstain_request raises with its answer; ostiarch_requests asks it too (may_abstain), so the two can't
+-- disagree.
 create or replace function foundation.abstain_problem(p_member uuid, p_request bigint)
 returns jsonb language plpgsql stable set search_path = '' as $$
 begin
@@ -481,6 +486,73 @@ begin
   return foundation.log_change('abstain_request', p_app, q.member_id, jsonb_build_object('request', q.id));
 end $$;
 
+-- ── 4. Ostiarch's reads ─────────────────────────────────────────────────────────────────────────────────
+-- The requests the caller could decide: one row per waiting request that is still needed (request_still_needed) and
+-- that may_decide says the caller could decide. A request they abstained from stays listed (so they see it is still
+-- waiting), with i_abstained. Nobody else's: the requester never sees their own here (may_decide says no to them), and
+-- someone with no power over it sees nothing. Oldest first.
+--   app_name, requester_name: the app's name, and the requester's name as the screens show it (display_name).
+--   note: the requester's note, or null. Only deciders read it: it is never in the Log.
+--   abstained: who abstained, by display_name, in the order they abstained (then by name, for two at the same moment).
+--   i_abstained: the caller is one of them.
+--   on_you: the caller hasn't abstained, and is the one decider left who hasn't (deciders_left = 1): "It's on you".
+--   may_abstain: abstain_problem says yes for the caller now (the same rule abstain_request refuses with).
+-- No new eyes: may_decide asks for the app to be active and for manage_people there (or the platform owner), and a
+-- still-needed request's requester has a square there; so may_see_member(requester) is already true for every row's
+-- caller. The abstainers are deciders, with a square there too. (Block requests0011 holds that, row by row.)
+create or replace function foundation.ostiarch_requests()
+returns table (id bigint, app text, app_name text, requester_name text, note text, asked_at timestamptz, abstained text[],
+               i_abstained boolean, on_you boolean, may_abstain boolean)
+language sql stable security definer set search_path = '' as $$
+  with me as (select foundation.caller_member_id() as member_id),
+  mine as (
+    select q.id, q.app, a.name as app_name, q.member_id, q.note, q.asked_at,
+           exists (select 1 from foundation.request_abstentions x where x.request_id = q.id and x.member_id = me.member_id) as i_abstained
+      from foundation.role_requests q
+      join foundation.apps a on a.id = q.app
+     cross join me
+     where me.member_id is not null
+       and q.status = 'waiting'
+       and coalesce(foundation.request_still_needed(q.id), false)
+       and coalesce(foundation.may_decide(me.member_id, q.id), false))
+  select r.id, r.app, r.app_name, foundation.display_name(r.member_id), r.note, r.asked_at,
+         coalesce((select array_agg(foundation.display_name(x.member_id) order by x.at, foundation.display_name(x.member_id))
+                     from foundation.request_abstentions x where x.request_id = r.id), '{}'::text[]),
+         r.i_abstained,
+         not r.i_abstained and coalesce(foundation.deciders_left(r.id) = 1, false),
+         foundation.abstain_problem(me.member_id, r.id) is null
+    from mine r cross join me
+   order by r.asked_at, r.id
+$$;
+
+-- my_account(): 0010's, unchanged, and two more keys on each app (0.8.1):
+--   request: the caller's newest request there (the highest id), or null: {id, status, note, asked_at, decided_at,
+--     ask_again_from}. status is the stored one, except a waiting request that is no longer needed reads no_longer_needed
+--     (request_still_needed), so the screen never offers Cancel on one. ask_again_from: decided_at + 7 days for a
+--     decline (exact time: request_problem's rule), else null. Every time is a timestamptz, so the JSON holds a full ISO
+--     time with its offset, never a date string: the screen shows it in the reader's own zone.
+--   may_request: request_problem says yes for Admin there now (the same rule request_role refuses with). Never for
+--     foundation, never for the platform owner, never while a still-needed request waits or within 7 days of a decline.
+create or replace function foundation.my_account()
+returns jsonb language sql stable security definer set search_path = '' as $$
+  select jsonb_build_object('name', m.name, 'email', m.email, 'is_platform_owner', coalesce(foundation.is_platform_owner(), false), 'apps', coalesce((
+           select jsonb_agg(jsonb_build_object('id', a.id, 'name', a.name, 'address', a.address, 'role', r.role, 'role_label', ro.label,
+                    'request', (select jsonb_build_object('id', q.id,
+                                         'status', case when q.status = 'waiting' and not coalesce(foundation.request_still_needed(q.id), false)
+                                                        then 'no_longer_needed' else q.status end,
+                                         'note', q.note, 'asked_at', q.asked_at, 'decided_at', q.decided_at,
+                                         'ask_again_from', case when q.status = 'declined' then q.decided_at + interval '7 days' end)
+                                  from foundation.role_requests q where q.member_id = m.id and q.app = a.id
+                                 order by q.id desc limit 1),
+                    'may_request', foundation.request_problem(a.id, 'admin') is null) order by a.name, a.id)
+             from foundation.apps a
+             left join foundation.role_assignments r on r.app = a.id and r.member_id = m.id
+             left join foundation.roles ro on ro.app = r.app and ro.role = r.role
+            where coalesce(foundation.can(a.id, 'use'), false)), '[]'::jsonb))
+    from foundation.members m
+   where m.id = foundation.caller_member_id() and m.left_at is null
+$$;
+
 -- ── The one change path, re-created with the new branches (0010's, every other line unchanged) ─────────
 -- Refuses other isolation levels, then strangers (before the lock, so nobody who isn't a guest can queue on it). Takes
 -- the log's lock, so two changes never interleave; then hands the request to its kind. Setting values
@@ -512,10 +584,28 @@ $$;
 
 -- ── Who may call what ───────────────────────────────────────────────────────────────────────────────────
 -- Nobody but their owner. (create or replace keeps a function's rights; they are taken back again anyway, so this file
--- says on its own who may call what.) public.request_change is 0008's, unchanged. No bridge: no app calls any of these.
+-- says on its own who may call what.) public.request_change and public.my_account are 0008's and 0009's, unchanged. No
+-- bridge: no app calls any of these.
 revoke execute on function foundation.request_note_problem(text), foundation.when_words(timestamptz),
   foundation.request_still_needed(bigint), foundation.request_problem(text, text), foundation.take_request(text, bigint, boolean),
   foundation.apply_request_role(text, jsonb), foundation.apply_cancel_request(text, jsonb), foundation.apply_leave_app(text, jsonb),
   foundation.member_is_platform_owner(uuid), foundation.may_decide(uuid, bigint), foundation.deciders_left(bigint),
   foundation.abstain_problem(uuid, bigint), foundation.apply_decide_request(text, jsonb), foundation.apply_abstain_request(text, jsonb),
-  foundation.request_change(text, text, jsonb) from public, anon, authenticated, service_role;
+  foundation.request_change(text, text, jsonb), foundation.ostiarch_requests(), foundation.my_account()
+  from public, anon, authenticated, service_role;
+
+-- ── The public doorway: signed-in visitors only (Ostiarch, with the person's own session), as 0009's ──────
+-- Never anon, the server or the apps.
+create or replace function public.ostiarch_requests()
+returns table (id bigint, app text, app_name text, requester_name text, note text, asked_at timestamptz, abstained text[],
+               i_abstained boolean, on_you boolean, may_abstain boolean)
+language sql stable security definer set search_path = '' as $$
+  select * from foundation.ostiarch_requests()
+$$;
+revoke execute on function public.ostiarch_requests() from public, anon, service_role;
+grant execute on function public.ostiarch_requests() to authenticated;
+
+-- ── The apps row: the foundation's public objects gain the doorway (as db/roles/ownership.ts does), as 0009 did ──
+update foundation.apps
+   set public_objects = public_objects || array(select d from unnest(array['ostiarch_requests']) d where not (d = any (public_objects)))
+ where id = 'foundation';

@@ -8,7 +8,7 @@
 //   seedDrift          what differs between the table and the code, for the three seed apps. [] when they match.
 import type pg from 'pg';
 import { OWNERSHIP } from '../../db/roles/ownership';
-import { DOORWAYS_0007, DOORWAYS_0008, DOORWAYS_0009 } from './fence';
+import { DOORWAYS_0007, DOORWAYS_0008, DOORWAYS_0009, DOORWAYS_0011 } from './fence';
 import type { OwnershipMap } from './roles';
 
 export type AppRow = { id: string; schemas: string[]; public_objects: string[]; ledger: string | null };
@@ -38,11 +38,11 @@ export async function appsTableState(db: Pick<pg.Client, 'query'>): Promise<'abs
   return r.readable === true ? 'readable' : 'unreadable';
 }
 
-// The code map lists the public doorways of 0007, 0008 and 0009. A database that has not had those migrations (a scratch or
+// The code map lists the public doorways of 0007, 0008, 0009 and 0011 (0010 adds none). A database that has not had those migrations (a scratch or
 // fresh database before 0007) has no such objects, and a handover that names them would stop ("matches no object"). So where the
 // code stands in for the table, a doorway no object of that name backs is left out: the code map as that database is.
 async function codeMapAsDatabaseIs(db: Pick<pg.Client, 'query'>): Promise<OwnershipMap> {
-  const later = [...DOORWAYS_0007, ...DOORWAYS_0008, ...DOORWAYS_0009];
+  const later = [...DOORWAYS_0007, ...DOORWAYS_0008, ...DOORWAYS_0009, ...DOORWAYS_0011];
   const there = new Set(((await db.query(`select p.proname from pg_proc p where p.pronamespace = to_regnamespace('public') and p.proname = any($1)`, [later])).rows ?? []).map((r) => r.proname as string));
   const missing = later.filter((n) => !there.has(n));
   if (!missing.length) return OWNERSHIP;

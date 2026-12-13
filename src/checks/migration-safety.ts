@@ -5,7 +5,7 @@
 import type pg from 'pg';
 import { type CheckResult, lineCollector } from './types';
 import { appOwners, BRIDGES_0006_FILE, BRIDGES_0007_FILE, BRIDGES_0008_FILE, bridgeStages, type Bridge } from '../db/bridges';
-import { DOORWAYS_0007, DOORWAYS_0008, DOORWAYS_0009, type MigrationPolicy } from '../db/fence';
+import { DOORWAYS_0007, DOORWAYS_0008, DOORWAYS_0009, DOORWAYS_0011, type MigrationPolicy } from '../db/fence';
 import { appsTableState, loadOwnership, seedDrift } from '../db/ownership-source';
 import { ownersOf, type OwnershipMap } from '../db/roles';
 import { extensionsLine, readExtensions, recordedExtensionsFor, type RecordedExtensions } from './extensions';
@@ -34,7 +34,8 @@ const CHECK_NAME = 'migration safety (owners, roles, bridges, defaults, hook gra
 
 // The migrations after 0006 add public doorways (the code map lists them all). Which of them a database has is read
 // off the ledger, and the code map is cut to match when it stands in for the table.
-const DOORWAY_FILES: [string, string[]][] = [[BRIDGES_0007_FILE, DOORWAYS_0007], [BRIDGES_0008_FILE, DOORWAYS_0008], ['0009_ostiarch_reads.sql', DOORWAYS_0009]];
+const DOORWAY_FILES: [string, string[]][] = [[BRIDGES_0007_FILE, DOORWAYS_0007], [BRIDGES_0008_FILE, DOORWAYS_0008], ['0009_ostiarch_reads.sql', DOORWAYS_0009],
+  ['0011_leave_and_requests.sql', DOORWAYS_0011]];
 const withoutDoorways = (map: OwnershipMap, gone: string[]): OwnershipMap =>
   ({ ...map, publicObjects: { ...map.publicObjects, foundation: map.publicObjects.foundation.filter((n) => !gone.includes(n)) } });
 

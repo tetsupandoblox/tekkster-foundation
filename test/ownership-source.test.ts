@@ -7,7 +7,7 @@ import { OWNERSHIP } from '../db/roles/ownership.ts';
 import { appOwners, APP_OWNERS, BRIDGES, standardBridges, type Bridge } from '../src/db/bridges.ts';
 import { appsTableState, loadOwnership, ownershipFromRows, seedDrift, type AppRow } from '../src/db/ownership-source.ts';
 import { suitesProblem } from '../src/db/verified-handover.ts';
-import { DOORWAYS_0007, DOORWAYS_0008, DOORWAYS_0009 } from '../src/db/fence.ts';
+import { DOORWAYS_0007, DOORWAYS_0008, DOORWAYS_0009, DOORWAYS_0011 } from '../src/db/fence.ts';
 import { fingerprintFolderProblem, handoverSql, ownersOf, parseRolesArgs, setupSql, STANDARD_FUNCTIONS, undoSql } from '../src/db/roles.ts';
 
 const seedRows = (): AppRow[] => Object.keys(OWNERSHIP.ledgers).map((id) =>
@@ -162,7 +162,7 @@ test('loadOwnership: the table when it is there and readable; the code map when 
   assert.match(t.asked.at(-1)!, /where status = 'active'/, 'only active apps');
   // A database before 0007 has none of the later doorways: the code map stands in for the table, minus what isn't there.
   const none = await loadOwnership(fakeDb({ there: 0, readable: false }, []).db);
-  const later = [...DOORWAYS_0007, ...DOORWAYS_0008, ...DOORWAYS_0009];
+  const later = [...DOORWAYS_0007, ...DOORWAYS_0008, ...DOORWAYS_0009, ...DOORWAYS_0011];
   assert.equal(none.source, 'code');
   assert.deepEqual(none.map.publicObjects.foundation, OWNERSHIP.publicObjects.foundation.filter((n) => !later.includes(n)), 'the doorways nothing backs are left out');
   assert.deepEqual({ ...none.map, publicObjects: { ...none.map.publicObjects, foundation: [] } }, { ...OWNERSHIP, publicObjects: { ...OWNERSHIP.publicObjects, foundation: [] } }, 'and nothing else changes');

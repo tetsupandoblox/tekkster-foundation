@@ -33,7 +33,7 @@ import { join } from 'node:path';
 import type pg from 'pg';
 import type { AppAccess } from '../src/access';
 import {
-  addMadeUpSignIn, applyAppMigrations, applyFoundationAsDeploy, describeDbError, DOORWAYS_0007, DOORWAYS_0008, DOORWAYS_0009, FOUNDATION_DIR,
+  addMadeUpSignIn, applyAppMigrations, applyFoundationAsDeploy, describeDbError, DOORWAYS_0007, DOORWAYS_0008, DOORWAYS_0009, DOORWAYS_0011, FOUNDATION_DIR,
   FOUNDATION_SUITE, fingerprintRows, handoverSql, loadOwnership, OWNERSHIP, verifyHandover, type HandoverSuite, type OwnershipMap, type SuiteTiming,
 } from '../src/db/index';
 import { addSnapshotWorld, checkAccessIntegrity, type Probe } from '../src/checks/index';
@@ -161,8 +161,8 @@ export async function phase1Rehearsal(db: pg.Client, expect: Expect, ctx: { owne
       and tgname in ('members_guard', 'members_exactly_one_owner')`)).t;
     E(`live today's guest-list triggers are in place before phase 1 (${guards})`, guards === 'members_exactly_one_owner,members_guard');
 
-    // The map L3 handed over: the ownership map without the doorways 0007-0009 add (they don't exist yet).
-    const later = new Set([...DOORWAYS_0007, ...DOORWAYS_0008, ...DOORWAYS_0009]);
+    // The map L3 handed over: the ownership map without the doorways 0007-0011 add (they don't exist yet).
+    const later = new Set([...DOORWAYS_0007, ...DOORWAYS_0008, ...DOORWAYS_0009, ...DOORWAYS_0011]);
     const mapToday: OwnershipMap = {
       schemas: OWNERSHIP.schemas,
       publicObjects: { ...OWNERSHIP.publicObjects, foundation: OWNERSHIP.publicObjects.foundation.filter((n) => !later.has(n)) },

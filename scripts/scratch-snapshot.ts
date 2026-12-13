@@ -8,8 +8,8 @@ import { addSnapshotWorld, answerCounts, checkFoundationIdentity, answerKind, ch
 
 type Expect = (label: string, pass: boolean) => void;
 
-// The security-definer functions 0007, 0008 and 0009 added, none of them named by a snapshot probe (the probes were written for
-// 0006). Each one's behaviour is proved by the block named beside it. Update this list, with its block, when a migration
+// The security-definer functions 0007 to 0011 added, none of them named by a snapshot probe (the probes were written for
+// 0006). (0010 adds none: it re-creates request_change and my_account. 0011 re-creates them again, and adds the requests read.) Each one's behaviour is proved by the block named beside it. Update this list, with its block, when a migration
 // adds a definer; the coverage assertion goes red for a definer that is in neither this list nor the probes.
 //   access0007 (scripts/test-scratch.ts): can/can_use (both schemas) and is_platform_owner/caller_member_id through them
 //     ("can() is false for ...", "...and true where a square ticks it", "a signed-out visitor can't even ask"); role_copy_for,
@@ -18,7 +18,9 @@ type Expect = (label: string, pass: boolean) => void;
 //   change0008 (scripts/scratch-change0008.ts): request_change (both schemas), declare, verify_change_log, and log_check's chain.
 //   reads0009 (scripts/scratch-reads0009.ts): the four ostiarch_* reads (both schemas), my_account (both), log_check (both),
 //     may_see_member, display_name.
-export const DEFINERS_0007_TO_0009: Record<string, 'access0007' | 'change0008' | 'reads0009'> = {
+//   requests0011 (scripts/scratch-requests0011.ts): ostiarch_requests (both schemas): who sees which request, no new eyes,
+//     the abstentions, and its locks and rights.
+export const DEFINERS_0007_TO_0011: Record<string, 'access0007' | 'change0008' | 'reads0009' | 'requests0011'> = {
   'foundation.app_owner_hands_over_first': 'access0007', 'foundation.caller_member_id': 'access0007', 'foundation.can': 'access0007',
   'foundation.can_use': 'access0007', 'foundation.copy_member_role': 'access0007', 'foundation.forget_squares': 'access0007',
   'foundation.is_platform_owner': 'access0007', 'foundation.member_role_is_a_copy': 'access0007', 'foundation.role_copy_for': 'access0007',
@@ -30,11 +32,12 @@ export const DEFINERS_0007_TO_0009: Record<string, 'access0007' | 'change0008' |
   'foundation.ostiarch_grid': 'reads0009', 'foundation.ostiarch_log': 'reads0009',
   'public.log_check': 'reads0009', 'public.my_account': 'reads0009', 'public.ostiarch_app_roles': 'reads0009',
   'public.ostiarch_apps': 'reads0009', 'public.ostiarch_grid': 'reads0009', 'public.ostiarch_log': 'reads0009',
+  'foundation.ostiarch_requests': 'requests0011', 'public.ostiarch_requests': 'requests0011',
 };
-const blockCounts = () => ['access0007', 'change0008', 'reads0009'].map((b) => `${Object.values(DEFINERS_0007_TO_0009).filter((x) => x === b).length} by ${b}`).join(', ');
+const blockCounts = () => ['access0007', 'change0008', 'reads0009', 'requests0011'].map((b) => `${Object.values(DEFINERS_0007_TO_0011).filter((x) => x === b).length} by ${b}`).join(', ');
 
-// After 0010 and 0011 (which add no new definer; 0011 only re-creates request_change): the functions no probe names must be exactly the listed 0007-0009 ones (and every 0006 one is named).
-export function definerCoverageAfter0009(cov: { found: string[]; uncovered: string[] }, definersAt0006: string[], listed: string[] = Object.keys(DEFINERS_0007_TO_0009)) {
+// After 0011: the functions no probe names must be exactly the listed 0007-0011 ones (and every 0006 one is named).
+export function definerCoverageAfter0009(cov: { found: string[]; uncovered: string[] }, definersAt0006: string[], listed: string[] = Object.keys(DEFINERS_0007_TO_0011)) {
   const uncovered0006 = cov.uncovered.filter((f) => definersAt0006.includes(f));
   const extra = cov.uncovered.filter((f) => !definersAt0006.includes(f) && !listed.includes(f));
   const missing = listed.filter((f) => !cov.uncovered.includes(f));
@@ -61,14 +64,14 @@ export async function coverageAt0006(db: pg.Client, expect: Expect): Promise<str
 }
 
 // definersAt0006: the security-definer functions (schema.name) that existed at 0006, when these probes were written.
-// The probes name those; the functions 0007-0009 added (can, request_change, the Ostiarch reads...) are probed by their
-// own blocks (access0007, change0008, reads0009), so the coverage claim here is about the 0006 set.
+// The probes name those; the functions 0007-0011 added (can, request_change, the Ostiarch reads...) are probed by their
+// own blocks (access0007, change0008, reads0009, requests0011), so the coverage claim here is about the 0006 set.
 export async function snapshotRehearsal(db: pg.Client, expect: Expect, definersAt0006: string[]): Promise<void> {
   // Task 6 — the before-and-after behaviour snapshot (design §7, Review Focus 1): the same questions, as every
   // kind of visitor, before and after ownership moves to foundation_owner. Identical answers and effects.
   const PEOPLE = { owner: 'snap-owner@scratch-test.example.com', admin: 'snap-admin@scratch-test.example.com', member: 'snap-member@scratch-test.example.com', stranger: 'snap-stranger@scratch-test.example.com' };
   const none = { foundation: [], palimpath: [], vehiclecomparo: [] };
-  // The foundation's part of the handover, on the database as it is now (0001-0011): every wrapper, 0007's, 0008's and 0009's doorways included.
+  // The foundation's part of the handover, on the database as it is now (0001-0011): every wrapper, 0007's, 0008's, 0009's and 0011's doorways included.
   const FOUNDATION_ONLY: OwnershipMap = { schemas: { ...none, foundation: ['foundation'] }, publicObjects: { ...none, foundation: [...PUBLIC_WRAPPERS] }, ledgers: OWNERSHIP.ledgers };
   // withPrecondition false: the old sabotage C below must reach the snapshot, so it skips the precondition (which,
   // since the final fix wave, refuses that very state first: case C0).
@@ -98,13 +101,13 @@ export async function snapshotRehearsal(db: pg.Client, expect: Expect, definersA
     expect('...a guest added through the guest list is stamped with who added them', /"stamped_by_owner":true/.test(q('a guest added by the server (the stamp)')));
     const cov = await snapshotCoverage(db, FOUNDATION_PROBES);
     const line = await checkSnapshotCoverage(db);
-    // Coverage at the end (after 0010 and 0011, which add no new definer). The 0006 definers must ALL be named by a probe, and the ones 0007-0009 added are not (their
-    // behaviour is proved by their own blocks, named in DEFINERS_0007_TO_0009). So the unprobed set must EQUAL that list:
+    // Coverage at the end (after 0011). The 0006 definers must ALL be named by a probe, and the ones 0007-0011 added are not (their
+    // behaviour is proved by their own blocks, named in DEFINERS_0007_TO_0011). So the unprobed set must EQUAL that list:
     // a new definer nobody listed, or one of the 0006 set gone unprobed, is red. (The strict 0006 claim is asserted at the
     // 0006 position, in scripts/test-scratch.ts.)
     const held = definerCoverageAfter0009(cov, definersAt0006);
-    expect(`every security-definer function that 0006 had is named by a probe (${definersAt0006.length - held.uncovered0006.length}/${definersAt0006.length}${held.uncovered0006.length ? `; not covered: ${held.uncovered0006.join(', ')}` : ''}; adopted names not on scratch: ${cov.notFound.join(', ')}), and the ${held.expected.length} that 0007-0009 added are exactly the ones no probe names (${held.extra.length} unlisted, ${held.missing.length} listed but now probed or gone), each proved by its own block: ${blockCounts()}; the coverage line is ${line.ok ? 'green' : 'red'} because it names those ${cov.uncovered.length}`,
-      definersAt0006.length >= 10 && held.ok && held.expected.length === Object.keys(DEFINERS_0007_TO_0009).length && cov.found.length === definersAt0006.length + held.expected.length && line.ok === false);
+    expect(`every security-definer function that 0006 had is named by a probe (${definersAt0006.length - held.uncovered0006.length}/${definersAt0006.length}${held.uncovered0006.length ? `; not covered: ${held.uncovered0006.join(', ')}` : ''}; adopted names not on scratch: ${cov.notFound.join(', ')}), and the ${held.expected.length} that 0007-0011 added are exactly the ones no probe names (${held.extra.length} unlisted, ${held.missing.length} listed but now probed or gone), each proved by its own block: ${blockCounts()}; the coverage line is ${line.ok ? 'green' : 'red'} because it names those ${cov.uncovered.length}`,
+      definersAt0006.length >= 10 && held.ok && held.expected.length === Object.keys(DEFINERS_0007_TO_0011).length && cov.found.length === definersAt0006.length + held.expected.length && line.ok === false);
     // Sabotage: a dummy security-definer function, in a savepoint, that nobody listed and no probe names, turns the claim red .
     await db.query('savepoint dummy_definer');
     try {
@@ -113,14 +116,14 @@ export async function snapshotRehearsal(db: pg.Client, expect: Expect, definersA
       await db.query(`create function foundation.dummy_definer_for_coverage() returns int language sql security definer set search_path = '' as $f$ select 1 $f$`);
       await db.query('reset role');
       const dummy = definerCoverageAfter0009(await snapshotCoverage(db, FOUNDATION_PROBES), definersAt0006);
-      expect(`...sabotage: a new security-definer function (foundation.dummy_definer_for_coverage) that no probe names and no list holds turns the 0007-0009 coverage claim red (${dummy.extra.length} unlisted: ${dummy.extra.join(', ') || 'none'})`,
+      expect(`...sabotage: a new security-definer function (foundation.dummy_definer_for_coverage) that no probe names and no list holds turns the 0007-0011 coverage claim red (${dummy.extra.length} unlisted: ${dummy.extra.join(', ') || 'none'})`,
         !dummy.ok && dummy.extra.length === 1 && dummy.extra[0] === 'foundation.dummy_definer_for_coverage');
     } catch (e) { expect(`...sabotage: a dummy definer (${(e as Error).message})`, false); }
     finally { await db.query('rollback to savepoint dummy_definer'); await db.query('reset role'); }
-    // And the other direction: a 0007-0009 definer dropped from the list (as if forgotten) is red as well.
+    // And the other direction: a 0007-0011 definer dropped from the list (as if forgotten) is red as well.
     {
-      const trimmed = definerCoverageAfter0009(cov, definersAt0006, Object.keys(DEFINERS_0007_TO_0009).filter((f) => f !== 'foundation.declare'));
-      expect(`...sabotage: a 0007-0009 definer missing from the list (foundation.declare) turns the claim red (${trimmed.extra.length} unlisted: ${trimmed.extra.join(', ') || 'none'})`, !trimmed.ok && trimmed.extra.join() === 'foundation.declare');
+      const trimmed = definerCoverageAfter0009(cov, definersAt0006, Object.keys(DEFINERS_0007_TO_0011).filter((f) => f !== 'foundation.declare'));
+      expect(`...sabotage: a 0007-0011 definer missing from the list (foundation.declare) turns the claim red (${trimmed.extra.length} unlisted: ${trimmed.extra.join(', ') || 'none'})`, !trimmed.ok && trimmed.extra.join() === 'foundation.declare');
     }
     // Sabotage of the coverage line itself: drop the probes that name one function → red; look at nothing → red.
     const fewer = FOUNDATION_PROBES.filter((p) => !/add_former_guest/.test(JSON.stringify(p.sql)));

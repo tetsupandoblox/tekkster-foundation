@@ -1,7 +1,7 @@
 // The foundation's database half: its runners, its fence, the scratch guard, the connection helper, the db:roles
 // builders, the ownership map and its table reader, the bridges and the verified handover.
 export {
-  ADOPTED_PUBLIC, DOORWAYS_0007, DOORWAYS_0008, DOORWAYS_0009, fence, FOUNDATION_POLICY, foundationFence, MASTER_OWNED_SCHEMAS, PUBLIC_WRAPPERS, SYSTEM_SCHEMAS, readBeforeTheGate, type MigrationPolicy, type PolicyContext,
+  ADOPTED_PUBLIC, DOORWAYS_0007, DOORWAYS_0008, DOORWAYS_0009, DOORWAYS_0011, fence, FOUNDATION_POLICY, foundationFence, MASTER_OWNED_SCHEMAS, PUBLIC_WRAPPERS, SYSTEM_SCHEMAS, readBeforeTheGate, type MigrationPolicy, type PolicyContext,
 } from './fence';
 export { applyFoundationMigrations, newerVersion } from './migrate';
 export { appMigrateCli, applyAppMigrations } from './app-migrate';

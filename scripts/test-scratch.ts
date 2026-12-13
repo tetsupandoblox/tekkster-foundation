@@ -2,7 +2,7 @@
 // Supabase project takes (spec §6.3 rule 6). Everything happens in ONE transaction that is always rolled
 // back, so the scratch database is left exactly as it was. Run: npm run test:scratch
 import { readFileSync } from 'node:fs';
-import { addMadeUpSignIn, applyFoundationMigrations, DOORWAYS_0007, DOORWAYS_0008, DOORWAYS_0009, handoverSql, loadOwnership, onSupabaseProblem, openScratch, OWNERS, OWNERSHIP, PUBLIC_WRAPPERS, setupSql, undoSql } from '../src/db/index';
+import { addMadeUpSignIn, applyFoundationMigrations, DOORWAYS_0007, DOORWAYS_0008, DOORWAYS_0009, DOORWAYS_0011, handoverSql, loadOwnership, onSupabaseProblem, openScratch, OWNERS, OWNERSHIP, PUBLIC_WRAPPERS, setupSql, undoSql } from '../src/db/index';
 import { checkMigrationSafety } from '../src/checks/migration-safety';
 import { rolesRehearsal } from './scratch-roles';
 import { coverageAt0006, snapshotRehearsal } from './scratch-snapshot';
@@ -21,12 +21,12 @@ import { addSnapshotWorld, checkFoundationDatabase, checkFoundationIdentity, che
 
 const VERSION = JSON.parse(readFileSync('package.json', 'utf8')).version as string;
 const OWNER = 'owner@scratch-test.example.com';
-// The block access0007 below runs on the database as it was at L3 plus 0007 (0001–0007): 0008's and 0009's doorways don't
+// The block access0007 below runs on the database as it was at L3 plus 0007 (0001–0007): 0008's, 0009's and 0011's doorways don't
 // exist yet there. (Since Ostiarch Task 4 the full db:roles and behaviour-snapshot rehearsals run later, on 0001–0011,
 // where the app list is read from foundation.apps.)
-const LATER_0007 = [...DOORWAYS_0008, ...DOORWAYS_0009]; // the doorways of the migrations after 0007
+const LATER_0007 = [...DOORWAYS_0008, ...DOORWAYS_0009, ...DOORWAYS_0011]; // the doorways of the migrations after 0007
 const WRAPPERS_0006 = PUBLIC_WRAPPERS.filter((n) => !DOORWAYS_0007.includes(n) && !LATER_0007.includes(n));
-// Block access0007 runs on 0001–0007: 0008's doorway (request_change) and 0009's reads don't exist there yet.
+// Block access0007 runs on 0001–0007: 0008's doorway (request_change), 0009's reads and 0011's ostiarch_requests don't exist there yet.
 const WRAPPERS_0007 = PUBLIC_WRAPPERS.filter((n) => !LATER_0007.includes(n));
 const FILE_0007 = '0007_apps_roles_capabilities.sql';
 
