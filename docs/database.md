@@ -575,7 +575,7 @@ cd ~/tetsuapps/MapsInteractiveFun-ostiarch && git push origin ostiarch-phase-1:m
 
 **Your open choice:** `tekkster.works` itself (the bare address) now ends on Ostiarch's My account, through Palimpath's old `/apps` page, which redirects there. Keep that, or point `tekkster.works` somewhere else in Vercel. Your call; nothing depends on it.
 
-**The two worktrees' `.env.local` copies stay until 0.7.1 is live.** The foundation 0.7.1 steps below use them. Their cleanup is the last step of that section, so there is one cleanup for both releases.
+**The two worktrees' `.env.local` copies stay until step E of the 0.7.1 steps below is run.** Those steps use them. 0.7.1 is live (13 Dec 2026), but step E has not run yet. Their cleanup is the last step of that section, so there is one cleanup for both releases.
 
 ### A note on what the scratch rehearsal assumes about new functions
 
@@ -583,7 +583,7 @@ Supabase gives every new function in `public` a run right for signed-out visitor
 
 ## Foundation 0.7.1: the live steps
 
-**What this is:** foundation 0.7.1 lets Ostiarch launch your apps. Migration 0010 gives each app its address, renames the foundation app to Ostiarch, and adds one new kind of change: setting an app's address. Ostiarch's My account then shows each app as an "Open … ↗" button. These steps ran on live on 13 Dec 2026.
+**What this is:** foundation 0.7.1 lets Ostiarch launch your apps. Migration 0010 gives each app its address, renames the foundation app to Ostiarch, and adds one new kind of change: setting an app's address. Ostiarch's My account then shows each app as an "Open … ↗" button. 0010 applied live on 13 Dec 2026 (steps 0, A–D); step E, the worktree cleanup, is still to do.
 
 **First, check the two worktrees still have their live settings.** Steps B and C need them:
 
