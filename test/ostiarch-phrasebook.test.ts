@@ -113,7 +113,7 @@ const step081 = (id: string) => {
 
 test('0.8.1: the section exists, and every step has What this does / What to look for / Undo', () => {
   assert.ok(s081.length > 0, 'docs/database.md has a section "Ostiarch 0.8.1: going live"');
-  for (const id of ['0', 'A', 'B', 'C', 'D', 'E']) {
+  for (const id of ['0', 'A', 'B', 'C', 'D', 'E', 'F']) {
     const t = step081(id);
     assert.ok(t, `${id} has its own heading`);
     for (const part of ['*What this does:*', '*What to look for:*', '*Undo:*']) assert.ok(t.includes(part), `${id} says ${part}`);

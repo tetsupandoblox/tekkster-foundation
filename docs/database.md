@@ -575,7 +575,7 @@ cd ~/tetsuapps/MapsInteractiveFun-ostiarch && git push origin ostiarch-phase-1:m
 
 **Your open choice:** `tekkster.works` itself (the bare address) goes through Palimpath's old `/apps` page, which redirects to Ostiarch's `/account#your-apps`. Until 0.8.0 that ended on My account. **Since 0.8.0 it ends on Apps**, the launch pad, because Ostiarch now sends `/account#your-apps` to `/`. Keep that, or point `tekkster.works` somewhere else in Vercel. Your call; nothing depends on it.
 
-**The two worktrees' `.env.local` copies stay until step E of the 0.7.1 steps below is run.** Those steps use them. 0.7.1 is live (13 Dec 2026), but step E has not run yet. Their cleanup is the last step of that section, so there is one cleanup for both releases.
+**The two worktrees' `.env.local` copies stay until the cleanup is run.** It was step E of the 0.7.1 steps below; it is now step F of the 0.8.1 steps, because those use the files too. One cleanup for 0.7.0, 0.7.1 and 0.8.1.
 
 ### A note on what the scratch rehearsal assumes about new functions
 
@@ -680,6 +680,8 @@ cd ~/tetsuapps/tekkster-foundation && git checkout main && git merge --ff-only o
 *Undo:* in Vercel, "Promote" the previous deployment. The database keeps 0010, which the old Ostiarch also works with.
 
 ### E. Delete the worktrees' live settings
+
+**Don't run this here: it is now 0.8.1's step F.**
 
 Only once B to D are done and both live sites look right (this was the 0.7.0 section's last step, moved here so the 0.7.1 steps could use the files):
 
@@ -827,6 +829,11 @@ It changes the database: migration 0011 adds the locked requests record, five ne
 *What this does:* puts the foundation's main folder (where the scratch address lives) on 0.8.1's last commit, without a branch. Then it builds a whole database on scratch, plays every migration up to 0011 in live's order, runs every check, and undoes everything.
 *What to look for:* `SCRATCH TESTS PASS`. A red cross outside a line that says `sabotage` means stop.
 *Undo:* none needed. Nothing was saved. The folder stays on that commit until step D moves it to `main`.
+*The way back, if you stop here:*
+
+```
+! cd ~/tetsuapps/tekkster-foundation && git checkout stale-notes-0.7.2
+```
 
 ### A. Check the release, then publish its tag only
 
@@ -861,7 +868,7 @@ This changes the live database. **With your go:**
 ```
 
 The app stays pinned to `#v0.7.0`. That is fine: an app works with a newer foundation database.
-*Undo:* none in one line. 0011 only adds: two new locked tables, new rules, five new kinds and one new read; every existing kind works exactly as before. If something must go back, stop and tell Boswell; a new migration would be written and rehearsed.
+*Undo:* none in one line. 0011 adds two new locked tables, new rules, five new kinds and one new read. It also re-creates `request_change` and `my_account`, keeping everything they did before: every existing kind works exactly as before, and my_account only gains keys. If something must go back, stop and tell Boswell; a new migration would be written and rehearsed.
 
 ### C. Both preflights, all green
 
@@ -888,30 +895,34 @@ cd ~/tetsuapps/tekkster-foundation && git checkout main && git merge --ff-only o
 
 ### E. Check by hand after 0.8.1 goes live
 
-*What this does:* plays the spec's §9 story on live, by hand, with made-up test accounts. Each click below is a real, logged change, as any guest's would be.
+*What this does:* plays the spec's §9 story on live, by hand, with made-up test accounts. Each click marked **with your go** is a real, logged change on the live database, as any guest's would be. The hand-over check is look, don't click: it ends with Cancel.
 *What to look for:* each bullet below, as written.
-*Undo:* each check undoes itself: the test account leaves Palimpath, and the hand-over is handed back. The Log keeps every line, as it does for every change.
+*Undo:* the last bullet, "Clean up", removes the one role the checks leave behind. The Log keeps every line, as it does for every change.
 
-No test or gate could run these: they need a real browser, real sign-ins and the live database. The requester is **a made-up test account** (the spec calls it Ted): any made-up guest you give Member in Palimpath for the purpose. A test Admin is another made-up guest, an Admin of Palimpath.
+No test or gate could run these: they need a real browser, real sign-ins and the live database. The requester is **a made-up test account** (the spec calls it Ted). A test Admin is another made-up guest.
 
-- **Ask, with a note:** as the test account, on My account, click **Request Admin rights** for Palimpath, write a short note, and send it. The row now says "Admin requested on …: waiting", with **Cancel request**.
-- **The owner sees it:** as yourself, the tab reads **People & Roles (1)**, and the request is at the top of People & Roles, with the note, as plain text.
-- **Abstain, then approve:**
-  - as the test Admin, click **Abstain**. Their row then says "You abstained";
-  - as yourself, the row says "… abstained", naming the test Admin. You have no Abstain button: you are the final stop. Click **Approve**.
-  - If you were the last one left who could decide, you would see **It's on you**, with only Approve and Decline.
-- **The requester sees the answer:** the test account's My account says "Admin request approved on …", and the role is Admin.
+- **Set up, with your go:** on People & Roles, give the test account **Member** in Palimpath, and the test Admin **Admin** in Palimpath.
+- **Ask, with a note, with your go:** as the test account, on My account, click **Request Admin rights** for Palimpath, write a short note, and send it. The row now says "Admin requested on …: waiting", with **Cancel request**.
+- **The owner sees it:** as yourself, the tab reads **People & Roles (1)**, and the request is at the top of People & Roles, with the note, as plain text. You have no Abstain button: you are the final stop.
+- **Abstain, with your go:** as the test Admin, click **Abstain**. Their row then says "You abstained".
+- **It's on you, then approve, with your go:** as yourself, the row now says "… abstained", naming the test Admin. The test Admin was the only other person who could decide (if Palimpath has another Admin, they show here too, and must abstain before this), so you are the last one left: you see **It's on you**, with only **Approve** and **Decline**. Click **Approve**.
+- **The requester sees the answer:** the test account's My account says "Admin request approved on …", and their role in Palimpath is Admin.
 - **The Log tells the story,** one line each: asked (", with a note"), abstained, approved. The note's words are never in the Log.
 - **The Log shows Pacific time:** the "When" column is in your own (the viewer's) time zone, Pacific for you. A line written just now shows your own clock time, with your zone's short name, not UTC.
-- **Leave this app:** as the test account, on My account, click **Leave this app** for Palimpath, then confirm. Palimpath leaves their list; the Log says "left Palimpath". They come back only when someone who manages people there adds them again.
-- **Hand over, and back:** on App settings for a test app you own, use the **Hand over** box to hand it to a test account, then confirm. You become its Admin. Then, as the test account, hand it back. App settings shows **no Hand over box for Ostiarch**.
+- **Hand over: look, don't click.** Nothing is handed over on live, and nothing changes.
+  - Open **App settings** for **Palimpath**. The **Hand over** box lists only people in Palimpath.
+  - Pick the test account (it is still in Palimpath at this point), or anyone listed, and press Hand over. The confirm reads, word for word: "Hand Palimpath over to {name}? You'll become its Admin. Only they, or the platform owner, can hand it back."
+  - Press **Cancel**. Palimpath's App owner is still you.
+  - Open App settings for **Ostiarch**: it shows **no Hand over box**.
 - **An App owner on My account** reads "To step down, hand the app over first (App settings)", and "App settings" opens that app's settings.
+- **Leave this app, with your go:** as the test account, on My account, click **Leave this app** for Palimpath, then confirm. Palimpath leaves their list; the Log says "left Palimpath". This also removes the Admin role they were just approved for, so no Step down is needed. They come back only when someone who manages people there adds them again.
+- **Clean up, with your go:** the test account now has no role in Palimpath. The test Admin is still **Admin of Palimpath**. On People & Roles, click the test Admin's Palimpath square and press **Remove**. Both made-up accounts stay on the guest list with no roles, ready for the next check. (To take them off the guest list too, each can use **Leave the guest list** on their own My account.)
 
 If anything looks wrong, tell Boswell. Rolling back Ostiarch is step D's undo.
 
 ### F. Delete the worktrees' live settings
 
-This is 0.7.1's step E, still pending, moved here so 0.8.1's steps B and C could use the files. It is the one cleanup for 0.7.0, 0.7.1 and 0.8.1. Only once B to E are done and both live sites look right:
+This is 0.7.1's step E, still pending, moved here so 0.8.1's steps B and C could use the files. It is the one cleanup for 0.7.0, 0.7.1 and 0.8.1. Only once B to E are done and both live sites look right, and **with your go:**
 
 ```
 ! rm ~/tetsuapps/VehicleComparo-ostiarch/.env.local
