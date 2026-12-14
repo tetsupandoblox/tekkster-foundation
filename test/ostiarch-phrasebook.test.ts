@@ -99,3 +99,62 @@ test('the phrasebook names no real address or project', () => {
   assert.doesNotMatch(section, /[A-Za-z0-9._%+-]+@(?!example\.)[A-Za-z0-9.-]+\.[a-z]{2,}/, 'no email address');
   assert.doesNotMatch(section, /supabase\.co\b/, 'no Supabase project URL');
 });
+
+// Ostiarch 0.8.1's going-live steps (Task 9), modelled on 0.7.1's: the settings file is checked first; the tag goes
+// alone; 0011 is applied before the push of main, because the new Ostiarch calls 0011's kinds and its new read.
+const s081 = (() => { const at = doc.indexOf('## Ostiarch 0.8.1: going live'); return at < 0 ? '' : doc.slice(at, (doc.indexOf('\n## ', at + 1) + 1 || doc.length + 1) - 1); })();
+const step081 = (id: string) => {
+  const at = s081.search(new RegExp(`\\n### ${id}\\. `));
+  if (at < 0) return '';
+  const rest = s081.slice(at + 1);
+  const next = rest.slice(4).search(/\n### /);
+  return next < 0 ? rest : rest.slice(0, next + 4);
+};
+
+test('0.8.1: the section exists, and every step has What this does / What to look for / Undo', () => {
+  assert.ok(s081.length > 0, 'docs/database.md has a section "Ostiarch 0.8.1: going live"');
+  for (const id of ['0', 'A', 'B', 'C', 'D', 'E']) {
+    const t = step081(id);
+    assert.ok(t, `${id} has its own heading`);
+    for (const part of ['*What this does:*', '*What to look for:*', '*Undo:*']) assert.ok(t.includes(part), `${id} says ${part}`);
+  }
+});
+
+test('0.8.1: the .env.local check, release:check, the tag alone, then 0011, then the push of main', () => {
+  const pos = (t: string) => { const i = s081.indexOf(t); assert.ok(i >= 0, `mentions ${t}`); return i; };
+  const check = pos(`ls ${VC}/.env.local`);
+  const release = pos('npm run release:check');
+  const tagOnly = pos('git push origin v0.8.1');
+  const apply = pos('npm run db:foundation -- --until 0011_leave_and_requests.sql');
+  const pushMain = pos('git push origin main');
+  assert.ok(check < release && release < tagOnly && tagOnly < apply && apply < pushMain);
+  assert.ok(s081.includes(`! cd ${VC} && npm install --no-save github:tetsupandoblox/tekkster-foundation#v0.8.1 && npm run db:foundation -- --until 0011_leave_and_requests.sql`), 'B is one copy line, exactly');
+  assert.ok(s081.includes(`! cd ${VC} && npm install\n`), 'B puts the worktree back on its own pin');
+});
+
+test('0.8.1: each of the three write steps is preceded by "With your go"', () => {
+  for (const cmd of ['git push origin v0.8.1', 'npm run db:foundation -- --until 0011_leave_and_requests.sql', 'git push origin main']) {
+    const i = s081.indexOf(cmd);
+    assert.ok(i >= 0, `mentions ${cmd}`);
+    const before = s081.slice(0, i);
+    const go = before.toLowerCase().lastIndexOf('with your go');
+    assert.ok(go >= 0, `"With your go" comes before ${cmd}`);
+    assert.ok(!before.slice(go).includes('\n### '), `"With your go" is in the same step as ${cmd}`);
+  }
+});
+
+test("0.8.1: 0.7.1's step E is still to do, and now comes after 0011", () => {
+  assert.match(s081, /0\.7\.1's step E/);
+  assert.match(s081, /still (pending|to do)/);
+  assert.ok(s081.includes(`rm ${VC}/.env.local`) && s081.includes(`rm ${PP}/.env.local`), 'names both cleanups');
+  assert.ok(s081.indexOf('git push origin main') < s081.indexOf(`rm ${VC}/.env.local`), 'the cleanup comes after the push of main');
+});
+
+test('0.8.1: the by-hand checks name the Pacific Log, the count on the tab, and a made-up test account', () => {
+  for (const s of ['Pacific', 'People & Roles (', 'Abstain', 'It\'s on you', 'Leave this app', 'Hand over', 'test account']) assert.ok(s081.includes(s), `mentions ${s}`);
+});
+
+test('0.8.1: the phrasebook names no real address or project', () => {
+  assert.doesNotMatch(s081, /[A-Za-z0-9._%+-]+@(?!example\.)[A-Za-z0-9.-]+\.[a-z]{2,}/, 'no email address');
+  assert.doesNotMatch(s081, /supabase\.co\b/, 'no Supabase project URL');
+});

@@ -134,7 +134,7 @@ $$;
 --     holds a square there (asking to join an app is not this);
 --   - one waiting request per person and app: a still-needed waiting one is refused, naming when it was asked;
 --   - after a decline, ask again only 7 days after it was decided: exact time, compared as instants, never days. Compared
---     with now(), the asking transaction's start, which is always after the decline was written and saved.
+--     with now(), the asking transaction's start, which is never earlier than the boundary it is judged against.
 -- Writes nothing. request_role raises with its answer; my_account asks it too (may_request), so the two can't disagree.
 create or replace function foundation.request_problem(p_app text, p_role text)
 returns jsonb language plpgsql stable set search_path = '' as $$

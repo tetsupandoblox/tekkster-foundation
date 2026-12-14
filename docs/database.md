@@ -583,7 +583,7 @@ Supabase gives every new function in `public` a run right for signed-out visitor
 
 ## Foundation 0.7.1: the live steps
 
-**What this is:** foundation 0.7.1 lets Ostiarch launch your apps. Migration 0010 gives each app its address, renames the foundation app to Ostiarch, and adds one new kind of change: setting an app's address. Ostiarch's My account then shows each app as an "Open … ↗" button. 0010 applied live on 13 Dec 2026 (steps 0, A–D); step E, the worktree cleanup, is still to do.
+**What this is:** foundation 0.7.1 lets Ostiarch launch your apps. Migration 0010 gives each app its address, renames the foundation app to Ostiarch, and adds one new kind of change: setting an app's address. Ostiarch's My account then shows each app as an "Open … ↗" button. 0010 applied live on 13 Dec 2026 (steps 0, A–D); step E, the worktree cleanup, is still to do. It now runs after 0.8.1's database step, as that section's step F.
 
 **First, check the two worktrees still have their live settings.** Steps B and C need them:
 
@@ -692,6 +692,8 @@ Only once B to D are done and both live sites look right (this was the 0.7.0 sec
 
 ## Ostiarch 0.8.0 (with 0.7.2): going live
 
+**Live on 13 Dec 2026** (tags `v0.7.2` and `v0.8.0`).
+
 **What this is:** 0.8.0 gives Ostiarch its new tabs: Apps (a launch pad of cards), People & Roles, App settings, Log and My account. My account gains "Your place in each app", with Step down for an Admin.
 
 **No database step.** Neither 0.7.2 nor 0.8.0 has a migration. There is nothing to rehearse on scratch and nothing to apply.
@@ -770,6 +772,155 @@ No test or gate could run these: they need a real browser, a real sign-in and th
 - **0.7.2's fix:** change a test app's address, then open the Log. The line says "address set to … (was …)" in words, not `set_app_address`.
 
 If anything looks wrong, tell Boswell. Rolling back is step C's undo.
+
+## Ostiarch 0.8.1: going live
+
+**What this is:** 0.8.1 lets a guest do three new things.
+- **Leave this app:** remove your own role in one app, from My account. An App owner hands the app over first.
+- **Request Admin rights:** ask to be an app's Admin, with an optional short note. The people who could give that role directly see it at the top of People & Roles, and the tab shows a count. Each one may Approve, Decline or Abstain. The platform owner is the final stop.
+- **Hand over:** the App owner, or the platform owner, hands an app to someone already in it, from App settings. Ostiarch itself is never handed over or requested.
+
+It changes the database: migration 0011 adds the locked requests record, five new kinds of change and one new read.
+
+**Decided with the owner on 13 Dec 2026** (the checks in step E follow them):
+- **The database alone judges a note's characters** (option A). Ostiarch checks only the length, and shows the database's own words when it refuses a note.
+- **Every time is shown in the viewer's own time zone,** the Log included. For the owner that is Pacific. A refusal from the database names its time in UTC, to the minute, because the database can't know the reader's zone.
+- **The waiting request's button reads "Cancel request",** so it can't be mixed up with a form's Cancel.
+- **Abstain** is the word for stepping out of a decision.
+- **The platform owner is the final stop:** they never abstain, so someone can always decide.
+- **Ostiarch itself is never handed over or requested.**
+- **The note is kept with the request,** readable only by the requester, the deciders and the platform owner. The Log line carries only its SHA-256 fingerprint, never the words.
+
+**It needs 0.7.2 and 0.8.0 live first** (the spec, §6b). Both went live on 13 Dec 2026 (tags `v0.7.2` and `v0.8.0`), so nothing waits on them.
+
+**0.7.1's step E is still pending.** It deletes the two worktrees' live settings. It now comes after this release's database step, as one cleanup for 0.7.0, 0.7.1 and 0.8.1: step F below.
+
+**First, check the worktree still has its live settings.** Steps B and C need them:
+
+```
+! ls ~/tetsuapps/VehicleComparo-ostiarch/.env.local ~/tetsuapps/MapsInteractiveFun-ostiarch/.env.local
+```
+
+*What this does:* lists the two files by name only. It never shows what is inside.
+*What to look for:* both paths printed back. Boswell checked on 13 Dec 2026, and both were there. If either says "No such file or directory", stop and tell Boswell: step E has run, and step B needs the folder that still holds `FOUNDATION_MIGRATE_DATABASE_URL` (most likely `~/tetsuapps/VehicleComparo`). Name the folder you find; don't guess.
+
+**The order at a glance:**
+
+| Step | What happens | Where |
+|---|---|---|
+| 0 | Rehearse on scratch | the foundation |
+| A | Check the release, then publish its tag only | the foundation |
+| B | Apply 0011, as the foundation's own login | VehicleComparo's worktree |
+| C | Both preflights, all green | both worktrees |
+| D | Push `main`: Ostiarch redeploys | the foundation |
+| E | Check by hand | the browser |
+| F | Delete the worktrees' live settings (0.7.1's step E: the cleanup for 0.7.0, 0.7.1 and 0.8.1) | both worktrees |
+
+**Why the database goes first (B before D):** the new Ostiarch calls 0011's new kinds of change and its new read (`ostiarch_requests`), and reads My account's new request keys. Applying 0011 before pushing `main` means the new Ostiarch never runs against the old database. The old Ostiarch (0.8.0) works fine on the new database in between: it calls none of the new kinds, and it ignores the new keys.
+
+### 0. Rehearse
+
+```
+! cd ~/tetsuapps/tekkster-foundation && git checkout --detach ostiarch-0.8.1 && npm run test:scratch
+```
+
+*What this does:* puts the foundation's main folder (where the scratch address lives) on 0.8.1's last commit, without a branch. Then it builds a whole database on scratch, plays every migration up to 0011 in live's order, runs every check, and undoes everything.
+*What to look for:* `SCRATCH TESTS PASS`. A red cross outside a line that says `sabotage` means stop.
+*Undo:* none needed. Nothing was saved. The folder stays on that commit until step D moves it to `main`.
+
+### A. Check the release, then publish its tag only
+
+```
+! cd ~/tetsuapps/tekkster-foundation-0.8.0 && npm run release:check
+```
+
+Then, **with your go**:
+
+```
+cd ~/tetsuapps/tekkster-foundation && git tag v0.8.1 ostiarch-0.8.1 && git push origin v0.8.1
+```
+
+*What this does:* checks the release, names the branch's last commit `v0.8.1`, and sends only that name to GitHub (a public repository). `main` does not move yet, so Vercel builds nothing: Ostiarch stays as it is until step D.
+*What to look for:* `RELEASE CHECK PASS — ready to tag v0.8.1`; the push lists `v0.8.1` only.
+*Undo:* a pushed tag is never moved: a fix would be 0.8.2.
+
+### B. Apply 0011, as the foundation's own login
+
+This changes the live database. **With your go:**
+
+```
+! cd ~/tetsuapps/VehicleComparo-ostiarch && npm install --no-save github:tetsupandoblox/tekkster-foundation#v0.8.1 && npm run db:foundation -- --until 0011_leave_and_requests.sql
+```
+
+*What this does:* puts 0.8.1 into VehicleComparo's worktree for this one command, without changing its `package.json` (`--no-save`). Then it applies 0011, logged in as `foundation_deploy` (from `FOUNDATION_MIGRATE_DATABASE_URL`), and records 0.8.1 as the database's foundation version. Only one file waits, so `--until` is not strictly needed; naming it keeps the step exact.
+*What to look for:* `✅ applied` for `0011_leave_and_requests.sql`, then `Done: 1 applied now, …`.
+*Then put the worktree back on its own pin:*
+
+```
+! cd ~/tetsuapps/VehicleComparo-ostiarch && npm install
+```
+
+The app stays pinned to `#v0.7.0`. That is fine: an app works with a newer foundation database.
+*Undo:* none in one line. 0011 only adds: two new locked tables, new rules, five new kinds and one new read; every existing kind works exactly as before. If something must go back, stop and tell Boswell; a new migration would be written and rehearsed.
+
+### C. Both preflights, all green
+
+```
+! cd ~/tetsuapps/VehicleComparo-ostiarch && npm run preflight
+! cd ~/tetsuapps/MapsInteractiveFun-ostiarch && npm run preflight
+```
+
+*What this does:* each app's read-only live checks. Nothing is saved.
+*What to look for:* every line green. The foundation version line says the database (`0.8.1`) is at least the app's (`0.7.0`). (Not verified on live yet: scratch shows it green.)
+*Undo:* none needed.
+
+### D. Push `main`: Ostiarch redeploys
+
+**With your go:**
+
+```
+cd ~/tetsuapps/tekkster-foundation && git checkout main && git merge --ff-only ostiarch-0.8.1 && git push origin main
+```
+
+*What this does:* puts the foundation's main folder back on `main`, moves `main` to the release, and sends it to GitHub. Ostiarch's Vercel project, `tekkster-foundation` (Root Directory `ostiarch`), builds from `main`, so this push starts its new build.
+*What to look for:* the push lists `main`; the Vercel build says "Ready".
+*Undo:* in Vercel, "Promote" the previous deployment. The database keeps 0011, which the old Ostiarch also works with.
+
+### E. Check by hand after 0.8.1 goes live
+
+*What this does:* plays the spec's §9 story on live, by hand, with made-up test accounts. Each click below is a real, logged change, as any guest's would be.
+*What to look for:* each bullet below, as written.
+*Undo:* each check undoes itself: the test account leaves Palimpath, and the hand-over is handed back. The Log keeps every line, as it does for every change.
+
+No test or gate could run these: they need a real browser, real sign-ins and the live database. The requester is **a made-up test account** (the spec calls it Ted): any made-up guest you give Member in Palimpath for the purpose. A test Admin is another made-up guest, an Admin of Palimpath.
+
+- **Ask, with a note:** as the test account, on My account, click **Request Admin rights** for Palimpath, write a short note, and send it. The row now says "Admin requested on …: waiting", with **Cancel request**.
+- **The owner sees it:** as yourself, the tab reads **People & Roles (1)**, and the request is at the top of People & Roles, with the note, as plain text.
+- **Abstain, then approve:**
+  - as the test Admin, click **Abstain**. Their row then says "You abstained";
+  - as yourself, the row says "… abstained", naming the test Admin. You have no Abstain button: you are the final stop. Click **Approve**.
+  - If you were the last one left who could decide, you would see **It's on you**, with only Approve and Decline.
+- **The requester sees the answer:** the test account's My account says "Admin request approved on …", and the role is Admin.
+- **The Log tells the story,** one line each: asked (", with a note"), abstained, approved. The note's words are never in the Log.
+- **The Log shows Pacific time:** the "When" column is in your own (the viewer's) time zone, Pacific for you. A line written just now shows your own clock time, with your zone's short name, not UTC.
+- **Leave this app:** as the test account, on My account, click **Leave this app** for Palimpath, then confirm. Palimpath leaves their list; the Log says "left Palimpath". They come back only when someone who manages people there adds them again.
+- **Hand over, and back:** on App settings for a test app you own, use the **Hand over** box to hand it to a test account, then confirm. You become its Admin. Then, as the test account, hand it back. App settings shows **no Hand over box for Ostiarch**.
+- **An App owner on My account** reads "To step down, hand the app over first (App settings)", and "App settings" opens that app's settings.
+
+If anything looks wrong, tell Boswell. Rolling back Ostiarch is step D's undo.
+
+### F. Delete the worktrees' live settings
+
+This is 0.7.1's step E, still pending, moved here so 0.8.1's steps B and C could use the files. It is the one cleanup for 0.7.0, 0.7.1 and 0.8.1. Only once B to E are done and both live sites look right:
+
+```
+! rm ~/tetsuapps/VehicleComparo-ostiarch/.env.local
+! rm ~/tetsuapps/MapsInteractiveFun-ostiarch/.env.local
+```
+
+*What this does:* removes the second copy of each app's live database addresses and deploy logins. Nothing is lost: the originals stay in `~/tetsuapps/VehicleComparo` and `~/tetsuapps/MapsInteractiveFun`.
+*What to look for:* no output. A later `ls` of either path says "No such file or directory".
+*Undo:* **this cannot be undone,** except by copying the file again from those folders.
 
 ## If something says no
 

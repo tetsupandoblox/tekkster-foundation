@@ -1,6 +1,6 @@
 # Ostiarch — the foundation's own door: who may use which app, and how
 
-**Status:** design, written 11 Dec 2026 from a brainstorm with the owner. Not built.
+**Status:** design, written 11 Dec 2026 from a brainstorm with the owner. Phase 1 (0.7.0) went live on 13 Dec 2026, and 0.7.1, 0.7.2 and 0.8.0 the same day. 0.8.1 (leave one app, request Admin rights, hand over: §5.11) is built and not yet released.
 **Extends:** [`design.md`](design.md) §7 (identity), §8 (access), §15.3 (roles per app). Where this document and those sections differ, this one wins, and the difference is named.
 **Name:** *Ostiarch* = *ostiary* (an old word for doorkeeper) + *-arch* (ruler): "ruler of the doors". Chosen by the owner, the same way as Palimpath (palimpsest + path). It lives at `ostiarch.tekkster.works`.
 
@@ -141,6 +141,7 @@ Each app's Rules tab may raise it to "everyone" (§5.5).
 - **The Ostiarch column** (the foundation app, renamed Ostiarch in 0.7.1; its id stays `foundation`): someone with no role of their own there who is Admin or App owner of another app shows a grey, italic "Member · via Palimpath Admin" (the owner, 13 Dec 2026), naming the real role there ("via VehicleComparo App owner"). It is shown, never stored: clicking still opens the normal panel to give a real role.
 - **Clicking a square** opens a panel for *that person in that app*: their role, their grants, their groups, and that square's history.
 - **An Admin sees only their apps' columns,** and only people who have something in those apps.
+- **The Requests block** (0.8.1, §5.11) sits above the grid: one highlighted row per waiting request you could decide, with the requester, the app, the note (as plain text), when they asked and who abstained, and Approve / Decline / Abstain on the right (or "It's on you"). The tab shows how many you have: "People & Roles (2)".
 
 ### 5.3 The Apps & their roles tab (since 0.8.0: the App settings tab, at /settings)
 - Before 0.8.0 this was called "Apps" ("Apps & their roles"); the name Apps now belongs to the launch pad at `/`.
@@ -149,6 +150,7 @@ Each app's Rules tab may raise it to "everyone" (§5.5).
 - The app's **parts** are listed: the things grants can point at, such as Sales pages, HR reports or Price lists. Each app declares its own parts.
 - **+ Add an app** (platform owner only). §6.1 covers what that does and doesn't do.
 - **The app's address** (0.7.1): the platform owner and that app's App owner see an address box and Save; everyone else sees it read-only (§6.5, `set_app_address`). My account's **Your apps** turned each address into an "Open … ↗" button, and a **Your apps** tab opened that list. (0.8.0: the launch pad is now the **Apps** tab at `/`, and this screen is called **App settings** at `/settings`; My account shows "Your place in each app".)
+- **Hand over** (0.8.1, §5.11): the App owner and the platform owner see a Hand over box: a list of the app's people, then a confirm. There is no Hand over box for Ostiarch itself.
 
 ### 5.4 Groups tab
 - A group is a named set of people who get the same access together: roles in some apps, plus grants.
@@ -163,6 +165,7 @@ Each app's Rules tab may raise it to "everyone" (§5.5).
 
 ### 5.6 Log tab
 - Every change: when, who did it, what changed, which person, which app.
+- **"When" is in the viewer's own time zone,** with the zone's short name (0.8.1, the owner, 13 Dec 2026: Pacific, for him). So is the date filter. Until 0.8.1 it was UTC.
 - Sortable and filterable. An Admin sees their apps' lines.
 - **Append-only:** nobody can edit or delete a line through Ostiarch or any app, the platform owner included.
 - **Tamper-evident too** (Boswell's call):
@@ -177,7 +180,9 @@ Each app's Rules tab may raise it to "everyone" (§5.5).
   - **the authenticator-app switch;**
   - **their place in each app** (0.8.0): one row per app, with their role.
     - An Admin may **Step down to Member** there. It asks first, goes through the one change path for their own id only, and is logged.
-    - An App owner is told the app has to be handed over first, and that for now the platform owner does that.
+    - **Leave this app** (0.8.1): removes your own role in that one app, after a confirm. You stay on the guest list. An App owner hands the app over first. An Ostiarch Admin may leave Ostiarch; the platform owner can't.
+    - **Request Admin rights** (0.8.1): for a role ranked below Admin, with an optional note. The row then shows the request's state: "Admin requested on {date}: waiting" with **Cancel request**, then "approved" or "declined … (you can ask again from {date})".
+    - An App owner reads "To step down, hand the app over first (App settings)", and the link opens that app's settings. (In 0.8.0 it said the platform owner did that, because no screen offered a hand-over yet.)
   - **"Leave the guest list"** (the existing former-guest tombstone, design.md §7.6). It goes through the one change path (kind `leave`, the caller only) and is logged. History keeps the name as "Jane Doe (left)". An App owner hands the app over first. (Was "delete my account" until 12 Dec 2026, when the owner named it.)
 
 ### 5.8 Each app checks its own door
@@ -212,6 +217,18 @@ Each app's Rules tab may raise it to "everyone" (§5.5).
   - the change path and the log are written to take "kinds" of change, settings included.
   - Nothing else is built.
 - **When it's built:** VehicleComparo's existing cap moves into it first, as the proof, with the database refusing anyone without `set_ai_cap`.
+
+### 5.11 Leave one app, request Admin rights, hand over (0.8.1; the owner, 13 Dec 2026)
+The full design is [the 0.8.1 spec](superpowers/specs/2026-12-13-ostiarch-0.8.1-leave-requests-handover-design.md). What the owner decided, in plain words:
+- **Who decides a request:** everyone who could give that person the Admin role directly today (`set_role`'s own rules), the App owner and the platform owner. They all see it from the start. The requester never decides their own.
+- **Abstain** (the owner's word, chosen over "forward" and "step aside"): a decider steps out, visibly, and for good. The last person left who could decide can't: they see **"It's on you"**. Passing the buck becomes quick and visible, so people either decide or get out of the way.
+- **The platform owner is the final stop:** they never abstain, so someone can always decide, even if every Admin leaves.
+- **Ostiarch itself is never handed over or requested.** Its Admin is a platform-level role, appointed directly, and handing it over would hand over being the platform owner. If that is ever needed, it is done by hand, with the owner. This holds on every install.
+- **The note is kept with the request,** for audits ("who asked, why, who approved"). Only the requester, the deciders and the platform owner can read it. The Log line carries only the note's SHA-256 fingerprint, never its words. How long notes are kept is set later, by the compliance pack's "kept for" rules.
+- **The database alone judges a note's characters** (option A). Ostiarch checks only the length (280 characters), and shows the database's own words for anything else. One copy of a security rule can't drift from another.
+- **Times are in the viewer's own zone, everywhere,** the Log included: Pacific, for the owner. Never UTC days, which read a day off near midnight.
+- **"Cancel request"** is the waiting request's button, so it is never mixed up with a form's Cancel.
+- **One waiting request per person per app,** and after a decline you may ask again 7 days later, to the minute.
 
 ---
 
@@ -280,6 +297,19 @@ Each app's Rules tab may raise it to "everyone" (§5.5).
 - Today it checks `can()`, applies the change at once, and logs it.
 - **This single path is what makes approvals (§9) an addition later.** A role marked "needs approval" would queue its requests instead.
 - **Setting an app's address (`set_app_address`, foundation 0.7.1, the owner's go-live ask of 13 Dec 2026).** `request_change('set_app_address', app, {address})`. Only the platform owner or that app's own App owner may: not an Admin, whatever their role is ticked with, because the address decides where everyone's launch button goes. Who may is asked before the app is looked up, so a refusal leaks nothing about other apps. An unknown or retired app is refused. The address is trimmed, and empty clears it. Otherwise: `https://` and a site name, or `http://localhost:<port>` / `http://127.0.0.1:<port>` on the laptop; at most 300 characters; only printable ASCII (no spaces, no accented, look-alike or invisible characters); no backslash or `@`; port 1 to 65535. Locale-free: ASCII ranges only. The same address again is refused as "nothing to change" and not logged. One log line, detail `{address, from_address}`. The rule lives in `foundation.app_address_problem` (migration 0010); Ostiarch's `safeLink` applies the same rule, held to it by one shared table of cases (`ostiarch/lib/address-cases.ts`), checked in npm test and against the database in the scratch suite.
+- **Requests, leaving one app, and the reads that show them (foundation 0.8.1, migration 0011; §5.11).** Two new locked tables: `foundation.role_requests` (one waiting request per person and app, a unique rule in the database) and `foundation.request_abstentions`. Row rules on and forced, no rights for anyone, reached only through the change path and two definer reads. Five new kinds, each one log line:
+  - `request_role {role, note}`: only `admin`, never for `foundation`; a current guest ranked below Admin in an active app where they have a square. The note: trimmed of plain spaces, at most 280 characters, one line, no control characters or direction marks (`foundation.request_note_problem`, the one judge). The note stays with the request; the line carries `note_sha256`.
+  - `cancel_request {request}`: the requester takes back their own waiting request.
+  - `leave_app {}`: the caller removes their own role in one app (not its App owner). Their waiting request there ends as cancelled.
+  - `decide_request {request, decision}`: approve or decline. Approve gives the role through `set_role`'s exact rules, and its one line holds the role change; there is no second `set_role` line.
+  - `abstain_request {request}`: never the platform owner, never the last decider left.
+  - **One rule each, asked by both the checks and the reads,** so a screen and a refusal can't disagree: `may_decide` (who decides, held to `set_role`'s rules), `deciders_left`, `abstain_problem`, `request_problem` (may the caller ask now), `request_still_needed` (has their place changed since they asked: then the request reads "no longer needed"), and `take_request` (find by id and app, lock it, refuse one already answered or no longer needed). The first answer wins: each takes the request row `for update`, after `request_change`'s lock.
+  - **The reads:** `public.ostiarch_requests()` (new: the waiting requests the caller could decide, with who abstained, `on_you` and `may_abstain`) and `my_account()` (re-created, with each app's `request` and `may_request`). Hand over adds no database rule: it is 0008's `transfer_app_owner`.
+- **Dates and times (0.8.1; the owner, 13 Dec 2026).** Never UTC days.
+  - **The 7 days after a decline are exact time from the decision:** `decided_at + interval '7 days'`, compared as instants with `now()`, never rounded to days.
+  - **The database** stores and returns `timestamptz` only.
+  - **Its refusal words name UTC explicitly,** to the minute, through one helper, `foundation.when_words` (e.g. "13 Dec 2026, 14:05 UTC"): the database can't know the reader's zone, so it names its own.
+  - **Screens show times in the viewer's own zone,** formatted in the browser by one component, `<When>` (`ostiarch/components/When.tsx`, with `ostiarch/lib/when.ts`). A time with no zone label shows a neutral placeholder until the browser's zone is known, never a UTC day first.
 
 ### 6.6 Deploying Ostiarch
 - A separate Vercel project (named `tekkster-foundation`, after the repository it builds from), with its root directory set to `ostiarch/`, at `ostiarch.tekkster.works`. It shares the cookie and the sign-up hook.
@@ -363,7 +393,7 @@ Four requests the owner added after phase 1 was built. All four sit in step 7 ("
 |---|---|
 | **Janice:** a developer who owns and builds their own app here | apps are rows (§6.1); every power is per app; there's one platform owner above all; each app already has its own walled database area and login. Still to come: handing a developer their app's deploy login, a developer sign-up, and code deployment. |
 | **Restricted admins** (firewall-style: some settings, not others) | admin powers are ordinary capabilities, so a restricted admin is a role with fewer ✔s. No new code. |
-| **Approvals:** changes that wait for a yes | one change path (§6.5); a role flag "needs approval" plus a queue screen. For SlowLifeBuilder, the owner's long-held game idea, where admins of different parts of a game matter. |
+| **Approvals:** changes that wait for a yes | one change path (§6.5); a role flag "needs approval" plus a queue screen. 0.8.1's requests (§5.11) are the first such queue, for one role: Admin. For SlowLifeBuilder, the owner's long-held game idea, where admins of different parts of a game matter. |
 | **Outside apps asking Ostiarch**, e.g. a friend's game | `can()` is the only question-asker (§6.3), so an outside API wraps it. |
 | **Each app's settings**, starting with VehicleComparo's AI spending cap | the declaration file's `settings` section and a change path that takes kinds of change, both reserved in phase 1 (§5.10). |
 | **Person-first and App-first views** | same facts, other views (§4.2). |
