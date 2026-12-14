@@ -132,6 +132,7 @@ test('your own square offers only lower roles (and the one you hold), never Remo
   assert.deepEqual(a.offered.map((r) => r.role), ['admin', 'member']);
   assert.equal(a.canRemove, false);
   assert.match(a.note ?? '', /step yourself down/);
+  assert.match(a.note ?? '', /"Leave this app" on My account/);
   assert.match(a.note ?? '', /Leave the guest list/);
 });
 

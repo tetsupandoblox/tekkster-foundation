@@ -901,11 +901,19 @@ cd ~/tetsuapps/tekkster-foundation && git checkout main && git merge --ff-only o
 
 No test or gate could run these: they need a real browser, real sign-ins and the live database. The requester is **a made-up test account** (the spec calls it Ted). A test Admin is another made-up guest.
 
-- **Set up, with your go:** on People & Roles, give the test account **Member** in Palimpath, and the test Admin **Admin** in Palimpath.
-- **Ask, with a note, with your go:** as the test account, on My account, click **Request Admin rights** for Palimpath, write a short note, and send it. The row now says "Admin requested on …: waiting", with **Cancel request**.
+- **First, look for other deciders (look only, nothing changes):** on People & Roles, find anyone else who is **Admin** or **App owner** of Palimpath, or holds a role there that can manage people (manage_people).
+  - Every one of them can decide the test request. So they will see it, with its note, and a "(1)" on their tab, while these checks run.
+  - So the note must be harmless. Write, for example, "Test request, please ignore".
+  - If there are any, don't ask them to abstain: Abstain is a real, permanent Log line under their name. Skip the "It's on you" bullet below, and simply **Approve**, with your go. The "… abstained" line, naming the test Admin, is still checked.
+  - If there are none, run every bullet as written.
+- **Set up, with your go:** these checks assume both made-up accounts are already on the guest list, and hold no role in any app.
+  - If either already holds a role anywhere, stop and tell Boswell: the checks below would read differently.
+  - On People & Roles, give the test account **Member** in Palimpath, and the test Admin **Admin** in Palimpath.
+  - If either isn't on the guest list yet, use **+ Whitelist** instead: its email, app **Palimpath**, and the role just named. That one change adds it to the guest list and gives the role.
+- **Ask, with a note, with your go:** as the test account, on My account, click **Request Admin rights** for Palimpath, write a harmless note ("Test request, please ignore"), and send it. The row now says "Admin requested on …: waiting", with **Cancel request**.
 - **The owner sees it:** as yourself, the tab reads **People & Roles (1)**, and the request is at the top of People & Roles, with the note, as plain text. You have no Abstain button: you are the final stop.
 - **Abstain, with your go:** as the test Admin, click **Abstain**. Their row then says "You abstained".
-- **It's on you, then approve, with your go:** as yourself, the row now says "… abstained", naming the test Admin. The test Admin was the only other person who could decide (if Palimpath has another Admin, they show here too, and must abstain before this), so you are the last one left: you see **It's on you**, with only **Approve** and **Decline**. Click **Approve**.
+- **It's on you, then approve, with your go:** as yourself, the row now says "… abstained", naming the test Admin. The test Admin was the only other person who could decide, so you are the last one left: you see **It's on you**, with only **Approve** and **Decline**. Click **Approve**. (If the first bullet found other deciders, you won't see "It's on you", and that is correct: skip it and just click **Approve**.)
 - **The requester sees the answer:** the test account's My account says "Admin request approved on …", and their role in Palimpath is Admin.
 - **The Log tells the story,** one line each: asked (", with a note"), abstained, approved. The note's words are never in the Log.
 - **The Log shows Pacific time:** the "When" column is in your own (the viewer's) time zone, Pacific for you. A line written just now shows your own clock time, with your zone's short name, not UTC.

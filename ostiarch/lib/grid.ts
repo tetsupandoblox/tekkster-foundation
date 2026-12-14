@@ -84,7 +84,7 @@ export function isMe(rowEmail: string | null, myEmail: string | null): boolean {
 // What a square's panel offers. A convenience only: the database checks every change and says why if it refuses.
 // Anyone else's square: every role but App owner (that is handed over, never set here), and Remove.
 // Your own square (the owner's Ruling NN, 12 Dec): only roles ranked below the one you hold (plus that one, so the picker
-// shows where you are), never Remove (leaving is "Leave the guest list"), and nothing at all for an App owner, who hands
+// shows where you are), never Remove (leaving is on My account: "Leave this app" for one app, 0.8.1, or "Leave the guest list" for every app), and nothing at all for an App owner, who hands
 // the app over instead (from App settings; in Ostiarch itself, by hand: appId says which). With no square of your own, nothing: nobody gives themselves a role.
 export type RoleChoice = { role: string; label: string };
 export function squareChoices(roles: RoleChoice[], current: Square | undefined, mine: boolean, appRanks: Record<string, number>, appId: string):
@@ -99,7 +99,7 @@ export function squareChoices(roles: RoleChoice[], current: Square | undefined, 
   }
   const mineRank = appRanks[current.role] ?? 0;
   const lower = (r: RoleChoice) => r.role !== current.role && r.role !== 'app_owner' && (appRanks[r.role] ?? 0) < mineRank;
-  const leave = 'To leave every app, use "Leave the guest list" on My account.';
+  const leave = 'To leave just this app, use "Leave this app" on My account; to leave every app, "Leave the guest list".';
   return roles.some(lower)
     ? { offered: roles.filter((r) => r.role === current.role || lower(r)), canRemove: false, note: `This is your own role. You can only step yourself down, to a lower role. ${leave}` }
     : { offered: here, canRemove: false, note: `This is your own role, and there is no lower role to step down to here. ${leave}` };
