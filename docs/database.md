@@ -777,6 +777,8 @@ If anything looks wrong, tell Boswell. Rolling back is step C's undo.
 
 ## Ostiarch 0.8.1: going live
 
+**Live on 14 Dec 2026** (tag `v0.8.1`, main `febe778`). Steps 0 and A–E have run. Step F, the worktree cleanup, is still to do. On the way, both apps had to move to `#v0.8.1` first: their checks on v0.7.0 didn't know 0011's new public read.
+
 **What this is:** 0.8.1 lets a guest do three new things.
 - **Leave this app:** remove your own role in one app, from My account. An App owner hands the app over first.
 - **Request Admin rights:** ask to be an app's Admin, with an optional short note. The people who could give that role directly see it at the top of People & Roles, and the tab shows a count. Each one may Approve, Decline or Abstain. The platform owner is the final stop.
