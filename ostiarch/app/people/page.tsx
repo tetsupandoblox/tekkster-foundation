@@ -22,13 +22,15 @@ export default async function PeoplePage() {
     appList.forEach((a, i) => {
       ranks[a.id] = Object.fromEntries(roleLists[i].map((r) => [r.role, r.rank]));
       const seen = new Set<string>();
-      rolesByApp[a.id] = roleLists[i].flatMap((r) => (seen.has(r.role) ? [] : (seen.add(r.role), [{ role: r.role, label: r.label }])));
+      // powers: the role holds some capability other than use; in Ostiarch itself only the platform owner is offered those.
+      const powers = new Set(roleLists[i].filter((r) => r.granted && r.capability !== "use").map((r) => r.role));
+      rolesByApp[a.id] = roleLists[i].flatMap((r) => (seen.has(r.role) ? [] : (seen.add(r.role), [{ role: r.role, label: r.label, powers: powers.has(r.role) }])));
     });
     return (
       <main className="wide">
         <h1>People &amp; Roles</h1>
         {waiting === null ? <p className="error">Could not load the requests.</p> : <RequestsBlock rows={waiting} />}
-        <PeopleGrid rows={toGridRows(raw)} apps={appList.map((a) => ({ id: a.id, name: a.name }))} rolesByApp={rolesByApp} ranks={ranks} myEmail={me?.email ?? null} />
+        <PeopleGrid rows={toGridRows(raw)} apps={appList.map((a) => ({ id: a.id, name: a.name }))} rolesByApp={rolesByApp} ranks={ranks} myEmail={me?.email ?? null} isPlatformOwner={me?.is_platform_owner === true} />
       </main>
     );
   } catch (e) {

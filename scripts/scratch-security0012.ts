@@ -13,11 +13,14 @@
 //      the end of its transaction, no other key stands in for it, strangers are refused before it, and only the log's
 //      owner may lock the log. Real waiting needs a committed table, so it runs after the suite's transaction
 //      (changeLockWaitsOnScratch, below).
+//   5. Who may give power in Ostiarch (0012's section 4): in the platform's own app (foundation), only the platform owner
+//      gives someone else a role with any capability beyond use (by whitelist or set_role), or ticks a capability on. An
+//      Ostiarch Admin still adds Members, steps themselves down and takes roles away; in an ordinary app nothing changes.
 // Made-up people only, with .invalid addresses built at run time.
 // SUNSET(leaving-supabase): the server is Supabase's service_role; visitors are anon and authenticated (register entry 6).
 import { readFileSync } from 'node:fs';
 import pg from 'pg';
-import { describeDbError, handoverSql, loadOwnership, openScratch } from '../src/db/index';
+import { addMadeUpSignIn, describeDbError, handoverSql, loadOwnership, openScratch } from '../src/db/index';
 import { appCodeLines, checkFoundationIdentity } from '../src/checks/index';
 import { standIns } from './scratch-roles';
 
@@ -120,6 +123,12 @@ export async function security0012(db: pg.Client, expect: Expect, ctx: { ownerSu
     try { await changeLock(db, E, ctx); }
     catch (e) { E(`4. the change path's lock (${describeDbError(e)})`, false); }
     finally { await db.query('rollback to savepoint s4'); await db.query('reset role'); }
+
+    // ── 5. Who may give power in Ostiarch (0012's section 4) ─────────────────────────────────────────────────────
+    await db.query('savepoint s5');
+    try { await ostiarchPowers(db, E, ctx); }
+    catch (e) { E(`5. who may give power in Ostiarch (${describeDbError(e)})`, false); }
+    finally { await db.query('rollback to savepoint s5'); await db.query('reset role'); }
   } catch (e) {
     expect(`security0012 (${describeDbError(e)})`, false);
   } finally {
@@ -610,6 +619,178 @@ async function changeLock(db: pg.Client, E: Expect, ctx: { ownerSub: string; own
     [['foundation.take_change_lock()', 'foundation.request_change(text,text,jsonb)', 'foundation.log_change(text,text,uuid,jsonb)', 'foundation.apply_declare(text,jsonb)'],
       ['public', 'anon', 'authenticated', 'service_role', 'vehiclecomparo_owner', 'palimpath_owner']])).rows.map((x) => x.c as string);
   E(`4. nobody but their owner may call take_change_lock, request_change, log_change or apply_declare (${callers.join(', ') || 'none'})`, callers.length === 0);
+}
+
+// ── Section 5: who may give power in Ostiarch (0012's section 4) ───────────────────────────────────────────────────────
+// put_square: in foundation, a role holding any capability other than use goes to someone else only from the platform owner.
+// apply_role_capability: in foundation, ticking a capability on is the platform owner's alone. Each test below names the
+// line of 0012 it reads, so the sabotage lines switch that one test off (rolled back) and watch the refusal go.
+export const ONLY_OWNER_GIVES = 'Not allowed: only the platform owner can give someone a role with powers in Ostiarch.';
+export const ONLY_OWNER_TICKS = 'Not allowed: only the platform owner can tick a capability on for a role in Ostiarch.';
+const SQUARE_TEST = "coalesce(p_app = 'foundation', false) and p_role is not null";
+const TICK_TEST = "coalesce(p_app = 'foundation', false) and (p_detail -> 'on') = 'true'::jsonb";
+type Who = { sub: string; email: string; id: string };
+type Reply = { id?: string; code?: string; message?: string };
+
+async function ostiarchPowers(db: pg.Client, E: Expect, ctx: { ownerSub: string; ownerEmail: string }): Promise<void> {
+  const at = (local: string) => [local, 'example.invalid'].join('@'); // built at run time: no address in this file
+  const one = async (sql: string, params: unknown[] = []) => (await db.query(sql, params)).rows[0] as Record<string, unknown>;
+  const idOf = async (email: string) => (await one('select id from foundation.members where email = $1 and left_at is null', [email]))?.id as string;
+  const person = async (local: string, name: string): Promise<Who> => {
+    const sub = await addMadeUpSignIn(db, at(local));
+    await db.query('insert into public.members (email, name) values ($1, $2)', [at(local), name]);
+    return { sub, email: at(local), id: await idOf(at(local)) };
+  };
+  const logCount = async () => Number((await one('select count(*) as n from foundation.change_log')).n);
+  const roleOf = async (who: Who, app: string) => ((await one('select role from foundation.role_assignments where member_id = $1 and app = $2', [who.id, app]))?.role ?? null) as string | null;
+  const ticked = async (role: string, cap: string) => Number((await one(`select count(*) as n from foundation.role_capabilities where app = 'foundation' and role = $1 and capability = $2`, [role, cap])).n) === 1;
+
+  // The cast, set as master. Jane Doe is an Ostiarch Admin (and VehicleComparo's Admin); her Admin role in Ostiarch is also
+  // ticked with manage_roles. Joan Anderson is a second Ostiarch Admin. John Smith and Jim Brown are Members of
+  // VehicleComparo. Two of Ostiarch's own roles are added: Helper (rank 20: use, manage_people) and Reader (rank 15: use only).
+  const owner: Who = { sub: ctx.ownerSub, email: ctx.ownerEmail, id: await idOf(ctx.ownerEmail) };
+  const jane = await person('s5.jane.doe', 'Jane Doe');
+  const joan = await person('s5.joan.anderson', 'Joan Anderson');
+  const john = await person('s5.john.smith', 'John Smith');
+  const jim = await person('s5.jim.brown', 'Jim Brown');
+  await db.query(`insert into foundation.roles (app, role, label, rank) values ('foundation', 'helper', 'Helper', 20), ('foundation', 'reader', 'Reader', 15)`);
+  await db.query(`insert into foundation.role_capabilities (app, role, capability) values ('foundation', 'helper', 'use'), ('foundation', 'helper', 'manage_people'),
+    ('foundation', 'reader', 'use'), ('foundation', 'admin', 'manage_roles')`);
+  await db.query(`insert into foundation.role_assignments (member_id, app, role) values ($1, 'foundation', 'admin'), ($1, 'vehiclecomparo', 'admin'),
+    ($2, 'foundation', 'admin'), ($3, 'vehiclecomparo', 'member'), ($4, 'vehiclecomparo', 'member')`, [jane.id, joan.id, john.id, jim.id]);
+
+  // A change asked for as a signed-in guest, in the suites' shape. Kept if accepted, with the log's growth; the code and
+  // words if refused (and nothing of it kept).
+  const act = async (who: Who, kind: string, app: string, detail: unknown): Promise<Reply & { logged: number }> => {
+    const before = await logCount();
+    await db.query('savepoint s5_act');
+    try {
+      await db.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify({ sub: who.sub, email: who.email })]);
+      await db.query('set local role authenticated');
+      const id = String((await one('select public.request_change($1, $2, $3::jsonb) as id', [kind, app, JSON.stringify(detail)])).id);
+      await db.query('reset role');
+      await db.query("select set_config('request.jwt.claims', '', true)");
+      await db.query('release savepoint s5_act');
+      return { id, logged: (await logCount()) - before };
+    } catch (e) {
+      await db.query('rollback to savepoint s5_act');
+      await db.query('reset role');
+      return { code: (e as { code?: string }).code ?? 'none', message: (e as Error).message, logged: (await logCount()) - before };
+    }
+  };
+  const said = (r: Reply & { logged: number }) => r.id ? `accepted, ${r.logged} line(s)` : `${r.code} ${(r.message ?? '').slice(0, 110)}`;
+  // Accepted, and logged exactly once, the line naming the kind and its actor.
+  const once = async (r: Reply & { logged: number }, who: Who, kind: string) => {
+    if (!r.id || r.logged !== 1) return false;
+    const line = await one('select id, actor, kind from foundation.change_log order by id desc limit 1');
+    return String(line.id) === r.id && line.actor === who.id && line.kind === kind;
+  };
+  const refusedWith = (r: Reply & { logged: number }, words: string) => r.code === '42501' && r.message === words && r.logged === 0;
+
+  // What an Ostiarch Admin is refused: giving a role with powers to someone else, by whitelist or set_role, and ticking a
+  // capability on. Each is asked inside a savepoint and rolled back, so the sabotage lines below can ask it again.
+  const ADMIN_TRIES: { name: string; kind: string; detail: () => unknown; words: string }[] = [
+    { name: 'Admin by whitelist', kind: 'whitelist', detail: () => ({ email: at('s5.new.admin'), name: 'Made-up new admin', role: 'admin' }), words: ONLY_OWNER_GIVES },
+    { name: 'Admin by set_role', kind: 'set_role', detail: () => ({ member: john.id, role: 'admin' }), words: ONLY_OWNER_GIVES },
+    { name: 'Helper (holding manage_people) by set_role', kind: 'set_role', detail: () => ({ member: john.id, role: 'helper' }), words: ONLY_OWNER_GIVES },
+    { name: 'Helper (holding manage_people) by whitelist', kind: 'whitelist', detail: () => ({ email: at('s5.new.helper'), name: 'Made-up new helper', role: 'helper' }), words: ONLY_OWNER_GIVES },
+    { name: 'read_log ticked onto Member', kind: 'role_capability', detail: () => ({ role: 'member', capability: 'read_log', on: true }), words: ONLY_OWNER_TICKS },
+    { name: 'manage_people ticked onto Reader', kind: 'role_capability', detail: () => ({ role: 'reader', capability: 'manage_people', on: true }), words: ONLY_OWNER_TICKS },
+  ];
+  const tryAll = async () => {
+    const out: Record<string, Reply & { logged: number }> = {};
+    for (const t of ADMIN_TRIES) {
+      await db.query('savepoint s5_try');
+      try { out[t.name] = await act(jane, t.kind, 'foundation', t.detail()); } finally { await db.query('rollback to savepoint s5_try'); }
+    }
+    return out;
+  };
+
+  // Jane holds manage_people and manage_roles in Ostiarch, so neither of those is what stops her.
+  await db.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify({ sub: jane.sub, email: jane.email })]);
+  const janeCan = await one(`select foundation.can('foundation', 'manage_people') as mp, foundation.can('foundation', 'manage_roles') as mr, foundation.is_platform_owner() as po`);
+  await db.query("select set_config('request.jwt.claims', '', true)");
+  E(`5. setup: Jane, an Ostiarch Admin, holds manage_people (${janeCan.mp}) and manage_roles (${janeCan.mr}) in Ostiarch and is not the platform owner (${janeCan.po})`,
+    janeCan.mp === true && janeCan.mr === true && janeCan.po === false);
+
+  const real = await tryAll();
+  const notRefused = ADMIN_TRIES.filter((t) => !refusedWith(real[t.name], t.words)).map((t) => `${t.name}: ${said(real[t.name])}`);
+  E(`5. an Ostiarch Admin is refused (42501, in the new words, nothing logged) each of: ${ADMIN_TRIES.map((t) => t.name).join('; ')} (${ADMIN_TRIES.length - notRefused.length}/${ADMIN_TRIES.length}${notRefused.length ? `; not refused: ${notRefused.join(' | ')}` : ''})`,
+    notRefused.length === 0);
+  E(`5. after those, John still has no role in Ostiarch (${await roleOf(john, 'foundation')}), and Member and Reader hold no new tick (read_log on Member: ${await ticked('member', 'read_log')}; manage_people on Reader: ${await ticked('reader', 'manage_people')})`,
+    (await roleOf(john, 'foundation')) === null && !(await ticked('member', 'read_log')) && !(await ticked('reader', 'manage_people')));
+
+  // What an Ostiarch Admin still does, each logged once: add a Member, give the use-only Reader, take a peer Admin down
+  // to Member, untick a capability from Helper, and step herself down. (Stepping down last: she is then a Member.)
+  // Each is judged straight after it is asked (once reads the newest log line).
+  const STILL: { name: string; kind: string; detail: unknown; check: () => Promise<boolean> }[] = [
+    { name: 'adds a Member by whitelist', kind: 'whitelist', detail: { email: at('s5.new.member'), name: 'Made-up new member', role: 'member' },
+      check: async () => ((await one(`select r.role from foundation.role_assignments r join foundation.members m on m.id = r.member_id where m.email = $1 and r.app = 'foundation'`, [at('s5.new.member')]))?.role) === 'member' },
+    { name: 'gives the use-only Reader', kind: 'set_role', detail: { member: jim.id, role: 'reader' }, check: async () => (await roleOf(jim, 'foundation')) === 'reader' },
+    { name: 'sets a peer Admin to Member', kind: 'set_role', detail: { member: joan.id, role: 'member' }, check: async () => (await roleOf(joan, 'foundation')) === 'member' },
+    { name: 'unticks manage_people from Helper', kind: 'role_capability', detail: { role: 'helper', capability: 'manage_people', on: false }, check: async () => !(await ticked('helper', 'manage_people')) },
+  ];
+  const stillOut: string[] = [];
+  let stillOk = true;
+  for (const t of STILL) {
+    const r = await act(jane, t.kind, 'foundation', t.detail);
+    const ok = (await once(r, jane, t.kind)) && await t.check();
+    stillOk &&= ok;
+    stillOut.push(`${t.name}: ${said(r)}${ok ? '' : ' (not as expected)'}`);
+  }
+  E(`5. an Ostiarch Admin still does each of these, logged once each (${stillOut.join('; ')})`, stillOk);
+  // Put Helper back as it was, for the platform owner's turn below.
+  await db.query(`insert into foundation.role_capabilities (app, role, capability) values ('foundation', 'helper', 'manage_people')`);
+  const stepDown = await act(jane, 'set_role', 'foundation', { member: jane.id, role: 'member' });
+  E(`5. an Ostiarch Admin still steps herself down to Member (${said(stepDown)}), logged once`,
+    await once(stepDown, jane, 'set_role') && (await roleOf(jane, 'foundation')) === 'member');
+
+  // The platform owner does all of it, each logged once.
+  const OWNER_DOES: { name: string; kind: string; detail: unknown; check: () => Promise<boolean> }[] = [
+    { name: 'Admin by whitelist', kind: 'whitelist', detail: { email: at('s5.owner.admin'), name: 'Made-up owner admin', role: 'admin' },
+      check: async () => ((await one(`select r.role from foundation.role_assignments r join foundation.members m on m.id = r.member_id where m.email = $1 and r.app = 'foundation'`, [at('s5.owner.admin')]))?.role) === 'admin' },
+    { name: 'Admin by set_role', kind: 'set_role', detail: { member: john.id, role: 'admin' }, check: async () => (await roleOf(john, 'foundation')) === 'admin' },
+    { name: 'Helper by set_role', kind: 'set_role', detail: { member: jim.id, role: 'helper' }, check: async () => (await roleOf(jim, 'foundation')) === 'helper' },
+    { name: 'read_log ticked onto Member', kind: 'role_capability', detail: { role: 'member', capability: 'read_log', on: true }, check: () => ticked('member', 'read_log') },
+  ];
+  const ownerOut: string[] = [];
+  let ownerOk = true;
+  for (const t of OWNER_DOES) {
+    const r = await act(owner, t.kind, 'foundation', t.detail);
+    const ok = (await once(r, owner, t.kind)) && await t.check();
+    ownerOk &&= ok;
+    ownerOut.push(`${t.name}: ${said(r)}${ok ? '' : ' (not as expected)'}`);
+  }
+  E(`5. the platform owner gives each of them, logged once each (${ownerOut.join('; ')})`, ownerOk);
+
+  // In an ordinary app nothing changes: an Admin of VehicleComparo still makes a peer Admin there.
+  const peer = await act(jane, 'set_role', 'vehiclecomparo', { member: john.id, role: 'admin' });
+  E(`5. in an ordinary app an Admin still makes a peer Admin (VehicleComparo: ${said(peer)}), logged once`,
+    await once(peer, jane, 'set_role') && (await roleOf(john, 'vehiclecomparo')) === 'admin');
+
+  // Sabotage, each rolled back: switch one test off, put Jane back as an Ostiarch Admin, and ask again. The tries that
+  // test guarded now go through, so the refusal line above would be red.
+  const sabotaged = async (fn: string, test: string) => {
+    await db.query('savepoint s5_sabotage');
+    try {
+      const def = (await one(`select pg_get_functiondef($1::regprocedure) as d`, [fn])).d as string;
+      if (!def.includes(test)) throw new Error(`"${test}" not found in ${fn}`);
+      await db.query(def.replace(test, `false and ${test}`));
+      await db.query(`update foundation.role_assignments set role = 'admin' where member_id = $1 and app = 'foundation'`, [jane.id]);
+      await db.query(`delete from foundation.role_assignments where member_id = $1 and app = 'foundation'`, [john.id]);
+      await db.query(`delete from foundation.role_capabilities where app = 'foundation' and role = 'member' and capability = 'read_log'`);
+      return await tryAll();
+    } finally { await db.query('rollback to savepoint s5_sabotage'); }
+  };
+  const through = (o: Record<string, Reply & { logged: number }>, names: string[]) => names.map((n) => `${n}: ${said(o[n])}`);
+  const GIVES = ADMIN_TRIES.filter((t) => t.words === ONLY_OWNER_GIVES).map((t) => t.name);
+  const TICKS = ADMIN_TRIES.filter((t) => t.words === ONLY_OWNER_TICKS).map((t) => t.name);
+  const noSquare = await sabotaged('foundation.put_square(text,uuid,text,uuid)', SQUARE_TEST);
+  E(`5. sabotage: with put_square's Ostiarch test off, an Ostiarch Admin gives Admin and Helper, by whitelist and set_role, each logged once (${through(noSquare, GIVES).join('; ')})`,
+    GIVES.every((n) => !!noSquare[n].id && noSquare[n].logged === 1));
+  const noTick = await sabotaged('foundation.apply_role_capability(text,jsonb)', TICK_TEST);
+  E(`5. sabotage: with apply_role_capability's Ostiarch test off, an Ostiarch Admin ticks capabilities on, each logged once (${through(noTick, TICKS).join('; ')})`,
+    TICKS.every((n) => !!noTick[n].id && noTick[n].logged === 1));
 }
 
 // ── Real waiting, on two connections of their own (after the suite's transaction) ─────────────────────────────────────

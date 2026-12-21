@@ -5,7 +5,8 @@ import ColumnFilter from "./ColumnFilter";
 import SquarePanel from "./SquarePanel";
 import WhitelistForm from "./WhitelistForm";
 
-export type Role = { role: string; label: string };
+// powers: the role holds some capability other than use (lib/grid.ts, RoleChoice).
+export type Role = { role: string; label: string; powers?: boolean };
 export type AppCol = { id: string; name: string };
 // The platform's own app: its hidden id stays "foundation" (shown as Ostiarch since foundation 0.7.1).
 const PLATFORM_ID = "foundation";
@@ -13,8 +14,9 @@ const PLATFORM_ID = "foundation";
 // People down the side, apps across the top. Sort and filter state lives here, in the page only
 // (nothing goes into the address bar or storage, so no name or email can leak that way).
 // myEmail: the signed-in person's own address (from My account), so their own row's squares open in "step down only" mode.
-export default function PeopleGrid(props: { rows: GridRow[]; apps: AppCol[]; rolesByApp: Record<string, Role[]>; ranks: RoleRanks; myEmail: string | null }) {
-  const { rows, apps, rolesByApp, ranks, myEmail } = props;
+// isPlatformOwner: whether they are the platform owner (also from My account): only they are offered roles with powers in Ostiarch.
+export default function PeopleGrid(props: { rows: GridRow[]; apps: AppCol[]; rolesByApp: Record<string, Role[]>; ranks: RoleRanks; myEmail: string | null; isPlatformOwner: boolean }) {
+  const { rows, apps, rolesByApp, ranks, myEmail, isPlatformOwner } = props;
   const [view, setView] = useState<GridView>({ sort: { column: "name", dir: "asc" }, filters: {} });
   const [picked, setPicked] = useState<{ memberId: string; appId: string } | null>(null);
   const shown = useMemo(() => viewRows(rows, view, ranks), [rows, view, ranks]);
@@ -42,7 +44,7 @@ export default function PeopleGrid(props: { rows: GridRow[]; apps: AppCol[]; rol
   return (
     <>
       <div className="row toolbar">
-        <WhitelistForm apps={apps} rolesByApp={rolesByApp} />
+        <WhitelistForm apps={apps} rolesByApp={rolesByApp} isPlatformOwner={isPlatformOwner} />
         <span className="muted" aria-live="polite">{shown.length} of {rows.length} people</span>
       </div>
       <div className="gridwrap">
@@ -108,7 +110,7 @@ export default function PeopleGrid(props: { rows: GridRow[]; apps: AppCol[]; rol
       </div>
       {panelPerson && panelApp && (
         <SquarePanel key={`${picked.memberId}:${picked.appId}`} person={panelPerson} appId={panelApp.id} appName={panelApp.name}
-          roles={rolesByApp[panelApp.id] ?? []} ranks={ranks[panelApp.id] ?? {}} mine={isMe(panelPerson.email, myEmail)} onClose={closePanel} />
+          roles={rolesByApp[panelApp.id] ?? []} ranks={ranks[panelApp.id] ?? {}} mine={isMe(panelPerson.email, myEmail)} isPlatformOwner={isPlatformOwner} onClose={closePanel} />
       )}
     </>
   );

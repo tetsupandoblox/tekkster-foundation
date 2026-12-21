@@ -5,6 +5,8 @@
 --      the call, with nothing in between.
 --   3. The change path's lock is the log's own: every change locks foundation.change_log in EXCLUSIVE mode to the end of
 --      its transaction (take_change_lock), and only the log's owner may lock it so.
+--   4. In Ostiarch itself (the app foundation), only the platform owner gives someone else a role with powers (any
+--      capability other than use), and only the platform owner ticks a capability on for a role.
 -- 0001-0011 are applied live and never change.
 -- SUNSET(leaving-supabase): the statements name Supabase's API roles anon, authenticated and service_role (register entry 6).
 
@@ -279,3 +281,144 @@ begin
     raise exception 'foundation 0012: nobody but its owner may lock the change log against writers, but these rights on foundation.change_log are still held (given by someone other than the table owner): %. Take them back as whoever gave them, then run this again.', held;
   end if;
 end $check$;
+
+-- ── 4. Who may give power in Ostiarch ──────────────────────────────────────────────────────────────────────
+-- In the platform's own app (foundation, shown as Ostiarch), giving someone else a role with powers, or ticking a
+-- capability on for any role, is the platform owner's alone. A role "with powers" holds some capability other than use,
+-- as its capabilities stand when it is given; a role holding only use is Member-like, and an Ostiarch Admin still gives it.
+-- Unchanged: stepping yourself down, taking a role away, unticking a capability, and every other app.
+-- The platform owner is foundation.is_platform_owner() (0007), as every other rule asks it.
+
+-- put_square (0008's, with one test added, in the branch for someone else's square). One place covers whitelist,
+-- set_role and decide_request: each gives a role through here. Your own square is the other branch, so stepping down is
+-- untouched; taking a role away (p_role null) is not asked.
+create or replace function foundation.put_square(p_app text, p_member uuid, p_role text, p_me uuid)
+returns void language plpgsql set search_path = '' as $$
+declare
+  mine integer := foundation.caller_rank(p_app);
+  now_role text;
+  now_rank integer;
+  new_rank integer;
+  lacking text;
+begin
+  perform foundation.require_current_guest(p_member);
+  if p_me is null then
+    raise exception using errcode = '42501', message = 'Not allowed: only a current guest can change a role.';
+  end if;
+  select r.role, ro.rank into now_role, now_rank
+    from foundation.role_assignments r join foundation.roles ro on ro.app = r.app and ro.role = r.role
+   where r.member_id = p_member and r.app = p_app;
+  if p_role is not null then
+    select ro.rank into new_rank from foundation.roles ro where ro.app = p_app and ro.role = p_role;
+    if new_rank is null then
+      raise exception using errcode = '22023', message = 'There is no role named ' || p_role || ' in ' || p_app || '.';
+    end if;
+  end if;
+  if coalesce(p_member = p_me, false) then
+    -- Your own square: only down.
+    if coalesce(now_role = 'app_owner', false) then
+      raise exception using errcode = '42501',
+        message = 'Not allowed: an App owner can''t step down: hand ' || p_app || ' over to someone else first (transfer_app_owner); you then become its Admin.';
+    end if;
+    if p_role is null then
+      raise exception using errcode = '42501',
+        message = 'Not allowed: you can''t remove your own role in ' || p_app || '. To leave every app, use "Leave the guest list" on My account; to lose only this one, ask someone else with manage_people in ' || p_app || '.';
+    end if;
+    if not coalesce(new_rank < now_rank, false) or coalesce(p_role = 'app_owner', false) then
+      raise exception using errcode = '42501',
+        message = 'Not allowed: you can only step yourself down, to a role ranked below your current one in ' || p_app || '. Raising your own role, or moving to one of the same rank, needs someone else with manage_people there.';
+    end if;
+  else
+    if coalesce(p_role = 'app_owner', false) or coalesce(now_role = 'app_owner', false) then
+      raise exception using errcode = '42501',
+        message = 'Not allowed: the App owner is handed over, never set or taken away (transfer_app_owner, by the App owner of ' || p_app || ' or the platform owner).';
+    end if;
+    if coalesce(new_rank, 0) > mine or coalesce(now_rank, 0) > mine then
+      raise exception using errcode = '42501',
+        message = 'Not allowed: that role is ranked above your own in ' || p_app || ' (manage_people gives and takes roles up to your own rank).';
+    end if;
+    -- In Ostiarch itself, a role with any capability other than use goes to someone else only from the platform owner.
+    if coalesce(p_app = 'foundation', false) and p_role is not null
+       and exists (select 1 from foundation.role_capabilities rc where rc.app = p_app and rc.role = p_role and rc.capability <> 'use')
+       and not coalesce(foundation.is_platform_owner(), false) then
+      raise exception using errcode = '42501',
+        message = 'Not allowed: only the platform owner can give someone a role with powers in Ostiarch.';
+    end if;
+  end if;
+  -- You can't give what you don't have: every capability the new role holds in this app must be one the caller holds.
+  if p_role is not null then
+    select string_agg(rc.capability, ', ' order by rc.capability) into lacking
+      from foundation.role_capabilities rc
+     where rc.app = p_app and rc.role = p_role and not coalesce(foundation.can(p_app, rc.capability), false);
+    if lacking is not null then
+      raise exception using errcode = '42501',
+        message = 'Not allowed: that role has powers you don''t have in ' || p_app || ' (' || lacking || '). You can only give a role whose powers you hold yourself.';
+    end if;
+  end if;
+  if p_role is null then
+    delete from foundation.role_assignments r where r.member_id = p_member and r.app = p_app;
+  else
+    insert into foundation.role_assignments (member_id, app, role, set_at, set_by) values (p_member, p_app, p_role, now(), p_me)
+      on conflict (member_id, app) do update set role = excluded.role, set_at = excluded.set_at, set_by = excluded.set_by;
+  end if;
+end $$;
+
+-- apply_role_capability (0008's, with one test added after the M3 block): in foundation, ticking a capability on needs the
+-- platform owner. Taking one away (on: false) is unchanged.
+create or replace function foundation.apply_role_capability(p_app text, p_detail jsonb)
+returns bigint language plpgsql set search_path = '' as $$
+declare
+  given text;
+  cap text;
+  role_rank integer;
+begin
+  perform foundation.require_capability(p_app, 'manage_roles');
+  perform foundation.require_details('role_capability', p_detail, array['role', 'capability', 'on']);
+  given := p_detail ->> 'role';
+  cap := p_detail ->> 'capability';
+  if jsonb_typeof(p_detail -> 'on') is distinct from 'boolean' then
+    raise exception using errcode = '22023', message = 'role_capability''s "on" is true or false.';
+  end if;
+  select ro.rank into role_rank from foundation.roles ro where ro.app = p_app and ro.role = given;
+  if role_rank is null then
+    raise exception using errcode = '22023', message = 'There is no role named ' || coalesce(given, '(none)') || ' in ' || p_app || '.';
+  end if;
+  if given = 'app_owner' then
+    raise exception using errcode = '42501', message = 'Not allowed: the App owner holds every capability of the app; its row is never changed.';
+  end if;
+  if role_rank >= foundation.caller_rank(p_app) then
+    raise exception using errcode = '42501',
+      message = 'Not allowed: manage_roles changes only roles ranked below your own in ' || p_app || '.';
+  end if;
+  if not exists (select 1 from foundation.capabilities c where c.app = p_app and c.capability = cap) then
+    raise exception using errcode = '22023', message = coalesce(cap, '(none)') || ' is not a registered capability of ' || p_app || '.';
+  end if;
+  -- M3 owner-only powers: begin
+  -- manage_guest_list and manage_apps are the platform's App owner's alone (final review M3). remove_from_guest_list has no
+  -- rank guard, so a role ticked with it could remove peer Admins. Never ticked onto any role; unticking is not asked.
+  if (p_detail -> 'on') = 'true'::jsonb and cap in ('manage_guest_list', 'manage_apps') then
+    raise exception using errcode = '42501',
+      message = 'Not allowed: ' || cap || ' stays the App owner''s; it is never ticked onto another role.';
+  end if;
+  -- M3 owner-only powers: end
+  -- In Ostiarch itself, ticking any capability on, for any role, is the platform owner's alone. Unticking is not asked.
+  if coalesce(p_app = 'foundation', false) and (p_detail -> 'on') = 'true'::jsonb and not coalesce(foundation.is_platform_owner(), false) then
+    raise exception using errcode = '42501',
+      message = 'Not allowed: only the platform owner can tick a capability on for a role in Ostiarch.';
+  end if;
+  if (p_detail -> 'on') = 'true'::jsonb then
+    if not coalesce(foundation.can(p_app, cap), false) then
+      raise exception using errcode = '42501',
+        message = 'Not allowed: you can''t give a role ' || cap || ' in ' || p_app || ', because you don''t hold it yourself.';
+    end if;
+    insert into foundation.role_capabilities (app, role, capability) values (p_app, given, cap) on conflict do nothing;
+  else
+    delete from foundation.role_capabilities rc where rc.app = p_app and rc.role = given and rc.capability = cap;
+  end if;
+  return foundation.log_change('role_capability', p_app, null, jsonb_build_object('role', given, 'capability', cap, 'on', p_detail -> 'on'));
+end $$;
+
+-- Nobody but their owner calls these. (create or replace keeps a function's rights; taken back again anyway, so this
+-- section says on its own who may call what.)
+revoke execute on function foundation.put_square(text, uuid, text, uuid), foundation.apply_role_capability(text, jsonb)
+  from public, anon, authenticated, service_role;

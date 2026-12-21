@@ -5,12 +5,13 @@ import type { Role } from "./PeopleGrid";
 import { squareChoices, squareTitle, type GridRow } from "@/lib/grid";
 
 // One person's square in one app: pick a role, or remove it. The list leaves out App owner (that is handed over,
-// never set here). Your own square offers only lower roles and no Remove (lib/grid.ts, squareChoices). It is a
-// convenience: the database checks every change and its own words are shown if it refuses.
+// never set here), and in Ostiarch itself, roles with powers unless the viewer is the platform owner. Your own square
+// offers only lower roles and no Remove (lib/grid.ts, squareChoices). It is a convenience: the database checks every
+// change and its own words are shown if it refuses.
 export default function SquarePanel(props: {
-  person: GridRow; appId: string; appName: string; roles: Role[]; ranks: Record<string, number>; mine: boolean; onClose: () => void;
+  person: GridRow; appId: string; appName: string; roles: Role[]; ranks: Record<string, number>; mine: boolean; isPlatformOwner: boolean; onClose: () => void;
 }) {
-  const { person, appId, appName, roles, ranks, mine, onClose } = props;
+  const { person, appId, appName, roles, ranks, mine, isPlatformOwner, onClose } = props;
   const current = person.squares[appId];
   const [choice, setChoice] = useState(current?.role ?? "");
   const [error, setError] = useState<string | null>(null);
@@ -34,7 +35,7 @@ export default function SquarePanel(props: {
     if (e.shiftKey && document.activeElement === a) { e.preventDefault(); z.focus(); }
     else if (!e.shiftKey && document.activeElement === z) { e.preventDefault(); a.focus(); }
   };
-  const { offered, canRemove, note } = squareChoices(roles, current, mine, ranks, appId);
+  const { offered, canRemove, note } = squareChoices(roles, current, mine, ranks, appId, isPlatformOwner);
   return (
     <aside ref={panel} className="panel" role="dialog" aria-modal="true" aria-labelledby={titleId} onKeyDown={onKeyDown}>
       <h2 id={titleId}>{person.name} in {appName}</h2>

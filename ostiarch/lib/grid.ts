@@ -82,14 +82,29 @@ export function isMe(rowEmail: string | null, myEmail: string | null): boolean {
 }
 
 // What a square's panel offers. A convenience only: the database checks every change and says why if it refuses.
-// Anyone else's square: every role but App owner (that is handed over, never set here), and Remove.
+// Anyone else's square: the roles the viewer may give (rolesToGive: every role but App owner; in Ostiarch itself, roles with
+// powers only for the platform owner), the role they hold now (so the picker shows where they are), and Remove.
 // Your own square (the owner's Ruling NN, 12 Dec): only roles ranked below the one you hold (plus that one, so the picker
 // shows where you are), never Remove (leaving is on My account: "Leave this app" for one app, 0.8.1, or "Leave the guest list" for every app), and nothing at all for an App owner, who hands
 // the app over instead (from App settings; in Ostiarch itself, by hand: appId says which). With no square of your own, nothing: nobody gives themselves a role.
-export type RoleChoice = { role: string; label: string };
-export function squareChoices(roles: RoleChoice[], current: Square | undefined, mine: boolean, appRanks: Record<string, number>, appId: string):
-  { offered: RoleChoice[]; canRemove: boolean; note: string | null } {
-  if (!mine) return { offered: roles.filter((r) => r.role !== 'app_owner' || r.role === current?.role), canRemove: !!current, note: null };
+// powers: the role holds some capability other than use (read from the app's capability table).
+export type RoleChoice = { role: string; label: string; powers?: boolean };
+
+// The roles the viewer may give someone else in an app, as the database decides (a convenience: the database stays the
+// lock). Never App owner: that is handed over, never set. In the platform's own app (foundation, shown as Ostiarch), a role
+// with powers is the platform owner's alone to give (0012 section 4), so anyone else is offered only roles without powers.
+// Used by a square's panel (squareChoices, below) and by the "+ Whitelist" form.
+export function rolesToGive<R extends RoleChoice>(roles: R[], appId: string, isPlatformOwner: boolean): R[] {
+  return roles.filter((r) => r.role !== 'app_owner' && (appId !== 'foundation' || isPlatformOwner || !r.powers));
+}
+
+// isPlatformOwner: the viewer is the platform owner (My account says so).
+export function squareChoices(roles: RoleChoice[], current: Square | undefined, mine: boolean, appRanks: Record<string, number>, appId: string,
+  isPlatformOwner: boolean): { offered: RoleChoice[]; canRemove: boolean; note: string | null } {
+  if (!mine) {
+    const given = new Set(rolesToGive(roles, appId, isPlatformOwner).map((r) => r.role));
+    return { offered: roles.filter((r) => given.has(r.role) || r.role === current?.role), canRemove: !!current, note: null };
+  }
   if (!current) return { offered: [], canRemove: false, note: "This is you. You have no role here, and you can't give yourself one: someone else who manages people here can." };
   const here = roles.filter((r) => r.role === current.role);
   if (current.role === 'app_owner') {

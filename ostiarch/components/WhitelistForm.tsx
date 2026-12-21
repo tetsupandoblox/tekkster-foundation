@@ -1,18 +1,21 @@
 "use client";
 import { useState, useTransition } from "react";
 import { whitelist } from "@/app/actions";
+import { rolesToGive } from "@/lib/grid";
 import type { Role } from "./PeopleGrid";
 
 // "+ Whitelist": email, name, app and role. The email is typed here and sent once; it is never kept in the page address.
 // It is also how an Admin adds someone already on the guest list (final review C1): a first role by member ID is refused
 // unless the caller can already see that person, so typing the email is the way in.
-export default function WhitelistForm(props: { apps: { id: string; name: string }[]; rolesByApp: Record<string, Role[]> }) {
-  const { apps, rolesByApp } = props;
+// The roles offered are the ones the viewer may give (lib/grid.ts, rolesToGive): in Ostiarch itself, roles with powers
+// only for the platform owner. A convenience: the database checks every change.
+export default function WhitelistForm(props: { apps: { id: string; name: string }[]; rolesByApp: Record<string, Role[]>; isPlatformOwner: boolean }) {
+  const { apps, rolesByApp, isPlatformOwner } = props;
   const [open, setOpen] = useState(false);
   const [app, setApp] = useState(apps[0]?.id ?? "");
   const [error, setError] = useState<string | null>(null);
   const [pending, start] = useTransition();
-  const roles = (rolesByApp[app] ?? []).filter((r) => r.role !== "app_owner");
+  const roles = rolesToGive(rolesByApp[app] ?? [], app, isPlatformOwner);
   if (!open) return <button onClick={() => setOpen(true)}>+ Whitelist</button>;
   return (
     <form className="whitelist" onSubmit={(e) => {

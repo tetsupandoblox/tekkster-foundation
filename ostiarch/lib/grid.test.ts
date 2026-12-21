@@ -1,7 +1,8 @@
 // Tests for the grid's pure functions. Made-up people only; no email is written literally (built at run time).
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { isMe, NO_ROLE, squareChoices, squareTitle, toGridRows, viaAdminLabel, viewRows, type GridRow, type GridView } from './grid.ts';
+import { isMe, NO_ROLE, rolesToGive, squareChoices, squareTitle, toGridRows, viaAdminLabel, viewRows, type GridRow, type GridView } from './grid.ts';
 import { PLATFORM_OWNER_ROW } from './account.ts';
 import type { GridRow as Raw } from './ostiarch-core.ts';
 
@@ -119,16 +120,16 @@ const RANKS = { app_owner: 100, steward: 70, admin: 50, member: 10 };
 const square = (role: string, label: string) => ({ role, label, setAt: '', setByName: null });
 
 test("someone else's square offers every role but App owner, and Remove", () => {
-  const c = squareChoices(ROLES, square('member', 'Member'), false, RANKS, 'palimpath');
+  const c = squareChoices(ROLES, square('member', 'Member'), false, RANKS, 'palimpath', false);
   assert.deepEqual(c.offered.map((r) => r.role), ['admin', 'steward', 'member']);
   assert.equal(c.canRemove, true);
   assert.equal(c.note, null);
 });
 
 test('your own square offers only lower roles (and the one you hold), never Remove, and says why', () => {
-  const c = squareChoices(ROLES, square('steward', 'Steward'), true, RANKS, 'palimpath');
+  const c = squareChoices(ROLES, square('steward', 'Steward'), true, RANKS, 'palimpath', false);
   assert.deepEqual(c.offered.map((r) => r.role), ['admin', 'steward', 'member']);
-  const a = squareChoices(ROLES, square('admin', 'Admin'), true, RANKS, 'palimpath');
+  const a = squareChoices(ROLES, square('admin', 'Admin'), true, RANKS, 'palimpath', false);
   assert.deepEqual(a.offered.map((r) => r.role), ['admin', 'member']);
   assert.equal(a.canRemove, false);
   assert.match(a.note ?? '', /step yourself down/);
@@ -137,14 +138,14 @@ test('your own square offers only lower roles (and the one you hold), never Remo
 });
 
 test('your own lowest role offers nothing lower, and says so', () => {
-  const c = squareChoices(ROLES, square('member', 'Member'), true, RANKS, 'palimpath');
+  const c = squareChoices(ROLES, square('member', 'Member'), true, RANKS, 'palimpath', false);
   assert.deepEqual(c.offered.map((r) => r.role), ['member']);
   assert.equal(c.canRemove, false);
   assert.match(c.note ?? '', /no lower role/);
 });
 
 test("an App owner's own square offers nothing: they hand the app over, from App settings", () => {
-  const c = squareChoices(ROLES, square('app_owner', 'App owner'), true, RANKS, 'palimpath');
+  const c = squareChoices(ROLES, square('app_owner', 'App owner'), true, RANKS, 'palimpath', false);
   assert.deepEqual(c.offered.map((r) => r.role), ['app_owner']);
   assert.equal(c.canRemove, false);
   assert.match(c.note ?? '', /hand the app over first \(App settings\)/); // 0.8.1: App settings has the Hand over box
@@ -152,7 +153,7 @@ test("an App owner's own square offers nothing: they hand the app over, from App
 });
 
 test("the App owner's own square in Ostiarch itself gets the platform owner's sentence, never App settings (F12)", () => {
-  const c = squareChoices(ROLES, square('app_owner', 'App owner'), true, RANKS, 'foundation');
+  const c = squareChoices(ROLES, square('app_owner', 'App owner'), true, RANKS, 'foundation', true);
   assert.deepEqual(c.offered.map((r) => r.role), ['app_owner']);
   assert.equal(c.canRemove, false);
   assert.equal(c.note, PLATFORM_OWNER_ROW);
@@ -160,10 +161,75 @@ test("the App owner's own square in Ostiarch itself gets the platform owner's se
 });
 
 test('no square of your own: you cannot give yourself one', () => {
-  const c = squareChoices(ROLES, undefined, true, RANKS, 'palimpath');
+  const c = squareChoices(ROLES, undefined, true, RANKS, 'palimpath', false);
   assert.deepEqual(c.offered, []);
   assert.equal(c.canRemove, false);
   assert.match(c.note ?? '', /can't give yourself/);
+});
+
+// Who may give power in Ostiarch (0.8.2, D4): in the platform's own app (foundation), a role with powers (any capability
+// other than use) is the platform owner's alone to give. The screen offers only what the database would accept.
+const OSTIARCH_ROLES = [{ role: 'app_owner', label: 'App owner', powers: true }, { role: 'admin', label: 'Admin', powers: true },
+  { role: 'helper', label: 'Helper', powers: true }, { role: 'reader', label: 'Reader', powers: false }, { role: 'member', label: 'Member', powers: false }];
+const OSTIARCH_RANKS = { app_owner: 100, admin: 50, helper: 20, reader: 15, member: 10 };
+const roleNames = (rs: { role: string }[]) => rs.map((r) => r.role);
+
+test('rolesToGive: in Ostiarch an Admin is offered only roles without powers; the platform owner every role but App owner', () => {
+  assert.deepEqual(roleNames(rolesToGive(OSTIARCH_ROLES, 'foundation', false)), ['reader', 'member']);
+  assert.deepEqual(roleNames(rolesToGive(OSTIARCH_ROLES, 'foundation', true)), ['admin', 'helper', 'reader', 'member']);
+});
+
+test('rolesToGive: in an ordinary app powers change nothing; App owner is never offered', () => {
+  assert.deepEqual(roleNames(rolesToGive(OSTIARCH_ROLES, 'palimpath', false)), ['admin', 'helper', 'reader', 'member']);
+  assert.deepEqual(roleNames(rolesToGive(OSTIARCH_ROLES, 'palimpath', true)), ['admin', 'helper', 'reader', 'member']);
+});
+
+test("someone else's square in Ostiarch: an Admin is offered Reader and Member, and Remove", () => {
+  const c = squareChoices(OSTIARCH_ROLES, square('member', 'Member'), false, OSTIARCH_RANKS, 'foundation', false);
+  assert.deepEqual(roleNames(c.offered), ['reader', 'member']);
+  assert.equal(c.canRemove, true);
+  assert.equal(c.note, null);
+});
+
+test("someone else's square in Ostiarch: the platform owner is offered every role but App owner", () => {
+  const c = squareChoices(OSTIARCH_ROLES, square('member', 'Member'), false, OSTIARCH_RANKS, 'foundation', true);
+  assert.deepEqual(roleNames(c.offered), ['admin', 'helper', 'reader', 'member']);
+  assert.equal(c.canRemove, true);
+});
+
+test("a peer Admin's square in Ostiarch: an Admin sees Admin (where they are) and may set them to Reader or Member", () => {
+  const c = squareChoices(OSTIARCH_ROLES, square('admin', 'Admin'), false, OSTIARCH_RANKS, 'foundation', false);
+  assert.deepEqual(roleNames(c.offered), ['admin', 'reader', 'member']);
+  assert.equal(c.canRemove, true);
+});
+
+test("someone else's square in an ordinary app: an Admin is still offered Admin", () => {
+  const c = squareChoices(OSTIARCH_ROLES, square('member', 'Member'), false, OSTIARCH_RANKS, 'palimpath', false);
+  assert.deepEqual(roleNames(c.offered), ['admin', 'helper', 'reader', 'member']);
+});
+
+test('your own square in Ostiarch: an Admin still steps down, to Reader or Member', () => {
+  const c = squareChoices(OSTIARCH_ROLES, square('admin', 'Admin'), true, OSTIARCH_RANKS, 'foundation', false);
+  assert.deepEqual(roleNames(c.offered), ['admin', 'helper', 'reader', 'member']);
+  assert.match(c.note ?? '', /step yourself down/);
+});
+
+const screen = (rel: string) => readFileSync(new URL(rel, import.meta.url), 'utf8');
+test('"+ Whitelist" offers the same roles as a square (rolesToGive), told whether the viewer is the platform owner', () => {
+  const form = screen('../components/WhitelistForm.tsx');
+  assert.match(form, /rolesToGive\(rolesByApp\[app\] \?\? \[\], app, isPlatformOwner\)/);
+  assert.doesNotMatch(form, /filter\(\(r\) => r\.role !== "app_owner"\)/);
+  const grid = screen('../components/PeopleGrid.tsx');
+  assert.match(grid, /<WhitelistForm apps=\{apps\} rolesByApp=\{rolesByApp\} isPlatformOwner=\{isPlatformOwner\} \/>/);
+  assert.match(grid, /isPlatformOwner=\{isPlatformOwner\} onClose=\{closePanel\}/);
+  assert.match(screen('../components/SquarePanel.tsx'), /squareChoices\(roles, current, mine, ranks, appId, isPlatformOwner\)/);
+});
+
+test('People & Roles reads powers from the capability table (any ticked capability but use) and the viewer from My account', () => {
+  const page = screen('../app/people/page.tsx');
+  assert.match(page, /r\.granted && r\.capability !== "use"/);
+  assert.match(page, /powers: powers\.has\(r\.role\)/);
+  assert.match(page, /isPlatformOwner=\{me\?\.is_platform_owner === true\}/);
 });
 
 test('isMe compares addresses ignoring capitals and spaces, and never matches a missing one', () => {
