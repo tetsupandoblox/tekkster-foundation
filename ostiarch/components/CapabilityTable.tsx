@@ -1,12 +1,15 @@
 "use client";
 import { useState, useTransition } from "react";
 import { setCapability } from "@/app/actions";
+import { mayTickOn } from "@/lib/grid";
 import type { AppRoleRow } from "@/lib/ostiarch-core";
 
 // Capabilities down, roles across; a tick means granted. Editable only when the database says this person may manage roles
 // (hiding the boxes is a convenience: the database refuses anyway and its words are shown). The App owner column never changes.
-export default function CapabilityTable(props: { appId: string; rows: AppRoleRow[]; canEdit: boolean }) {
-  const { appId, rows, canEdit } = props;
+// In Ostiarch itself only the platform owner ticks a box on (lib/grid.ts, mayTickOn); anyone else may only untick.
+export default function CapabilityTable(props: { appId: string; rows: AppRoleRow[]; canEdit: boolean; isPlatformOwner: boolean }) {
+  const { appId, rows, canEdit, isPlatformOwner } = props;
+  const tickOn = mayTickOn(appId, isPlatformOwner);
   const [error, setError] = useState<string | null>(null);
   const [pending, start] = useTransition();
   const roles: { role: string; label: string }[] = [];
@@ -25,7 +28,7 @@ export default function CapabilityTable(props: { appId: string; rows: AppRoleRow
   return (
     <>
       <table className="caps">
-        <caption className="muted">{canEdit ? "Tick a box to give that role the capability. The App owner always holds every capability." : "You can see these, but only someone who may manage roles in this app changes them (out of the box, the App owner)."}</caption>
+        <caption className="muted">{canEdit ? (tickOn ? "Tick a box to give that role the capability. The App owner always holds every capability." : "In Ostiarch, only the platform owner ticks a box on. You can untick one to take that capability away. The App owner always holds every capability.") : "You can see these, but only someone who may manage roles in this app changes them (out of the box, the App owner)."}</caption>
         <thead>
           <tr><th scope="col">Capability</th>{roles.map((r) => <th key={r.role} scope="col">{r.label}</th>)}</tr>
         </thead>
@@ -38,7 +41,7 @@ export default function CapabilityTable(props: { appId: string; rows: AppRoleRow
                 const fixed = r.role === "app_owner";
                 return (
                   <td key={r.role} className="tick">
-                    {canEdit && !fixed ? (
+                    {canEdit && !fixed && (on || tickOn) ? (
                       <input type="checkbox" checked={on} disabled={pending} aria-label={`${r.label}: ${c.label}`} onChange={(e) => toggle(r.role, c.capability, e.target.checked)} />
                     ) : (
                       <span aria-label={`${r.label}: ${c.label}: ${on ? "granted" : "not granted"}`}>{on ? "✔" : "·"}</span>

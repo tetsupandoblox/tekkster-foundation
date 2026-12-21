@@ -87,15 +87,27 @@ export function isMe(rowEmail: string | null, myEmail: string | null): boolean {
 // Your own square (the owner's Ruling NN, 12 Dec): only roles ranked below the one you hold (plus that one, so the picker
 // shows where you are), never Remove (leaving is on My account: "Leave this app" for one app, 0.8.1, or "Leave the guest list" for every app), and nothing at all for an App owner, who hands
 // the app over instead (from App settings; in Ostiarch itself, by hand: appId says which). With no square of your own, nothing: nobody gives themselves a role.
-// powers: the role holds some capability other than use (read from the app's capability table).
+// powers: the role holds some capability other than use (read from the app's capability table). Unknown counts as powers.
 export type RoleChoice = { role: string; label: string; powers?: boolean };
 
-// The roles the viewer may give someone else in an app, as the database decides (a convenience: the database stays the
-// lock). Never App owner: that is handed over, never set. In the platform's own app (foundation, shown as Ostiarch), a role
-// with powers is the platform owner's alone to give (0012 section 4), so anyone else is offered only roles without powers.
+// The one rule (0012 section 4): in the platform's own app (foundation, shown as Ostiarch), giving power is the platform
+// owner's alone: a role with powers to someone else, or a capability ticked on. True when that limits this viewer here.
+// Every screen that offers such a choice asks this (a convenience: the database stays the lock).
+export function onlyOwnerGivesPower(appId: string, isPlatformOwner: boolean): boolean {
+  return appId === 'foundation' && !isPlatformOwner;
+}
+
+// The roles the viewer may give someone else in an app. Never App owner: that is handed over, never set. Where only the
+// platform owner gives power, only roles known to hold none are offered (powers unknown counts as powers).
 // Used by a square's panel (squareChoices, below) and by the "+ Whitelist" form.
 export function rolesToGive<R extends RoleChoice>(roles: R[], appId: string, isPlatformOwner: boolean): R[] {
-  return roles.filter((r) => r.role !== 'app_owner' && (appId !== 'foundation' || isPlatformOwner || !r.powers));
+  const limited = onlyOwnerGivesPower(appId, isPlatformOwner);
+  return roles.filter((r) => r.role !== 'app_owner' && (!limited || r.powers === false));
+}
+
+// Whether the capability table offers ticking a box on. Unticking is never limited by this.
+export function mayTickOn(appId: string, isPlatformOwner: boolean): boolean {
+  return !onlyOwnerGivesPower(appId, isPlatformOwner);
 }
 
 // isPlatformOwner: the viewer is the platform owner (My account says so).

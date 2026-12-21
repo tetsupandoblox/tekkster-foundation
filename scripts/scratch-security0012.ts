@@ -647,13 +647,14 @@ async function ostiarchPowers(db: pg.Client, E: Expect, ctx: { ownerSub: string;
 
   // The cast, set as master. Jane Doe is an Ostiarch Admin (and VehicleComparo's Admin); her Admin role in Ostiarch is also
   // ticked with manage_roles. Joan Anderson is a second Ostiarch Admin. John Smith and Jim Brown are Members of
-  // VehicleComparo. Two of Ostiarch's own roles are added: Helper (rank 20: use, manage_people) and Reader (rank 15: use only).
+  // VehicleComparo. Three of Ostiarch's own roles are added: Helper (rank 20: use, manage_people), Reader (rank 15: use only)
+  // and Fresh (rank 12: nothing ticked yet).
   const owner: Who = { sub: ctx.ownerSub, email: ctx.ownerEmail, id: await idOf(ctx.ownerEmail) };
   const jane = await person('s5.jane.doe', 'Jane Doe');
   const joan = await person('s5.joan.anderson', 'Joan Anderson');
   const john = await person('s5.john.smith', 'John Smith');
   const jim = await person('s5.jim.brown', 'Jim Brown');
-  await db.query(`insert into foundation.roles (app, role, label, rank) values ('foundation', 'helper', 'Helper', 20), ('foundation', 'reader', 'Reader', 15)`);
+  await db.query(`insert into foundation.roles (app, role, label, rank) values ('foundation', 'helper', 'Helper', 20), ('foundation', 'reader', 'Reader', 15), ('foundation', 'fresh', 'Fresh', 12)`);
   await db.query(`insert into foundation.role_capabilities (app, role, capability) values ('foundation', 'helper', 'use'), ('foundation', 'helper', 'manage_people'),
     ('foundation', 'reader', 'use'), ('foundation', 'admin', 'manage_roles')`);
   await db.query(`insert into foundation.role_assignments (member_id, app, role) values ($1, 'foundation', 'admin'), ($1, 'vehiclecomparo', 'admin'),
@@ -719,6 +720,14 @@ async function ostiarchPowers(db: pg.Client, E: Expect, ctx: { ownerSub: string;
     notRefused.length === 0);
   E(`5. after those, John still has no role in Ostiarch (${await roleOf(john, 'foundation')}), and Member and Reader hold no new tick (read_log on Member: ${await ticked('member', 'read_log')}; manage_people on Reader: ${await ticked('reader', 'manage_people')})`,
     (await roleOf(john, 'foundation')) === null && !(await ticked('member', 'read_log')) && !(await ticked('reader', 'manage_people')));
+
+  // Ticking even use on is the platform owner's alone in Ostiarch: on a fresh custom role, Jane is refused, and the
+  // platform owner's tick goes through, logged once.
+  const useByAdmin = await act(jane, 'role_capability', 'foundation', { role: 'fresh', capability: 'use', on: true });
+  const freshAfterAdmin = await ticked('fresh', 'use');
+  const useByOwner = await act(owner, 'role_capability', 'foundation', { role: 'fresh', capability: 'use', on: true });
+  E(`5. in Ostiarch, use ticked onto the fresh custom role Fresh: an Ostiarch Admin is refused in the new words, nothing logged (${said(useByAdmin)}); the platform owner's tick is logged once (${said(useByOwner)})`,
+    refusedWith(useByAdmin, ONLY_OWNER_TICKS) && !freshAfterAdmin && await once(useByOwner, owner, 'role_capability') && await ticked('fresh', 'use'));
 
   // What an Ostiarch Admin still does, each logged once: add a Member, give the use-only Reader, take a peer Admin down
   // to Member, untick a capability from Helper, and step herself down. (Stepping down last: she is then a Member.)

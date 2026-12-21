@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { isMe, NO_ROLE, rolesToGive, squareChoices, squareTitle, toGridRows, viaAdminLabel, viewRows, type GridRow, type GridView } from './grid.ts';
+import { isMe, mayTickOn, NO_ROLE, onlyOwnerGivesPower, rolesToGive, squareChoices, squareTitle, toGridRows, viaAdminLabel, viewRows, type GridRow, type GridView } from './grid.ts';
 import { PLATFORM_OWNER_ROW } from './account.ts';
 import type { GridRow as Raw } from './ostiarch-core.ts';
 
@@ -214,6 +214,22 @@ test('your own square in Ostiarch: an Admin still steps down, to Reader or Membe
   assert.match(c.note ?? '', /step yourself down/);
 });
 
+test('rolesToGive fails closed: in Ostiarch a role whose powers are unknown is offered only to the platform owner', () => {
+  const unknown = [{ role: 'helper', label: 'Helper' }, { role: 'member', label: 'Member', powers: false }];
+  assert.deepEqual(roleNames(rolesToGive(unknown, 'foundation', false)), ['member']);
+  assert.deepEqual(roleNames(rolesToGive(unknown, 'foundation', true)), ['helper', 'member']);
+  assert.deepEqual(roleNames(rolesToGive(unknown, 'palimpath', false)), ['helper', 'member']);
+});
+
+test('mayTickOn: in Ostiarch only the platform owner ticks a capability on; elsewhere anyone who may edit', () => {
+  assert.equal(mayTickOn('foundation', false), false);
+  assert.equal(mayTickOn('foundation', true), true);
+  assert.equal(mayTickOn('palimpath', false), true);
+  assert.equal(mayTickOn('palimpath', true), true);
+  // One rule behind both: the roles offered and the ticks offered.
+  for (const [app, owner] of [['foundation', false], ['foundation', true], ['palimpath', false]] as const) assert.equal(mayTickOn(app, owner), !onlyOwnerGivesPower(app, owner));
+});
+
 const screen = (rel: string) => readFileSync(new URL(rel, import.meta.url), 'utf8');
 test('"+ Whitelist" offers the same roles as a square (rolesToGive), told whether the viewer is the platform owner', () => {
   const form = screen('../components/WhitelistForm.tsx');
@@ -223,6 +239,13 @@ test('"+ Whitelist" offers the same roles as a square (rolesToGive), told whethe
   assert.match(grid, /<WhitelistForm apps=\{apps\} rolesByApp=\{rolesByApp\} isPlatformOwner=\{isPlatformOwner\} \/>/);
   assert.match(grid, /isPlatformOwner=\{isPlatformOwner\} onClose=\{closePanel\}/);
   assert.match(screen('../components/SquarePanel.tsx'), /squareChoices\(roles, current, mine, ranks, appId, isPlatformOwner\)/);
+});
+
+test('App settings: the capability table asks mayTickOn, offers a box for an unticked capability only when it says yes, and is told whether the viewer is the platform owner', () => {
+  const table = screen('../components/CapabilityTable.tsx');
+  assert.match(table, /const tickOn = mayTickOn\(appId, isPlatformOwner\)/);
+  assert.match(table, /canEdit && !fixed && \(on \|\| tickOn\)/);
+  assert.match(screen('../app/settings/page.tsx'), /<CapabilityTable [^>]*isPlatformOwner=\{owner\} \/>/);
 });
 
 test('People & Roles reads powers from the capability table (any ticked capability but use) and the viewer from My account', () => {

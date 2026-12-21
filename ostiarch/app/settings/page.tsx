@@ -56,7 +56,7 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
                 {handOver && (people ? <HandOverForm key={`${chosen.id}:${currentOwnerName ?? ""}`} appId={chosen.id} appName={chosen.name}
                   candidates={handOverCandidates(people, chosen.id)} currentOwnerName={currentOwnerName} callerIsOwner={myRole === "app_owner"} />
                   : <p className="error">Could not load who is in {chosen.name}, so Hand over is not shown.</p>)}
-                <CapabilityTable key={chosen.id} appId={chosen.id} rows={rows} canEdit={chosen.may_manage_roles} />
+                <CapabilityTable key={chosen.id} appId={chosen.id} rows={rows} canEdit={chosen.may_manage_roles} isPlatformOwner={owner} />
                 {chosen.may_manage_roles && <div className="toolbar"><NewRoleForm key={chosen.id} appId={chosen.id} /></div>}
               </>
             ) : <p className="muted">Nothing to show.</p>}
