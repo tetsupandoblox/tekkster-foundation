@@ -875,6 +875,21 @@ export function definitionIn(file: string, name: string): string {
   return text.slice(start, end + 'end $$;'.length);
 }
 
+// The kinds a request_change definition dispatches: every quoted kind in each "when ... then" arm of its "case $1", up
+// to the else. An arm may name one kind or several ('a', 'b'), with any characters but a quote. An arm in any other shape
+// (when $1 in (...), a function call, ...) is returned in unread, and so is a case with no else, or a "then" the arms
+// don't account for: the sweep's line is red until this reader is taught the new shape.
+export function dispatchKinds(def: string): { kinds: string[]; unread: string[] } {
+  const block = /case \$1([\s\S]*?)\belse\b/.exec(def)?.[1];
+  if (block === undefined) return { kinds: [], unread: ['no "case $1 ... else" in the definition'] };
+  const arms = [...block.matchAll(/\bwhen\s+([\s\S]+?)\s+then\b/g)].map((m) => m[1].trim());
+  const unread: string[] = arms.filter((a) => !/^'[^']+'(\s*,\s*'[^']+')*$/.test(a));
+  const thens = (block.match(/\bthen\b/g) ?? []).length;
+  if (thens !== arms.length) unread.push(`${thens} "then" for ${arms.length} arms`);
+  const kinds = arms.filter((a) => !unread.includes(a)).flatMap((a) => [...a.matchAll(/'([^']+)'/g)].map((m) => m[1]));
+  return { kinds, unread };
+}
+
 async function oneAnswer(db: pg.Client, E: Expect, ctx: { ownerSub: string; ownerEmail: string }): Promise<void> {
   const at = (local: string) => [local, 'example.invalid'].join('@'); // built at run time: no address in this file
   const one = async (sql: string, params: unknown[] = []) => (await db.query(sql, params)).rows[0] as Record<string, unknown>;
@@ -896,8 +911,10 @@ async function oneAnswer(db: pg.Client, E: Expect, ctx: { ownerSub: string; owne
   await db.query(`insert into foundation.role_assignments (member_id, app, role) values ($1, 'foundation', 'member'),
     ($2, 'palimpath', 'member'), ($2, 'vehiclecomparo', 'member')`, [vera.id, rita.id]);
 
-  // A change asked for as a signed-in guest, in the suites' shape, inside its own savepoint and always rolled back: the
-  // id if accepted, else the code and words; and the log's growth either way (0 once rolled back).
+  // A change asked for as a signed-in guest, in the suites' shape, inside its own savepoint, rolled back unless kept: the
+  // id if accepted, else the code and words; and the log's growth. An accepted call's lines are counted inside the
+  // savepoint, before the rollback. A refused call raised, and a raise takes back everything its statement wrote, so its
+  // count (after the rollback) is what outlived it.
   const act = async (who: Who, kind: string, app: string | null, detail: unknown, keep = false): Promise<Reply & { logged: number }> => {
     const before = await logCount();
     await db.query('savepoint s6_act');
@@ -907,9 +924,10 @@ async function oneAnswer(db: pg.Client, E: Expect, ctx: { ownerSub: string; owne
       const id = String((await one('select public.request_change($1, $2, $3::jsonb) as id', [kind, app, JSON.stringify(detail)])).id);
       await db.query('reset role');
       await db.query("select set_config('request.jwt.claims', '', true)");
-      if (keep) { await db.query('release savepoint s6_act'); return { id, logged: (await logCount()) - before }; }
+      const logged = (await logCount()) - before; // counted before any rollback, so a line the call wrote is seen
+      if (keep) { await db.query('release savepoint s6_act'); return { id, logged }; }
       await db.query('rollback to savepoint s6_act');
-      return { id, logged: 0 };
+      return { id, logged };
     } catch (e) {
       await db.query('rollback to savepoint s6_act');
       await db.query('reset role');
@@ -927,13 +945,14 @@ async function oneAnswer(db: pg.Client, E: Expect, ctx: { ownerSub: string; owne
   await db.query(`update foundation.apps set status = 'retired' where id = $1`, [RETIRED]);
 
   // The same change, as one person, in the real, the retired and the made-up app. The same answer: all three refused,
-  // with one error code and one set of words once each app's own name is masked, and nothing logged.
+  // with one error code and one set of words once each app's own name is masked, and no log line written by any of them.
   const threeWay = async (who: Who, kind: string, detail: unknown) => {
     const out = [];
     for (const app of APPS) out.push({ app, r: await act(who, kind, app, detail) });
     const masked = out.map(({ app, r }) => mask(r, app));
-    const same = out.every(({ r }) => !r.id && r.logged === 0) && masked.every((m) => m === masked[0]);
-    return { same, masked: masked[0], said: out.map(({ app, r }) => `${app}: ${said(r)}`).join(' | ') };
+    const logged = out.reduce((n, { r }) => n + r.logged, 0);
+    const same = out.every(({ r }) => !r.id) && logged === 0 && masked.every((m) => m === masked[0]);
+    return { same, logged, masked: masked[0], said: out.map(({ app, r }) => `${app}: ${said(r)}${r.logged ? ` (${r.logged} line(s) logged)` : ''}`).join(' | ') };
   };
 
   // ── The three named places ─────────────────────────────────────────────────────────────────────────────────────
@@ -952,11 +971,19 @@ async function oneAnswer(db: pg.Client, E: Expect, ctx: { ownerSub: string; owne
   }
 
   // ── The sweep: every kind request_change accepts ─────────────────────────────────────────────────────────────────
-  // The kinds are read from request_change's own dispatch (its "when '<kind>' then" lines), plus one unknown kind for its
-  // else. Each kind has one or more probes here, as Vera; each probe's details are ones that kind takes, so it can reach
-  // the question of whether she has a role in the app.
+  // The kinds are read from request_change's own dispatch (dispatchKinds, above), plus one unknown kind for its else.
+  // Each kind has one or more probes here, as Vera; each probe's details are ones that kind takes, so it can reach the
+  // question of whether she has a role in the app. First, the reader on two sample texts: one in shapes it reads (a
+  // digit in a kind, several kinds in one arm), one in a shape it doesn't (which it must report, not skip).
+  const SAMPLE_READ = "select case $1\n    when 'kind_a' then x()\n    when 'set_role2' then y()\n    when 'b1', 'c_d' then z()\n    else w()\n  end";
+  const SAMPLE_UNREAD = "select case $1\n    when 'kind_a' then x()\n    when $1 in ('e', 'f') then y()\n    else w()\n  end";
+  const read = dispatchKinds(SAMPLE_READ);
+  const unreadSample = dispatchKinds(SAMPLE_UNREAD);
+  E(`6. the dispatch reader reads a kind with a digit and several kinds in one arm (${read.kinds.join(', ')}; unread: ${read.unread.join(', ') || 'none'}), and reports an arm it can't read instead of skipping it (${unreadSample.unread.join(', ') || 'nothing reported'})`,
+    read.kinds.join() === 'kind_a,set_role2,b1,c_d' && read.unread.length === 0
+    && unreadSample.unread.length > 0 && !unreadSample.kinds.includes('e'));
   const rc = (await one(`select pg_get_functiondef('foundation.request_change(text,text,jsonb)'::regprocedure) as d`)).d as string;
-  const DISPATCH = [...rc.matchAll(/when '([a-z_]+)' then/g)].map((m) => m[1]);
+  const { kinds: DISPATCH, unread: dispatchUnread } = dispatchKinds(rc);
   const PROBES: Record<string, unknown[]> = {
     whitelist: [{ email: at('s6.new.guest'), name: 'Made-up new guest', role: 'member' }],
     set_role: [{ member: vera.id, role: 'member' }, { member: vera.id, role: 'no_such_role' }, { member: vera.id, role: null }, { member: rita.id, role: 'member' }],
@@ -977,8 +1004,8 @@ async function oneAnswer(db: pg.Client, E: Expect, ctx: { ownerSub: string; owne
   };
   const unprobed = DISPATCH.filter((k) => !(k in PROBES));
   const stale = Object.keys(PROBES).filter((k) => k !== 'no_such_kind_s6' && !DISPATCH.includes(k));
-  E(`6. the sweep probes exactly the kinds request_change's dispatch accepts, read from its definition (${DISPATCH.length} kinds: ${DISPATCH.join(', ')}; with no probe: ${unprobed.join(', ') || 'none'}; probed but not in the dispatch: ${stale.join(', ') || 'none'})`,
-    DISPATCH.length >= 15 && unprobed.length === 0 && stale.length === 0);
+  E(`6. the sweep probes exactly the kinds request_change's dispatch accepts, read from its definition (${DISPATCH.length} kinds: ${DISPATCH.join(', ')}; arms not read: ${dispatchUnread.join(', ') || 'none'}; with no probe: ${unprobed.join(', ') || 'none'}; probed but not in the dispatch: ${stale.join(', ') || 'none'})`,
+    DISPATCH.length >= 15 && dispatchUnread.length === 0 && unprobed.length === 0 && stale.length === 0);
   const differ: string[] = [];
   let probes = 0;
   for (const [kind, details] of Object.entries(PROBES)) {
@@ -988,8 +1015,21 @@ async function oneAnswer(db: pg.Client, E: Expect, ctx: { ownerSub: string; owne
       if (!t.same) differ.push(`${kind} ${JSON.stringify(detail).slice(0, 60)}: ${t.said}`);
     }
   }
-  E(`6. sweep: for every kind, Vera (no role in any of the three apps) gets one answer for the real, the retired and the made-up app, code and masked words (${probes - differ.length}/${probes} probes the same${differ.length ? `; differ: ${differ.join(' || ')}` : ''})`,
+  E(`6. sweep: for every kind, Vera (no role in any of the three apps) gets one answer for the real, the retired and the made-up app, code and masked words, no line logged (${probes - differ.length}/${probes} probes the same${differ.length ? `; differ: ${differ.join(' || ')}` : ''})`,
     differ.length === 0 && probes > DISPATCH.length);
+  // Sabotage, rolled back: leave_app logs a line and returns, in place of refusing someone with no role there. The
+  // sweep's comparison for that probe turns red, and the log count is what sees it.
+  await db.query('savepoint s6_logs');
+  try {
+    const def = (await one(`select pg_get_functiondef('foundation.apply_leave_app(text,jsonb)'::regprocedure) as d`)).d as string;
+    const refuse = "raise exception using errcode = '22023', message = 'You have no role in ' || coalesce(p_app, '(no app named)') || ' to leave.';";
+    if (!def.includes(refuse)) throw new Error('the no-role refusal was not found in apply_leave_app');
+    await db.query(def.replace(refuse, "return foundation.log_change('leave_app', p_app, me, '{}'::jsonb);"));
+    const t = await threeWay(vera, 'leave_app', {});
+    E(`6. sabotage: with leave_app logging a line for someone with no role there, the sweep's comparison for it turns red, and the log count sees each line (${t.logged} line(s); ${t.said})`,
+      !t.same && t.logged === APPS.length);
+  } catch (e) { E(`6. sabotage: leave_app logging a line (${describeDbError(e)})`, false); }
+  finally { await db.query('rollback to savepoint s6_logs'); await db.query('reset role'); }
 
   // ── Only the platform owner hears that an app doesn't exist ────────────────────────────────────────────────────────
   const ownerMadeUp = await act(owner, 'transfer_app_owner', MADE_UP, { member: vera.id });
@@ -999,6 +1039,19 @@ async function oneAnswer(db: pg.Client, E: Expect, ctx: { ownerSub: string; owne
   E(`6. the platform owner still hears that an app doesn't exist (made up: ${said(ownerMadeUp)}; no app named: ${said(ownerNoApp)}); naming no app at all is told so to anyone (Vera: ${said(veraNoApp)})`,
     ownerMadeUp.code === '22023' && ownerMadeUp.message === EXISTS && ownerNoApp.code === '22023' && ownerNoApp.message === EXISTS
     && veraNoApp.code === '22023' && veraNoApp.message === EXISTS);
+
+  // The platform owner, on their own square in an app where they hold no role, gets the one refusal too: in the made-up
+  // app, and in palimpath once their square there is taken away (as master, in a savepoint, rolled back).
+  const ownerOwnMadeUp = await act(owner, 'set_role', MADE_UP, { member: owner.id, role: 'member' });
+  let ownerOwnReal: Reply & { logged: number } = { logged: 0 };
+  await db.query('savepoint s6_owner_square');
+  try {
+    await db.query('delete from foundation.role_assignments where member_id = $1 and app = $2', [owner.id, REAL]);
+    ownerOwnReal = await act(owner, 'set_role', REAL, { member: owner.id, role: 'member' });
+  } finally { await db.query('rollback to savepoint s6_owner_square'); }
+  E(`6. the platform owner, on their own square in an app where they hold no role, gets the same one refusal (made up: ${said(ownerOwnMadeUp)}; palimpath, with no role there: ${said(ownerOwnReal)})`,
+    ownerOwnMadeUp.code === '42501' && ownerOwnMadeUp.message === NO_ROLE_TO_CHANGE(MADE_UP)
+    && ownerOwnReal.code === '42501' && ownerOwnReal.message === NO_ROLE_TO_CHANGE(REAL));
 
   // ── Someone with a role there still gets the helpful words ─────────────────────────────────────────────────────────
   const HELPFUL: { name: string; kind: string; app: string; detail: unknown; code: string; words: RegExp }[] = [

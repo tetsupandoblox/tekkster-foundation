@@ -454,9 +454,9 @@ revoke execute on function foundation.put_square(text, uuid, text, uuid), founda
 -- The other kinds already answer so: each asks a capability, a role or the caller's own request first.
 
 -- request_problem (0011's, with "only in an app you have a role in" moved up to follow the foundation rule; every other
--- line unchanged). Its order, about the ASKER: only Admin; never foundation; a role in the app; the app exists and is
--- active; ranked below its Admin; one waiting request; 7 days after a decline. Writes nothing. my_account asks it too
--- (may_request): only the order of the refusals changed, so it says yes and no exactly as before.
+-- line unchanged). Its order, about the ASKER: a current guest; only Admin; never foundation; a role in the app; the app
+-- exists and is active; ranked below its Admin; one waiting request; 7 days after a decline. Writes nothing. my_account
+-- asks it too (may_request): only the order of the refusals changed, so it says yes and no exactly as before.
 create or replace function foundation.request_problem(p_app text, p_role text)
 returns jsonb language plpgsql stable set search_path = '' as $$
 declare
