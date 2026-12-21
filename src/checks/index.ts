@@ -3,7 +3,7 @@ export type { CheckResult } from './types';
 export { checkFoundationInstall } from './install';
 export { checkNothingPersonal } from './personal';
 export { checkPublicHistory } from './history';
-export { asRole, checkFoundationDatabase, checkFoundationIdentity } from './database';
+export { appCodeLines, asRole, checkFoundationDatabase, checkFoundationIdentity } from './database';
 export { appCodeFiles, readText } from './files';
 export { checkMigrationSafety, handoverStage, PUBLIC_OBJECTS_SQL, unmappedMasterObjects, type HandoverStage, type PublicObject } from './migration-safety';
 export { extensionDifferences, extensionsAdvice, extensionsLine, readExtensions, RECORDED_EXTENSIONS, type Extension, type RecordedExtensions } from './extensions';

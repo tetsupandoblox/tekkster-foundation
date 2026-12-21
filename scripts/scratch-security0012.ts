@@ -6,12 +6,16 @@
 //   2. The change path accepts only a direct call: a call from inside another statement (a trigger, a table rule, a
 //      default, a check, an index, a generated column, a function in between, a look-alike) is refused and logs nothing;
 //      both shapes of a direct call are accepted; and each of the three tests is shown to matter.
+//   3. The identity check reads app code in the database itself: no app code names a doorway that writes, no app function
+//      runs SQL from a string, and every public function with a doorway's name belongs to the foundation. Before the
+//      handover the lines say "not judged yet"; after it they judge, and each kind of object turns its own line red.
 // Made-up people only, with .invalid addresses built at run time.
 // SUNSET(leaving-supabase): the server is Supabase's service_role; visitors are anon and authenticated (register entry 6).
 import { readFileSync } from 'node:fs';
 import pg from 'pg';
-import { describeDbError } from '../src/db/index';
-import { checkFoundationIdentity } from '../src/checks/index';
+import { describeDbError, handoverSql, loadOwnership } from '../src/db/index';
+import { appCodeLines, checkFoundationIdentity } from '../src/checks/index';
+import { standIns } from './scratch-roles';
 
 type Expect = (label: string, pass: boolean) => void;
 
@@ -100,6 +104,12 @@ export async function security0012(db: pg.Client, expect: Expect, ctx: { ownerSu
     try { await directCallOnly(db, E, ctx); }
     catch (e) { E(`2. the change path accepts only a direct call (${describeDbError(e)})`, false); }
     finally { await db.query('rollback to savepoint s2'); await db.query('reset role'); }
+
+    // ── 3. App code, read in the database itself ────────────────────────────────────────────────────────────────
+    await db.query('savepoint s3');
+    try { await appCode(db, E, identity); }
+    catch (e) { E(`3. app code, read in the database (${describeDbError(e)})`, false); }
+    finally { await db.query('rollback to savepoint s3'); await db.query('reset role'); }
   } catch (e) {
     expect(`security0012 (${describeDbError(e)})`, false);
   } finally {
@@ -285,4 +295,77 @@ async function directCallOnly(db: pg.Client, E: Expect, ctx: { ownerSub: string;
   const depthOnly = await sabotaged('only the trigger test', [OFF_TEXT, OFF_STACK]);
   E(`2. sabotage: the trigger test alone, the other two off, refuses the trigger (${depthOnly['a trigger'].said}); accepted without the other two: ${show(depthOnly)}`,
     depthOnly['a trigger'].refused && none['a trigger'].through);
+}
+
+
+// ── Section 3: app code, read in the database itself ─────────────────────────────────────────────────────────────────
+const DOORWAY_LINE = /no app code names a doorway that writes/;
+const STRING_LINE = /no app function runs SQL from a string/;
+const OWNER_LINE = /every public function with a doorway's name belongs to the foundation/;
+const LINES = [DOORWAY_LINE, STRING_LINE, OWNER_LINE];
+
+async function appCode(db: pg.Client, E: Expect, identity: () => Promise<{ ok: boolean; lines: string[] }>): Promise<void> {
+  const find = (lines: string[], re: RegExp) => lines.find((l) => re.test(l)) ?? `no such line (${re.source})`;
+  const now = async () => (await appCodeLines(db)).map((l) => `${l.pass ? '✅' : '❌'} ${l.label}`);
+  const asApp = async (sql: string[]) => { await db.query('set local role vehiclecomparo_owner'); for (const q of sql) await db.query(q); await db.query('reset role'); };
+  const CALL = `public.request_change('whitelist'::text, 'vehiclecomparo'::text, '{}'::jsonb)`;
+
+  // Before the handover: the identity check carries the three lines, each green and saying "not judged yet".
+  const pre = (await identity()).lines;
+  const preLines = LINES.map((re) => find(pre, re));
+  E(`3. before the handover the identity check's three app-code lines are green and say "not judged yet" (${preLines.map((l) => l.slice(0, 150)).join(' | ')})`,
+    preLines.every((l) => l.startsWith('✅') && /not judged yet/.test(l)));
+  // Anything an app role already owns is judged even then. (Schema ops is still master's before the handover: the app's owner
+  // role is let create in it for this one try, rolled back with it.)
+  await db.query('savepoint s3_early');
+  try {
+    await db.query('grant create on schema ops to vehiclecomparo_owner');
+    await asApp([`create function ops.scratch_early() returns bigint language plpgsql set search_path = '' as $f$ begin return ${CALL}; end $f$`]);
+    const l = find(await now(), DOORWAY_LINE);
+    E(`3. before the handover, a function an app role already owns is still judged: the doorway line goes red, naming it (${l.slice(0, 220)})`,
+      l.startsWith('❌') && /not judged yet/.test(l) && /function ops\.scratch_early\(\) names request_change/.test(l));
+  } catch (e) { E(`3. before the handover, an app-owned function (${describeDbError(e)})`, false); }
+  finally { await db.query('rollback to savepoint s3_early'); await db.query('reset role'); }
+
+  // The handover, with stand-ins for every object on the apps' map: the lines now judge, and are green.
+  await standIns(db);
+  const { map } = await loadOwnership(db);
+  for (const q of handoverSql(map)) await db.query(q);
+  const clean = await now();
+  E(`3. after the handover the three lines judge both apps and the foundation's owner, and are green (${clean.map((l) => l.slice(0, 150)).join(' | ')})`,
+    clean.length === 3 && clean.every((l) => l.startsWith('✅') && !/not judged yet/.test(l))
+    && /\(palimpath, vehiclecomparo\)$/.test(clean[0]) && /\(palimpath, vehiclecomparo\)$/.test(clean[1]) && /\(owner: foundation_owner\)$/.test(clean[2]));
+
+  // Sabotage, one per route, each as VehicleComparo's owner role (or master, for the look-alike) in its own savepoint:
+  // its own line goes red naming the object, and the other two stay green.
+  const TABLE = `create table ops.scratch_t (id int, note text)`;
+  const ROUTES: { name: string; sql: string[]; asMaster?: boolean; line: RegExp; names: RegExp }[] = [
+    { name: 'a plain function', line: DOORWAY_LINE, names: /function ops\.scratch_plain\(\) names request_change/,
+      sql: [`create function ops.scratch_plain() returns bigint language plpgsql set search_path = '' as $f$ begin return ${CALL}; end $f$`] },
+    { name: 'a begin atomic function', line: DOORWAY_LINE, names: /function ops\.scratch_atomic\(\) names request_change/,
+      sql: [`create function ops.scratch_atomic() returns bigint language sql set search_path = '' begin atomic select ${CALL}; end`] },
+    { name: 'a rule', line: DOORWAY_LINE, names: /rule scratch_rule on ops\.scratch_t names request_change/,
+      sql: [TABLE, `create rule scratch_rule as on insert to ops.scratch_t do also select ${CALL}`] },
+    { name: 'a policy', line: DOORWAY_LINE, names: /policy scratch_pol on ops\.scratch_t names request_change/,
+      sql: [TABLE, `alter table ops.scratch_t enable row level security`, `create policy scratch_pol on ops.scratch_t for select using (${CALL} is not null)`] },
+    { name: 'a default', line: DOORWAY_LINE, names: /default ops\.scratch_t\.note names request_change/,
+      sql: [TABLE, `alter table ops.scratch_t alter column note set default (${CALL})::text`] },
+    { name: 'a function using execute', line: STRING_LINE, names: /function ops\.scratch_exec\(\) uses EXECUTE/,
+      sql: [`create function ops.scratch_exec() returns bigint language plpgsql set search_path = '' as $f$ declare n bigint; begin execute 'select 1' into n; return n; end $f$`] },
+    { name: 'the overload public.request_change(text, text, text)', line: OWNER_LINE, asMaster: true,
+      names: /public\.request_change\(text, text, text\) belongs to postgres/,
+      sql: [`create function public.request_change(kind text, app text, detail text) returns bigint language sql as $f$ select public.request_change(kind, app, detail::jsonb) $f$`] },
+  ];
+  for (const r of ROUTES) {
+    await db.query('savepoint s3_route');
+    try {
+      if (r.asMaster) for (const q of r.sql) await db.query(q); else await asApp(r.sql);
+      const lines = await now();
+      const own = find(lines, r.line);
+      const rest = LINES.filter((re) => re !== r.line).map((re) => find(lines, re));
+      E(`3. sabotage, ${r.name}: its own line goes red, naming it, and the other two stay green (${own.slice(0, 220)})`,
+        own.startsWith('❌') && r.names.test(own) && rest.every((l) => l.startsWith('✅')));
+    } catch (e) { E(`3. sabotage, ${r.name} (${describeDbError(e)})`, false); }
+    finally { await db.query('rollback to savepoint s3_route'); await db.query('reset role'); }
+  }
 }

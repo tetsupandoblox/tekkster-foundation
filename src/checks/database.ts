@@ -5,6 +5,7 @@
 import type pg from 'pg';
 import { type CheckResult, lineCollector } from './types';
 import { newerVersion } from '../version';
+import { PUBLIC_WRAPPERS, stringRunProblems, writeDoorwaysNamed } from '../db/fence';
 
 // SUNSET(leaving-supabase): the visitors are Supabase's API roles, signed in through request.jwt.claims (register entry 6).
 type Visitor = { role: string; claims: Record<string, unknown> };
@@ -305,5 +306,99 @@ export async function checkFoundationIdentity(db: pg.Client, member: { userId: s
   const ruleForAnon = (await one(`select coalesce(has_function_privilege('anon', to_regprocedure('foundation.may_read_member(text)'), 'execute'), false) as ok`)).ok === true;
   const open = openFns.filter((f) => !(f === 'may_read_member' && !ruleForAnon));
   c.expect(`no foundation function with its owner's rights runs for visitors directly, except the guest list's read rule for signed-in people${open.length ? `: open: ${open.join(', ')}` : ''}`, open.length === 0);
+
+  // 10. App code and the change path (0.8.2). What an app writes after the gate, or what reaches the database some other
+  //     way, is read here, in the database itself.
+  for (const l of await appCodeLines(db)) c.expect(l.label, l.pass);
   return c.result(name);
+}
+
+// ── App code and the change path (0.8.2) ─────────────────────────────────────────────────────────────────────────────
+// "App code" is any object owned by an app's roles: <app id>_owner or <app id>_deploy, for each app in foundation.apps
+// except the foundation itself. Each object's text is read as the database shows it (the pg_get_* functions), with the
+// gate's own rules (writeDoorwaysNamed, stringRunProblems), so a live line and the gate agree on what counts.
+//
+// Before an app's handover its objects still belong to master, where nothing tells them from the foundation's own: the
+// lines name that app as "not judged yet" rather than passing in silence. An app counts as handed over once its owner
+// role owns a schema (the handover gives each app its schemas). Anything an app role already owns is judged either way.
+//
+// Where the text comes from, each by its own pg_get_* function:
+//   functions and procedures   pg_get_functiondef (it shows begin atomic bodies too, where prosrc is empty; it fails on
+//                              aggregates, which are skipped)
+//   triggers                   pg_get_triggerdef (their when condition and the function they run)
+//   partition keys             pg_get_partkeydef
+//   policies                   pg_get_expr of using and with check
+//   defaults, generated columns pg_get_expr of pg_attrdef
+//   constraints                pg_get_constraintdef (a table's, and a domain's)
+//   domains                    their default, pg_get_expr
+//   indexes                    pg_get_indexdef (expressions and partial-index conditions)
+//   rules and views            pg_get_ruledef (a view is its _RETURN rule)
+// Names spelled out in full, schema included, whatever the session's search path (a regprocedure or regclass drops the
+// schema when it is on the path): public.request_change(text, text, text).
+const FUNCTION_NAME = `format('%I.%I(%s)', n.nspname, p.proname, oidvectortypes(p.proargtypes))`;
+const APP_ROLES_SQL = `select a.id, r.oid as role, r.rolname from foundation.apps a
+  cross join lateral unnest(array[a.id || '_owner', a.id || '_deploy']) n(name) join pg_roles r on r.rolname = n.name
+  where a.id <> 'foundation'`;
+const APP_CODE_SQL = `with app as (${APP_ROLES_SQL}),
+rel as (select c.oid, c.relkind, format('%I.%I', n.nspname, c.relname) as name from pg_class c join pg_namespace n on n.oid = c.relnamespace
+  where c.relowner in (select role from app))
+select kind, name, text from (
+  select case p.prokind when 'p' then 'procedure' else 'function' end as kind, ${FUNCTION_NAME} as name, pg_get_functiondef(p.oid) as text
+    from pg_proc p join pg_namespace n on n.oid = p.pronamespace where p.proowner in (select role from app) and p.prokind <> 'a'
+  union all select 'trigger', format('%I on %s', t.tgname, rel.name), pg_get_triggerdef(t.oid) from pg_trigger t join rel on rel.oid = t.tgrelid where not t.tgisinternal
+  union all select 'partition key', rel.name, pg_get_partkeydef(rel.oid) from rel where rel.relkind = 'p'
+  union all select 'policy', format('%I on %s', pol.polname, rel.name), concat_ws(' ', pg_get_expr(pol.polqual, pol.polrelid), pg_get_expr(pol.polwithcheck, pol.polrelid))
+    from pg_policy pol join rel on rel.oid = pol.polrelid
+  union all select case when a.attgenerated <> '' then 'generated column' else 'default' end, format('%s.%I', rel.name, a.attname), pg_get_expr(d.adbin, d.adrelid)
+    from pg_attrdef d join rel on rel.oid = d.adrelid join pg_attribute a on a.attrelid = d.adrelid and a.attnum = d.adnum
+  union all select 'constraint', format('%I on %s', con.conname, rel.name), pg_get_constraintdef(con.oid) from pg_constraint con join rel on rel.oid = con.conrelid
+  union all select 'domain', format('%I.%I', n.nspname, ty.typname), concat_ws(' ', pg_get_expr(ty.typdefaultbin, 0),
+      (select string_agg(pg_get_constraintdef(con.oid), ' ') from pg_constraint con where con.contypid = ty.oid))
+    from pg_type ty join pg_namespace n on n.oid = ty.typnamespace where ty.typtype = 'd' and ty.typowner in (select role from app)
+  union all select 'index', format('%I on %s', ic.relname, rel.name), pg_get_indexdef(i.indexrelid) from pg_index i join rel on rel.oid = i.indrelid join pg_class ic on ic.oid = i.indexrelid
+  union all select case when rw.rulename = '_RETURN' then 'view' else 'rule' end, case when rw.rulename = '_RETURN' then rel.name else format('%I on %s', rw.rulename, rel.name) end,
+      pg_get_ruledef(rw.oid) from pg_rewrite rw join rel on rel.oid = rw.ev_class
+) x where text is not null order by kind, name`;
+
+export async function appCodeLines(db: pg.Client): Promise<{ label: string; pass: boolean }[]> {
+  const L1 = 'no app code names a doorway that writes';
+  const L2 = 'no app function runs SQL from a string';
+  const L3 = "every public function with a doorway's name belongs to the foundation";
+  const one = async (sql: string, params: unknown[] = []) => (await db.query(sql, params)).rows[0] ?? {};
+  if ((await one("select to_regclass('foundation.apps') is not null as ok")).ok !== true) {
+    const why = ': not judged yet (there is no app list before foundation 0007: run npm run db:foundation)';
+    return [L1, L2, L3].map((l) => ({ label: `${l}${why}`, pass: true }));
+  }
+  // Each app, and whether its handover has happened (its owner role owns a schema).
+  const apps = (await db.query(`select a.id, exists (select 1 from pg_namespace s join pg_roles r on r.oid = s.nspowner where r.rolname = a.id || '_owner') as handed
+    from foundation.apps a where a.id <> 'foundation' order by a.id`)).rows as { id: string; handed: boolean }[];
+  const waiting = apps.filter((a) => !a.handed).map((a) => a.id);
+  const scope = apps.length === 0 ? ' (no app besides the foundation)'
+    : waiting.length ? ` (${waiting.join(', ')}: not judged yet, ${waiting.length === 1 ? 'its' : 'their'} objects still belong to master until the handover${waiting.length < apps.length ? `; judged: ${apps.filter((a) => a.handed).map((a) => a.id).join(', ')}` : ''})`
+    : ` (${apps.map((a) => a.id).join(', ')})`;
+  const objects = (await db.query(APP_CODE_SQL)).rows as { kind: string; name: string; text: string }[];
+  const named: string[] = [], runs: string[] = [];
+  for (const o of objects) {
+    const n = writeDoorwaysNamed(o.text);
+    if (n.length) named.push(`${o.kind} ${o.name} names ${n.join(', ')}`);
+    if (o.kind !== 'function' && o.kind !== 'procedure') continue;
+    // Each reason, up to its explanation in brackets: "uses EXECUTE", "names dblink_exec", "uses language plv8".
+    const r = stringRunProblems(o.text).map((p) => p.split(' (')[0]);
+    if (r.length) runs.push(`${o.kind} ${o.name} ${r.join(', ')}`);
+  }
+  // Every public function with a doorway's name, every overload: its owner must be the foundation's owner (whoever owns
+  // schema foundation: master before the handover, foundation_owner after).
+  const f = await one(`select pg_get_userbyid(nspowner) as owner from pg_namespace where nspname = 'foundation'`);
+  const foundationOwner = f.owner as string | undefined;
+  const others = (await db.query(`select ${FUNCTION_NAME} as sig, pg_get_userbyid(p.proowner) as owner from pg_proc p
+      join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname = any ($1::text[])
+      and p.proowner is distinct from (select nspowner from pg_namespace where nspname = 'foundation') order by 1`, [PUBLIC_WRAPPERS])).rows
+    .map((r) => `${r.sig} belongs to ${r.owner}`);
+  const fScope = foundationOwner === 'foundation_owner' ? ` (owner: foundation_owner)`
+    : ` (not judged yet: the foundation's objects still belong to ${foundationOwner ?? 'nobody'} until the handover, so only another owner's are reported)`;
+  return [
+    { label: `${L1}${scope}${named.length ? `: ${named.join('; ')}` : ''}`, pass: named.length === 0 },
+    { label: `${L2}${scope}${runs.length ? `: ${runs.join('; ')}` : ''}`, pass: runs.length === 0 },
+    { label: `${L3}${fScope}${others.length ? `: ${others.join('; ')}` : ''}`, pass: others.length === 0 },
+  ];
 }

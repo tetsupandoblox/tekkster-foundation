@@ -815,6 +815,20 @@ export function fence(dir: string, policy: MigrationPolicy, ctx: PolicyContext =
   return { checked, skipped, failures };
 }
 
+// The live checks (src/checks/database.ts) read one object's text as the database shows it (pg_get_functiondef and the
+// other pg_get_* functions) with the gate's own rules, so a live line and the gate always agree on what counts.
+// Rule 18: the write doorways the text names, read as the gate reads them (comments gone, strings blanked, any capitals).
+export function writeDoorwaysNamed(text: string): string[] {
+  const named = new Set<string>();
+  for (const k of tokens(blankDollarTags(blankStrings(readSql(text, true))))) { const n = lower(k); if (WRITE_DOORWAYS.includes(n)) named.add(n); }
+  return [...named];
+}
+// Rules 14–16: how the text runs SQL from a string (EXECUTE, STRING_RUNNERS, dblink*, a language the gate can't read).
+export function stringRunProblems(text: string): string[] {
+  const sql = readSql(text, true);
+  return dynamicSqlProblems(sql, blankStrings(sql));
+}
+
 // The foundation's own fence, kept for older imports: fence(dir, FOUNDATION_POLICY).
 export function foundationFence(dir: string): { checked: number; skipped: string[]; failures: string[] } {
   return fence(dir, FOUNDATION_POLICY);
