@@ -2,7 +2,7 @@
 // functions): the gate's rule 18 (a write doorway named) and rules 14–16 (SQL run from a string), on that text.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { stringRunProblems, writeDoorwaysNamed } from '../src/db/fence.ts';
+import { stringRunProblems, unicodeNamesUsed, writeDoorwaysNamed } from '../src/db/fence.ts';
 
 const def = (body: string, lang = 'plpgsql') =>
   `CREATE OR REPLACE FUNCTION ops.f(x text)\n RETURNS bigint\n LANGUAGE ${lang}\n SET search_path TO ''\nAS $function$${body}$function$\n`;
@@ -35,4 +35,12 @@ test('EXECUTE, a string runner and dblink are each reported; a comment saying th
 
 test('a body in a language the gate cannot read is reported', () => {
   assert.match(stringRunProblems(def(' return 1; ', 'plv8')).join(), /language plv8/);
+});
+
+test('a U&"…" name in a body is reported, as the gate reports it; one in a string or a comment is not', () => {
+  assert.equal(unicodeNamesUsed(def(String.raw` begin return public.U&"request\005fchange"('a', 'b', '{}'); end `)), true);
+  assert.equal(unicodeNamesUsed(def(String.raw` begin return public.u&"x"(); end `)), true);
+  assert.equal(unicodeNamesUsed(def(String.raw` -- U&"x"
+ begin raise notice 'U&"x"'; return 1; end `)), false);
+  assert.equal(unicodeNamesUsed(def(' begin return public.request_change(1); end ')), false);
 });

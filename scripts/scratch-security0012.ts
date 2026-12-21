@@ -314,7 +314,8 @@ async function appCode(db: pg.Client, E: Expect, identity: () => Promise<{ ok: b
   const pre = (await identity()).lines;
   const preLines = LINES.map((re) => find(pre, re));
   E(`3. before the handover the identity check's three app-code lines are green and say "not judged yet" (${preLines.map((l) => l.slice(0, 150)).join(' | ')})`,
-    preLines.every((l) => l.startsWith('✅') && /not judged yet/.test(l)));
+    preLines.every((l) => l.startsWith('✅') && /not judged yet/.test(l))
+    && preLines.slice(0, 2).every((l) => /palimpath: not judged yet, \d+ objects? in its schemas not handed over yet; vehiclecomparo: not judged yet, \d+ objects? in its schemas not handed over yet\)$/.test(l)));
   // Anything an app role already owns is judged even then. (Schema ops is still master's before the handover: the app's owner
   // role is let create in it for this one try, rolled back with it.)
   await db.query('savepoint s3_early');
@@ -339,6 +340,11 @@ async function appCode(db: pg.Client, E: Expect, identity: () => Promise<{ ok: b
   // Sabotage, one per route, each as VehicleComparo's owner role (or master, for the look-alike) in its own savepoint:
   // its own line goes red naming the object, and the other two stay green.
   const TABLE = `create table ops.scratch_t (id int, note text)`;
+  // Partition keys, index expressions and generated columns take only immutable functions, and no doorway is one. So those
+  // routes use an app function that merely shares a doorway's name (in schema ops): the gate refuses that name in any
+  // schema, and so does the line. The stand-in's own row on the line is expected too; the assertion is the route's row.
+  const STAND_IN = `create function ops.request_change(i int) returns int language sql immutable set search_path = '' as $f$ select i $f$`;
+  const BENIGN_TRIGGER = `create function ops.scratch_trg() returns trigger language plpgsql set search_path = '' as $f$ begin return new; end $f$`;
   const ROUTES: { name: string; sql: string[]; asMaster?: boolean; line: RegExp; names: RegExp }[] = [
     { name: 'a plain function', line: DOORWAY_LINE, names: /function ops\.scratch_plain\(\) names request_change/,
       sql: [`create function ops.scratch_plain() returns bigint language plpgsql set search_path = '' as $f$ begin return ${CALL}; end $f$`] },
@@ -350,6 +356,27 @@ async function appCode(db: pg.Client, E: Expect, identity: () => Promise<{ ok: b
       sql: [TABLE, `alter table ops.scratch_t enable row level security`, `create policy scratch_pol on ops.scratch_t for select using (${CALL} is not null)`] },
     { name: 'a default', line: DOORWAY_LINE, names: /default ops\.scratch_t\.note names request_change/,
       sql: [TABLE, `alter table ops.scratch_t alter column note set default (${CALL})::text`] },
+    { name: "a trigger's when condition", line: DOORWAY_LINE, names: /trigger scratch_trg on ops\.scratch_t names request_change/,
+      sql: [TABLE, BENIGN_TRIGGER, `create trigger scratch_trg before insert on ops.scratch_t for each row when (${CALL} is not null) execute function ops.scratch_trg()`] },
+    { name: 'a partition key', line: DOORWAY_LINE, names: /partition key ops\.scratch_p names request_change/,
+      sql: [STAND_IN, `create table ops.scratch_p (id int) partition by range ((ops.request_change(id)))`] },
+    { name: 'a generated column', line: DOORWAY_LINE, names: /generated column ops\.scratch_t\.g names request_change/,
+      sql: [TABLE, STAND_IN, `alter table ops.scratch_t add column g int generated always as (ops.request_change(id)) stored`] },
+    { name: 'a check constraint', line: DOORWAY_LINE, names: /constraint scratch_chk on ops\.scratch_t names request_change/,
+      // Declared in create table, which checks no row (an added constraint is checked at once, and the app may not run the doorway).
+      sql: [`create table ops.scratch_t (id int, note text, constraint scratch_chk check (${CALL} is not null))`] },
+    { name: "a domain's default", line: DOORWAY_LINE, names: /domain ops\.scratch_dd names request_change/,
+      sql: [`create domain ops.scratch_dd as bigint default ${CALL}`] },
+    { name: "a domain's check", line: DOORWAY_LINE, names: /domain ops\.scratch_dc names request_change/,
+      sql: [`create domain ops.scratch_dc as bigint check (value is null or ${CALL} is not null)`] },
+    { name: 'an index expression', line: DOORWAY_LINE, names: /index scratch_idx on ops\.scratch_t names request_change/,
+      sql: [TABLE, STAND_IN, `create index scratch_idx on ops.scratch_t ((ops.request_change(id)))`] },
+    { name: 'a view', line: DOORWAY_LINE, names: /view ops\.scratch_v names request_change/,
+      sql: [`create view ops.scratch_v as select ${CALL} as id`] },
+    { name: 'a procedure', line: DOORWAY_LINE, names: /procedure ops\.scratch_proc\(\) names request_change/,
+      sql: [`create procedure ops.scratch_proc() language plpgsql set search_path = '' as $f$ begin perform ${CALL}; end $f$`] },
+    { name: 'a function spelling the doorway with U&"…" escapes', line: DOORWAY_LINE, names: /function ops\.scratch_escaped\(\) uses a U&"…" name/,
+      sql: [String.raw`create function ops.scratch_escaped() returns bigint language plpgsql set search_path = '' as $f$ begin return public.U&"request\005fchange"('whitelist'::text, 'vehiclecomparo'::text, '{}'::jsonb); end $f$`] },
     { name: 'a function using execute', line: STRING_LINE, names: /function ops\.scratch_exec\(\) uses EXECUTE/,
       sql: [`create function ops.scratch_exec() returns bigint language plpgsql set search_path = '' as $f$ declare n bigint; begin execute 'select 1' into n; return n; end $f$`] },
     { name: 'the overload public.request_change(text, text, text)', line: OWNER_LINE, asMaster: true,

@@ -5,7 +5,7 @@
 import type pg from 'pg';
 import { type CheckResult, lineCollector } from './types';
 import { newerVersion } from '../version';
-import { PUBLIC_WRAPPERS, stringRunProblems, writeDoorwaysNamed } from '../db/fence';
+import { PUBLIC_WRAPPERS, stringRunProblems, unicodeNamesUsed, writeDoorwaysNamed } from '../db/fence';
 
 // SUNSET(leaving-supabase): the visitors are Supabase's API roles, signed in through request.jwt.claims (register entry 6).
 type Visitor = { role: string; claims: Record<string, unknown> };
@@ -319,8 +319,10 @@ export async function checkFoundationIdentity(db: pg.Client, member: { userId: s
 // gate's own rules (writeDoorwaysNamed, stringRunProblems), so a live line and the gate agree on what counts.
 //
 // Before an app's handover its objects still belong to master, where nothing tells them from the foundation's own: the
-// lines name that app as "not judged yet" rather than passing in silence. An app counts as handed over once its owner
-// role owns a schema (the handover gives each app its schemas). Anything an app role already owns is judged either way.
+// lines name that app as "not judged yet" rather than passing in silence, with how many objects in its schemas are not
+// handed over yet. An app counts as handed over once its owner role owns a schema (the handover gives each app its
+// schemas). Anything an app role already owns is judged either way. A U&"…" name in any object's text is reported on
+// the first line, as the gate's rule 11 refuses it: its escapes could spell a doorway.
 //
 // Where the text comes from, each by its own pg_get_* function:
 //   functions and procedures   pg_get_functiondef (it shows begin atomic bodies too, where prosrc is empty; it fails on
@@ -369,18 +371,27 @@ export async function appCodeLines(db: pg.Client): Promise<{ label: string; pass
     const why = ': not judged yet (there is no app list before foundation 0007: run npm run db:foundation)';
     return [L1, L2, L3].map((l) => ({ label: `${l}${why}`, pass: true }));
   }
-  // Each app, and whether its handover has happened (its owner role owns a schema).
-  const apps = (await db.query(`select a.id, exists (select 1 from pg_namespace s join pg_roles r on r.oid = s.nspowner where r.rolname = a.id || '_owner') as handed
-    from foundation.apps a where a.id <> 'foundation' order by a.id`)).rows as { id: string; handed: boolean }[];
-  const waiting = apps.filter((a) => !a.handed).map((a) => a.id);
+  // Each app, whether its handover has happened (its owner role owns a schema), and how many tables, views, sequences,
+  // functions and types in its schemas are owned by someone other than its own roles: before the handover, that is
+  // what is still waiting for it, so a handover left half done shows as a count that isn't 0.
+  const apps = (await db.query(`select a.id, exists (select 1 from pg_namespace s join pg_roles r on r.oid = s.nspowner where r.rolname = a.id || '_owner') as handed,
+      (select count(*) from (
+          select c.relowner as o from pg_class c join pg_namespace s on s.oid = c.relnamespace where s.nspname = any (a.schemas) and c.relkind in ('r', 'p', 'v', 'm', 'S', 'f')
+          union all select p.proowner from pg_proc p join pg_namespace s on s.oid = p.pronamespace where s.nspname = any (a.schemas)
+          union all select t.typowner from pg_type t join pg_namespace s on s.oid = t.typnamespace where s.nspname = any (a.schemas) and t.typtype in ('d', 'e')
+        ) x where pg_get_userbyid(x.o) not in (a.id || '_owner', a.id || '_deploy'))::int as not_yet
+    from foundation.apps a where a.id <> 'foundation' order by a.id`)).rows as { id: string; handed: boolean; not_yet: number }[];
+  const waiting = apps.filter((a) => !a.handed);
   const scope = apps.length === 0 ? ' (no app besides the foundation)'
-    : waiting.length ? ` (${waiting.join(', ')}: not judged yet, ${waiting.length === 1 ? 'its' : 'their'} objects still belong to master until the handover${waiting.length < apps.length ? `; judged: ${apps.filter((a) => a.handed).map((a) => a.id).join(', ')}` : ''})`
+    : waiting.length ? ` (${waiting.map((a) => `${a.id}: not judged yet, ${a.not_yet} object${a.not_yet === 1 ? '' : 's'} in its schemas not handed over yet`).join('; ')}${waiting.length < apps.length ? `; judged: ${apps.filter((a) => a.handed).map((a) => a.id).join(', ')}` : ''})`
     : ` (${apps.map((a) => a.id).join(', ')})`;
   const objects = (await db.query(APP_CODE_SQL)).rows as { kind: string; name: string; text: string }[];
   const named: string[] = [], runs: string[] = [];
   for (const o of objects) {
     const n = writeDoorwaysNamed(o.text);
     if (n.length) named.push(`${o.kind} ${o.name} names ${n.join(', ')}`);
+    // The gate's rule 11: a U&"…" name could spell a doorway in escapes, so it is reported wherever it stands.
+    if (unicodeNamesUsed(o.text)) named.push(`${o.kind} ${o.name} uses a U&"…" name (write the name plainly)`);
     if (o.kind !== 'function' && o.kind !== 'procedure') continue;
     // Each reason, up to its explanation in brackets: "uses EXECUTE", "names dblink_exec", "uses language plv8".
     const r = stringRunProblems(o.text).map((p) => p.split(' (')[0]);

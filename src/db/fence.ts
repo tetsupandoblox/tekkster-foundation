@@ -463,6 +463,8 @@ export const STRING_RUNNERS = new Set(['query_to_xml', 'query_to_xmlschema', 'qu
   'database_to_xml', 'database_to_xmlschema', 'database_to_xml_and_xmlschema', 'ts_stat', 'ts_rewrite']);
 // Rule 15's extension prefix: any name starting with it runs a query given as text.
 export const STRING_RUNNER_PREFIX = 'dblink';
+// Rule 11's pattern: U&" starting a name (a $ that closes a $tag$ body is not part of a name).
+const UNICODE_NAME = /(?<![\w$])u&"/i;
 // Rule 16: the only languages whose bodies the gate reads as SQL.
 const READ_LANGUAGES = new Set(['sql', 'plpgsql']);
 
@@ -772,7 +774,7 @@ export function fence(dir: string, policy: MigrationPolicy, ctx: PolicyContext =
 
     // 11. No U&"…" names: their escapes are never decoded here, so "set\005fconfig" could hide any name. (A $ that
     // closes a $tag$ body is not part of a name, so it doesn't hide the U&"…" written straight after it.)
-    if (/(?<![\w$])u&"/i.test(blankDollarTags(code))) fail('uses a U&"…" name (write the name plainly)');
+    if (UNICODE_NAME.test(blankDollarTags(code))) fail('uses a U&"…" name (write the name plainly)');
 
     // 12. The runner owns the transaction: one file, one transaction, stepped into the owner. A migration that
     // commits, rolls back, or opens or ends its own would split that bracket. Read in bodies too (a DO block or
@@ -822,6 +824,11 @@ export function writeDoorwaysNamed(text: string): string[] {
   const named = new Set<string>();
   for (const k of tokens(blankDollarTags(blankStrings(readSql(text, true))))) { const n = lower(k); if (WRITE_DOORWAYS.includes(n)) named.add(n); }
   return [...named];
+}
+// Rule 11: does the text use a U&"…" name (comments gone, strings blanked)? Its escapes are never decoded, so it could
+// spell any name, a doorway's included.
+export function unicodeNamesUsed(text: string): boolean {
+  return UNICODE_NAME.test(blankDollarTags(blankStrings(readSql(text, true))));
 }
 // Rules 14–16: how the text runs SQL from a string (EXECUTE, STRING_RUNNERS, dblink*, a language the gate can't read).
 export function stringRunProblems(text: string): string[] {
