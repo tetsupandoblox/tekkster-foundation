@@ -132,7 +132,7 @@ returns void language sql set search_path = '' as $$
   lock table foundation.change_log in exclusive mode
 $$;
 
--- The one writer (0008's, with only the lock line changed).
+-- The one writer (0008's, with only the lock line changed). Its callers hold foundation.take_change_lock() before calling it.
 create or replace function foundation.log_change(kind text, app text, subject uuid, detail jsonb)
 returns bigint language sql set search_path = '' as $$
   select foundation.require_read_committed();
@@ -266,14 +266,14 @@ revoke execute on function foundation.take_change_lock(), foundation.log_change(
 -- MAINTAIN (Postgres 17) on the log for visitors, signed-in people and the server: 0008's list predates it.
 revoke maintain on foundation.change_log from public, anon, authenticated, service_role;
 -- As in section 1: if a right that lets its holder lock the log against writers was given by anyone but the owner, stop,
--- with nothing applied, naming it.
+-- with nothing applied, naming it. (REFERENCES and TRIGGER count too: adding a foreign key or a trigger to the log locks it.)
 do $check$
 declare
   held text;
 begin
   select string_agg(r || ' ' || p, ', ' order by r, p) into held
     from unnest(array['public', 'anon', 'authenticated', 'service_role']) r,
-         unnest(array['INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'MAINTAIN']) p
+         unnest(array['INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER', 'MAINTAIN']) p
    where has_table_privilege(r, 'foundation.change_log', p);
   if held is not null then
     raise exception 'foundation 0012: nobody but its owner may lock the change log against writers, but these rights on foundation.change_log are still held (given by someone other than the table owner): %. Take them back as whoever gave them, then run this again.', held;

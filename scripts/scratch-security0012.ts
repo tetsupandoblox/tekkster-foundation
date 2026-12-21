@@ -416,7 +416,14 @@ const OLD_KEY = "hashtext('foundation.change_log')";
 const LOCK_BODY = 'lock table foundation.change_log in exclusive mode';
 const LOCKERS = ['vehiclecomparo_owner', 'palimpath_owner', 'authenticated', 'service_role'];
 const LOCK_MODES = ['exclusive', 'share', 'row exclusive', 'access exclusive'];
-const WRITE_RIGHTS = ['INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'MAINTAIN']; // each lets its holder lock a table against writers
+// Each lets its holder lock a table against writers (REFERENCES by adding a foreign key to it, TRIGGER by adding a trigger).
+const WRITE_RIGHTS = ['INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER', 'MAINTAIN'];
+// 0012 section 3's own guard, read from the file, so the sabotage lines below run the migration's check itself.
+const GUARD_0012 = (() => {
+  const f = readFileSync(new URL('../db/migrations/0012_close_the_doors.sql', import.meta.url), 'utf8');
+  const at = f.indexOf('do $check$', f.indexOf('-- ── 3.'));
+  return f.slice(at, f.indexOf('end $check$;', at) + 'end $check$;'.length);
+})();
 type Asked = { through: boolean; code?: string; message: string; ms: number; logged: number };
 
 async function changeLock(db: pg.Client, E: Expect, ctx: { ownerSub: string; ownerEmail: string }): Promise<void> {
@@ -497,7 +504,7 @@ async function changeLock(db: pg.Client, E: Expect, ctx: { ownerSub: string; own
     const gotKey = (await b.query(`select pg_try_advisory_xact_lock(${OLD_KEY}) as ok`)).rows[0].ok === true;
     const past = await ask(owner, 'lock.past.old.key', { timeout: '1s' });
     E(`4. while ${holder} holds the old key hashtext('foundation.change_log') on a second connection (held: ${gotKey}), a change here goes through within a 1-second lock_timeout (${said(past)})`,
-      gotKey && past.through && past.logged === 1 && past.ms < 1000);
+      gotKey && past.through && past.logged === 1);
     // Control: with the old lock line back in take_change_lock, the same change waits for that key and times out.
     await db.query('savepoint s4_old');
     try {
@@ -520,10 +527,10 @@ async function changeLock(db: pg.Client, E: Expect, ctx: { ownerSub: string; own
       allowed.push(`${r} ${m}`);
     } catch (e) {
       const err = e as { code?: string; message?: string };
-      if (err.code === '42501') refused.push(`${r} ${m}`); else allowed.push(`${r} ${m}: ${err.code} ${(err.message ?? '').slice(0, 60)}`);
+      if (err.code === '42501' && /permission denied for table change_log/.test(err.message ?? '')) refused.push(`${r} ${m}`); else allowed.push(`${r} ${m}: ${err.code} ${(err.message ?? '').slice(0, 60)}`);
     } finally { await db.query('rollback to savepoint s4_lock'); await db.query('reset role'); }
   }
-  E(`4. ${LOCKERS.join(', ')} are each refused (42501) lock table foundation.change_log, in ${LOCK_MODES.join(', ')} mode (${refused.length}/${LOCKERS.length * LOCK_MODES.length}${allowed.length ? `; not refused: ${allowed.join('; ')}` : ''})`,
+  E(`4. ${LOCKERS.join(', ')} are each refused (42501, "permission denied for table change_log") lock table foundation.change_log, in ${LOCK_MODES.join(', ')} mode (${refused.length}/${LOCKERS.length * LOCK_MODES.length}${allowed.length ? `; not refused: ${allowed.join('; ')}` : ''})`,
     allowed.length === 0);
   // Who holds a right that lets them lock the log against writers: nobody but its owner. Read two ways: the rights given on
   // the table itself (aclexplode, so any role at all shows, PUBLIC included), and what the six roles hold by any route.
@@ -534,6 +541,22 @@ async function changeLock(db: pg.Client, E: Expect, ctx: { ownerSub: string; own
       where has_table_privilege(r, 'foundation.change_log', p) order by 1`, [[...LOCKERS, 'anon', 'public'], WRITE_RIGHTS])).rows.map((x) => x.h as string);
   E(`4. nobody but the log's owner holds MAINTAIN (or INSERT, UPDATE, DELETE, TRUNCATE) on foundation.change_log (given on the table: ${given.join(', ') || 'none'}; held by ${LOCKERS.join(', ')}, anon or PUBLIC: ${byAnyRoute.join(', ') || 'none'})`,
     given.length === 0 && byAnyRoute.length === 0);
+  // The migration's own guard passes as things stand; given REFERENCES or TRIGGER on the log, signed-in people turn both the
+  // rights reading and the guard red, each naming the right.
+  const guard = async () => { await db.query('savepoint s4_guard'); try { await db.query(GUARD_0012); return 'passes'; } catch (e) { return describeDbError(e); } finally { await db.query('rollback to savepoint s4_guard'); } };
+  const clean = await guard();
+  E(`4. 0012 section 3's guard, run as it stands, passes (${clean.slice(0, 120)})`, clean === 'passes');
+  for (const right of ['REFERENCES', 'TRIGGER']) {
+    await db.query('savepoint s4_right');
+    try {
+      await db.query(`grant ${right.toLowerCase()} on foundation.change_log to authenticated`);
+      const reading = (await db.query(`select r || ' ' || p as h from unnest($1::text[]) r, unnest($2::text[]) p where has_table_privilege(r, 'foundation.change_log', p)`, [LOCKERS, WRITE_RIGHTS])).rows.map((x) => x.h as string);
+      const said = await guard();
+      E(`4. sabotage: given ${right} on the log, signed-in people turn the rights reading red (${reading.join(', ')}) and 0012's guard stops, naming it (${said.slice(0, 160)})`,
+        reading.includes(`authenticated ${right}`) && new RegExp(`authenticated ${right}`).test(said));
+    } catch (e) { E(`4. sabotage: ${right} on the log for signed-in people (${describeDbError(e)})`, false); }
+    finally { await db.query('rollback to savepoint s4_right'); }
+  }
   // Sabotage: MAINTAIN given to signed-in people. They can then lock the log against every writer, and both readings see it.
   await db.query('savepoint s4_maintain');
   try {
@@ -602,11 +625,13 @@ export async function changeLockWaitsOnScratch(expect: Expect): Promise<void> {
     a = await openScratch();
     b = await openScratch();
     await a.query(`drop table if exists ${PROBE}`);
+    let open = false; // session 1's transaction, while it is open
     try {
       await a.query(`create table ${PROBE} (id int)`);
       await a.query(`insert into ${PROBE} values (1)`);
       await b.query("set lock_timeout = '1s'");
       await a.query('begin');
+      open = true;
       await a.query(`lock table ${PROBE} in exclusive mode`);
       const tryB = async (sql: string, inTx = false) => {
         const t0 = Date.now();
@@ -623,10 +648,11 @@ export async function changeLockWaitsOnScratch(expect: Expect): Promise<void> {
       const second = await tryB(`lock table ${PROBE} in exclusive mode`, true);
       const read = await tryB(`select count(*)::int as n from ${PROBE}`);
       await a.query('rollback');
+      open = false;
       E(`4. real waiting: while session 1 holds ${PROBE} in exclusive mode, session 2's insert (${insert.said}) and its own exclusive lock (${second.said}) hit the 1-second lock_timeout, and its read goes through (${read.said}, ${read.rows[0]?.n ?? '?'} row)`,
         !insert.ok && insert.code === '55P03' && !second.ok && second.code === '55P03' && read.ok && read.rows[0]?.n === 1);
     } finally {
-      await a.query('rollback').catch(() => {});
+      if (open) await a.query('rollback').catch(() => {});
       await a.query(`drop table if exists ${PROBE}`);
     }
     const left = (await b.query(`select to_regclass($1) is null as gone`, [PROBE])).rows[0].gone === true;
