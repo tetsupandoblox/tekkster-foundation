@@ -1043,7 +1043,7 @@ select jsonb_pretty(jsonb_build_object(
      from pg_class c join pg_namespace n on n.oid = c.relnamespace, aclexplode(c.relacl) x
      where n.nspname || '.' || c.relname in ('foundation.members', 'public.members', 'foundation.change_log')
        and x.privilege_type = 'MAINTAIN' and x.grantee <> c.relowner),
-  'request_change_in_public', (select jsonb_agg(concat_ws(' | ', oidvectortypes(p.proargtypes), 'kind ' || p.prokind, 'owned by ' || pg_get_userbyid(p.proowner),
+  'request_change_in_public', (select jsonb_agg(concat_ws(' | ', oidvectortypes(p.proargtypes), 'kind ' || p.prokind::text, 'owned by ' || pg_get_userbyid(p.proowner),
          case when p.proowner = (select nspowner from pg_namespace where nspname = 'foundation') then 'the owner of schema foundation' else 'NOT the owner of schema foundation' end))
      from pg_proc p join pg_namespace n on n.oid = p.pronamespace
      where n.nspname = 'public' and p.proname = 'request_change'),
