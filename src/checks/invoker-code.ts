@@ -111,6 +111,16 @@ col_type(t, used, app) as (
     and dep.objsubid = 0
   where true -- every type a route's expression uses
   union
+  -- An index's expression columns store the expression's result type. Postgres 17 also links the index to that type, but
+  -- this does not rest on it: whatever makes the value (a definer function included), the stored column has the type. The
+  -- label matches the index's route above, so the two never name the same type twice. Columns copied from the table
+  -- (indkey not 0) are already its column types. The other relations attached to a table store only built-in types: its
+  -- TOAST table (oid, integer, bytea) and its owned sequences.
+  select a.atttypid, pg_catalog.format('used by index %I.%I on %s', r.nspname, ic.relname, r.name), r.app
+    from pg_catalog.pg_index i join app_rel r on r.oid = i.indrelid join pg_catalog.pg_class ic on ic.oid = i.indexrelid
+    join pg_catalog.pg_attribute a on a.attrelid = i.indexrelid and a.attnum > 0 and i.indkey[a.attnum - 1] = 0
+  where true -- every type an index expression column stores
+  union
   select x.next, ct.used, ct.app from col_type ct join pg_catalog.pg_type ty on ty.oid = ct.t
   cross join lateral (
     select ty.typbasetype as next where ty.typtype = 'd'

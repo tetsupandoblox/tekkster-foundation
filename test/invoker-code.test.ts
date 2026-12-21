@@ -53,6 +53,7 @@ test("the guard judges the apps' tables by the ownership map, never the foundati
     assert.ok(builtins.some((s) => s.startsWith('pg_catalog.') && s.includes(b)), `refused built-in ${b}`);
   assert.match(q.sql, /where true -- every type a column uses/, 'every column type is linked, not only domains');
   assert.match(q.sql, /where true -- every type a route's expression uses/, "the types a route's expression uses are followed too");
+  assert.match(q.sql, /where true -- every type an index expression column stores/, "the types an index's expression columns store are followed too");
   for (const b of ['pg_input_is_valid(text, text)', 'pg_input_error_info(text, text)', 'domain_in(cstring, oid, integer)', 'array_in(cstring, oid, integer)',
     'record_in(cstring, oid, integer)', 'range_in(cstring, oid, integer)', 'multirange_in(cstring, oid, integer)'])
     assert.ok(builtins.includes(`pg_catalog.${b}`), `refused built-in ${b}`);

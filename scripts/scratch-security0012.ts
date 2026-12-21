@@ -1218,6 +1218,14 @@ async function lookBeforeWriting(db: pg.Client, E: Expect): Promise<void> {
       `create index scratch_t8_gx on ${T} using gist ((case when id > 0 then '[1,2)'::ops.scratch_t8_rng else '[2,3)'::ops.scratch_t8_rng end))`],
       write: [`insert into ${T} (id) select g from generate_series(-1000, 1000) g`],
       names: /ops\.scratch_t8_diff\(a double precision, b double precision\).*range type ops\.scratch_t8_rng.*index ops\.scratch_t8_gx on ops\.scratch_t8/ },
+    // A range type made by a security definer function in an index expression. The catalog links the index to the function
+    // alone, never to the type it returns; the index's own stored column has that type, and GiST runs its subtype_diff.
+    { name: 'a range type returned by a definer function in an index expression', sql: [TABLE, RANGE_DIFF,
+      'create type ops.scratch_t8_rng as range (subtype = float8, subtype_diff = ops.scratch_t8_diff)',
+      "create function ops.scratch_t8_mk(i int) returns ops.scratch_t8_rng language plpgsql immutable security definer set search_path = '' as $f$ begin return ops.scratch_t8_rng(i, i + 1); end $f$",
+      `create index scratch_t8_mx on ${T} using gist ((ops.scratch_t8_mk(id)))`],
+      write: [`insert into ${T} (id) select g from generate_series(1, 2000) g`],
+      names: /ops\.scratch_t8_diff\(a double precision, b double precision\).*range type ops\.scratch_t8_rng.*used by index ops\.scratch_t8_mx on ops\.scratch_t8/ },
     { name: 'a domain used only inside a default', sql: [TABLE, FN, DOMAIN_CHECKED,
       `alter table ${T} alter column note set default ((('1'::ops.scratch_t8_dc))::int)::text`],
       write: [INSERT], names: /ops\.scratch_t8_mark\(i integer\).*domain ops\.scratch_t8_dc.*default of ops\.scratch_t8\.note/ },
@@ -1300,15 +1308,31 @@ async function lookBeforeWriting(db: pg.Client, E: Expect): Promise<void> {
     E(`7. ...and with the list in place it is (control)`, (await invokerCodeReachable(db)).some((l) => piv.names.test(l)));
   });
   const UNSEEDED = INVOKER_CODE_SQL.replace("where true -- every type a route's expression uses", "where false -- every type a route's expression uses");
+  // An index's stored expression columns (fix round 3) also find a type used inside an index expression, so both are off here.
+  const TYPES_OFF = UNSEEDED.replace('where true -- every type an index expression column stores', 'where false -- every type an index expression column stores');
   for (const prefix of ['a range type used only inside an index expression', 'a domain used only inside a default']) {
     const r = routeOf(prefix);
     await planted(`sabotage, expression types not followed (${prefix})`, r.sql, async () => {
       E(`7. sabotage, expression types not followed: the query changed`, UNSEEDED !== INVOKER_CODE_SQL);
-      const off = await withoutFix(UNSEEDED, await params());
+      const off = await withoutFix(TYPES_OFF, await params());
       E(`7. sabotage, expression types not followed: ${prefix} is no longer seen (${off.join(' | ') || 'nothing found'})`, !off.some((l) => r.names.test(l)));
       E(`7. ...and with them followed it is (control: ${prefix})`, (await invokerCodeReachable(db)).some((l) => r.names.test(l)));
     });
   }
+
+  // Fix round 3: an index's stored expression columns are followed on their own, not only through the expression's links.
+  // With the expression seed off, the stored columns alone still find the definer-made range; with both off, nothing does.
+  const NO_INDEX_COLS = INVOKER_CODE_SQL.replace('where true -- every type an index expression column stores', 'where false -- every type an index expression column stores');
+  const NEITHER = UNSEEDED.replace('where true -- every type an index expression column stores', 'where false -- every type an index expression column stores');
+  const mk = routeOf('a range type returned by a definer function');
+  await planted('sabotage, index expression columns not followed', mk.sql, async () => {
+    E(`7. sabotage, index expression columns not followed: the query changed`, NO_INDEX_COLS !== INVOKER_CODE_SQL && NEITHER !== UNSEEDED);
+    const alone = await withoutFix(UNSEEDED, await params());
+    E(`7. with the expression's links not followed, the index's stored column alone still finds the definer-made range`, alone.some((l) => mk.names.test(l)));
+    const off = await withoutFix(NEITHER, await params());
+    E(`7. sabotage, with neither followed the definer-made range is no longer seen (${off.join(' | ') || 'nothing found'})`, !off.some((l) => mk.names.test(l)));
+    E(`7. ...and with them followed it is (control: the definer-made range)`, (await invokerCodeReachable(db)).some((l) => mk.names.test(l)));
+  });
 
   // Sabotage: an app-owned operator in a check constraint. Postgres links the constraint to the operator, not to the function
   // behind it, so the function routes alone would pass it. Any operator an app owns is refused outright.
