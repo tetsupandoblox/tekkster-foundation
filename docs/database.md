@@ -575,7 +575,7 @@ cd ~/tetsuapps/MapsInteractiveFun-ostiarch && git push origin ostiarch-phase-1:m
 
 **Your open choice:** `tekkster.works` itself (the bare address) goes through Palimpath's old `/apps` page, which redirects to Ostiarch's `/account#your-apps`. Until 0.8.0 that ended on My account. **Since 0.8.0 it ends on Apps**, the launch pad, because Ostiarch now sends `/account#your-apps` to `/`. Keep that, or point `tekkster.works` somewhere else in Vercel. Your call; nothing depends on it.
 
-**The two worktrees' `.env.local` copies stay until the cleanup is run.** It was step E of the 0.7.1 steps below; it is now step F of the 0.8.1 steps, because those use the files too. One cleanup for 0.7.0, 0.7.1 and 0.8.1.
+**The two worktrees' `.env.local` copies were deleted on 15 Dec 2026.** That was step F of the 0.8.1 steps (once step E of the 0.7.1 steps below): one cleanup for 0.7.0, 0.7.1 and 0.8.1.
 
 ### A note on what the scratch rehearsal assumes about new functions
 
@@ -583,7 +583,7 @@ Supabase gives every new function in `public` a run right for signed-out visitor
 
 ## Foundation 0.7.1: the live steps
 
-**What this is:** foundation 0.7.1 lets Ostiarch launch your apps. Migration 0010 gives each app its address, renames the foundation app to Ostiarch, and adds one new kind of change: setting an app's address. Ostiarch's My account then shows each app as an "Open … ↗" button. 0010 applied live on 13 Dec 2026 (steps 0, A–D); step E, the worktree cleanup, is still to do. It now runs after 0.8.1's database step, as that section's step F.
+**What this is:** foundation 0.7.1 lets Ostiarch launch your apps. Migration 0010 gives each app its address, renames the foundation app to Ostiarch, and adds one new kind of change: setting an app's address. Ostiarch's My account then shows each app as an "Open … ↗" button. 0010 applied live on 13 Dec 2026 (steps 0, A–D). Step E, the worktree cleanup, ran on 15 Dec 2026, as 0.8.1's step F.
 
 **First, check the two worktrees still have their live settings.** Steps B and C need them:
 
@@ -681,7 +681,7 @@ cd ~/tetsuapps/tekkster-foundation && git checkout main && git merge --ff-only o
 
 ### E. Delete the worktrees' live settings
 
-**Don't run this here: it is now 0.8.1's step F.**
+**Done on 15 Dec 2026, as 0.8.1's step F. Don't run it again.**
 
 Only once B to D are done and both live sites look right (this was the 0.7.0 section's last step, moved here so the 0.7.1 steps could use the files):
 
@@ -777,7 +777,7 @@ If anything looks wrong, tell Boswell. Rolling back is step C's undo.
 
 ## Ostiarch 0.8.1: going live
 
-**Live on 14 Dec 2026** (tag `v0.8.1`, main `febe778`). Steps 0 and A–E have run. Step F, the worktree cleanup, is still to do. On the way, both apps had to move to `#v0.8.1` first: their checks on v0.7.0 didn't know 0011's new public read.
+**Live on 14 Dec 2026** (tag `v0.8.1`, main `febe778`). Steps 0 and A–F have run: F, the worktree cleanup, on 15 Dec 2026. On the way, both apps had to move to `#v0.8.1` first: their checks on v0.7.0 didn't know 0011's new public read.
 
 **What this is:** 0.8.1 lets a guest do three new things.
 - **Leave this app:** remove your own role in one app, from My account. An App owner hands the app over first.
@@ -797,7 +797,7 @@ It changes the database: migration 0011 adds the locked requests record, five ne
 
 **It needs 0.7.2 and 0.8.0 live first** (the spec, §6b). Both went live on 13 Dec 2026 (tags `v0.7.2` and `v0.8.0`), so nothing waits on them.
 
-**0.7.1's step E is still pending.** It deletes the two worktrees' live settings. It now comes after this release's database step, as one cleanup for 0.7.0, 0.7.1 and 0.8.1: step F below.
+**0.7.1's step E ran here, as step F below,** on 15 Dec 2026. It deleted the two worktrees' live settings: one cleanup for 0.7.0, 0.7.1 and 0.8.1.
 
 **First, check the worktree still has its live settings.** Steps B and C need them:
 
@@ -932,7 +932,7 @@ If anything looks wrong, tell Boswell. Rolling back Ostiarch is step D's undo.
 
 ### F. Delete the worktrees' live settings
 
-This is 0.7.1's step E, still pending, moved here so 0.8.1's steps B and C could use the files. It is the one cleanup for 0.7.0, 0.7.1 and 0.8.1. Only once B to E are done and both live sites look right, and **with your go:**
+**Done on 15 Dec 2026.** This was 0.7.1's step E, moved here so 0.8.1's steps B and C could use the files. It is the one cleanup for 0.7.0, 0.7.1 and 0.8.1. Only once B to E are done and both live sites look right, and **with your go:**
 
 ```
 ! rm ~/tetsuapps/VehicleComparo-ostiarch/.env.local
@@ -942,6 +942,223 @@ This is 0.7.1's step E, still pending, moved here so 0.8.1's steps B and C could
 *What this does:* removes the second copy of each app's live database addresses and deploy logins. Nothing is lost: the originals stay in `~/tetsuapps/VehicleComparo` and `~/tetsuapps/MapsInteractiveFun`.
 *What to look for:* no output. A later `ls` of either path says "No such file or directory".
 *Undo:* **this cannot be undone,** except by copying the file again from those folders.
+
+## Foundation 0.8.2: going live
+
+**Not yet run.** Each step marked **with your go** waits for it. Release day is a sitting: Boswell narrates each step before you run it.
+
+**What this is:** a security release of the shared database layer and of Ostiarch. Migration 0012 makes five things true:
+1. **The server holds no right on the guest list.** The server's key (`service_role`) reads and changes guests only through the foundation's own functions.
+2. **The change path takes a change only when it is asked for directly.** Nothing may sit in between: no trigger, no other function, no rule.
+3. **The change path's lock is the Log's own.** Every change locks `foundation.change_log` until it ends.
+4. **In Ostiarch itself, only the platform owner gives power.** Only they give someone a role with powers, or tick a power on for a role.
+5. **Someone with no role in an app gets one answer about it,** whether the app exists or not.
+
+Three more things change outside the database:
+- **The gate** refuses three more things in an app's migration.
+- **Each app's preflight** gains four lines (step G lists them).
+- **The handover check looks first.** Before it writes as master, it looks for app code that would run with master's rights, and refuses if it finds any.
+
+**Done on live before this release:** the legacy API keys are switched off (19 Dec 2026).
+
+**VehicleComparo goes live the same night,** with its own migration 0021. Its release notes give the commands. They slot in at step H.
+
+**Both apps move their pin to `#v0.8.2` that night.** On v0.8.1, an app's check expects the server's old rights on the guest list. So once 0012 is on, a v0.8.1 preflight goes red on that one line. Palimpath needs the pin and a preflight, nothing else.
+
+**0012 is repaired forward, never undone.** An undo would give the server its rights on the guest list back. It would also let changes in from inside other statements again. If something goes wrong after 0012, a new migration fixes it on top. The one repair prepared ahead is 0013, on the local branch `security-0.8.3`: see "If every change in Ostiarch is refused (0.8.2)", below.
+
+**Why 0012 goes on before the tag is published (D before E):** the foundation's repository is public. Step D installs 0.8.2 from this laptop's own copy of the branch, not from GitHub. So the database is already closed when the code that closes it becomes public. The tag then names the very commit that was applied.
+
+**First, check the folder that runs the database step still has its live settings:**
+
+```
+! ls ~/tetsuapps/VehicleComparo/.env.local
+```
+
+*What this does:* lists the file by name only. It never shows what is inside.
+*What to look for:* the path printed back. It must be the folder that holds `FOUNDATION_MIGRATE_DATABASE_URL`. (0.8.1 ran from the `-ostiarch` worktrees. Their copies were deleted on 15 Dec 2026.) If it says "No such file or directory", stop and tell Boswell. Name the folder you find; don't guess.
+
+**The order at a glance:**
+
+| Step | What happens | Where |
+|---|---|---|
+| 0 | Rehearse on scratch | the foundation's 0.8.2 worktree |
+| A | Bring in `main`, then check the release | the foundation's 0.8.2 worktree |
+| B | Find live's Postgres log (your own check) | the Supabase dashboard |
+| C | The grantor read (look only) | the Supabase SQL editor |
+| D | Apply 0012, as the foundation's own login | VehicleComparo's folder |
+| E | Publish the tag `v0.8.2` only | the foundation's 0.8.2 worktree |
+| F | Both apps move their pin to `#v0.8.2` | both apps |
+| G | Both preflights, all green | both apps |
+| H | VehicleComparo's 0021, then its preflight | VehicleComparo |
+| I | Push `main`: Ostiarch redeploys, and you look | the foundation, then the browser |
+| J | The outsider probe | Boswell, with your go |
+| K | One real change in Ostiarch, and its Log line | the browser |
+
+**Why K is last, and what it proves:** K is the only true test of step 2 above through the live API. Everything before it was proven on scratch. If K is refused, go to "If every change in Ostiarch is refused (0.8.2)". The repair for that is ready. You may run K straight after D instead, to know sooner: nothing between them depends on it.
+
+### 0. Rehearse
+
+```
+! cd ~/tetsuapps/tekkster-foundation-0.8.2 && npm run test:scratch
+```
+
+*What this does:* builds a whole database on scratch, plays every migration up to 0012 in live's order, runs every check, and undoes everything. It takes about 25 minutes.
+*What to look for:* `SCRATCH TESTS PASS`. A red cross outside a line that says `sabotage` means stop.
+*Undo:* none needed. Nothing was saved.
+
+### A. Bring in `main`, then check the release
+
+```
+! cd ~/tetsuapps/tekkster-foundation-0.8.2 && git log --oneline -1 main && git merge --no-edit main && npm run release:check
+```
+
+*What this does:* merges `main` (85c4da2, docs only: one line in `docs/ostiarch-design.md` §7, "a visual redesign of Ostiarch joins the later phase") into `security-0.8.2`. So `main` can later move to the release in one step. Then it checks the release. Nothing leaves the laptop.
+*What to look for:* the first line printed reads `85c4da2 Design: a visual redesign of Ostiarch joins the later phase (look only)`. If it names another commit, `main` has moved since: stop and tell Boswell, so the newer `main` gets a look first. Then `RELEASE CHECK PASS — ready to tag v0.8.2`.
+*Undo:* `git reset --hard HEAD~1` takes the merge back out, before step D only. Boswell says so before running it, because it throws work away.
+
+### B. Find live's Postgres log (your own check)
+
+In the Supabase dashboard: your project → **Logs** → **Postgres**. Find any line from the last hour, then try the search box with a word such as `error`.
+
+*What this does:* nothing changes. It only makes sure you can reach the log before you need it.
+*Why:* if step K is refused, the diagnosis reads the refused statement in this log. The repair page depends on it.
+*What to look for:* you can see log lines, and the search works. If you can't find it, tell Boswell before step D.
+
+### C. The grantor read (look only)
+
+Paste this into the Supabase SQL editor and run it:
+
+```sql
+-- Foundation 0.8.2, the grantor read. Look-only: it reads the catalog and writes nothing.
+select jsonb_pretty(jsonb_build_object(
+  'rights_on_guest_list_and_log', (select jsonb_agg(concat_ws(' | ', n.nspname || '.' || c.relname, x.privilege_type,
+         case when x.grantee = 0 then 'PUBLIC' else pg_get_userbyid(x.grantee) end, 'given by ' || pg_get_userbyid(x.grantor))
+         order by n.nspname, c.relname, 3, x.privilege_type)
+     from pg_class c join pg_namespace n on n.oid = c.relnamespace, aclexplode(c.relacl) x
+     where n.nspname || '.' || c.relname in ('foundation.members', 'public.members', 'foundation.change_log')
+       and x.grantee <> c.relowner),
+  'maintain_on_guest_list_and_log', (select coalesce(jsonb_agg(concat_ws(' | ', n.nspname || '.' || c.relname,
+         case when x.grantee = 0 then 'PUBLIC' else pg_get_userbyid(x.grantee) end, 'given by ' || pg_get_userbyid(x.grantor))), '[]'::jsonb)
+     from pg_class c join pg_namespace n on n.oid = c.relnamespace, aclexplode(c.relacl) x
+     where n.nspname || '.' || c.relname in ('foundation.members', 'public.members', 'foundation.change_log')
+       and x.privilege_type = 'MAINTAIN' and x.grantee <> c.relowner),
+  'request_change_in_public', (select jsonb_agg(concat_ws(' | ', oidvectortypes(p.proargtypes), 'kind ' || p.prokind, 'owned by ' || pg_get_userbyid(p.proowner),
+         case when p.proowner = (select nspowner from pg_namespace where nspname = 'foundation') then 'the owner of schema foundation' else 'NOT the owner of schema foundation' end))
+     from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+     where n.nspname = 'public' and p.proname = 'request_change'),
+  'create_on_public', (select jsonb_agg(distinct w) from (
+       select pg_get_userbyid(nspowner) || ' (owner)' as w from pg_namespace where nspname = 'public'
+       union all
+       select case when x.grantee = 0 then 'PUBLIC' else pg_get_userbyid(x.grantee) end
+         from pg_namespace n, aclexplode(n.nspacl) x where n.nspname = 'public' and x.privilege_type = 'CREATE') h),
+  'create_on_public_for_api_roles', (select jsonb_object_agg(r, has_schema_privilege(r, 'public', 'CREATE'))
+     from unnest(array['anon', 'authenticated', 'service_role']) r)
+)) as look;
+```
+
+*What this does:* reads who holds which right on the guest list and on the Log, and who gave it. It also reads the functions named `request_change` in `public`, and who may create objects in `public`. It writes nothing.
+*What to look for,* key by key:
+- **`rights_on_guest_list_and_log`:** every line ends `given by foundation_owner`. The server's four rights on each guest-list object should be there (SELECT, INSERT, UPDATE, DELETE: read on 20 Dec 2026); 0012 takes them away. **If any line names another giver, stop and tell Boswell.** 0012 would stop too, with nothing applied, naming that right. Whoever gave it takes it back first, as a step of its own.
+- **`maintain_on_guest_list_and_log`:** `[]` (empty), or only lines ending `given by foundation_owner`. MAINTAIN is the right Postgres 17 added; 0012 takes it away from visitors, signed-in people and the server. If a line names another giver, stop and tell Boswell, as above.
+- **`request_change_in_public`:** exactly one line: `text, text, jsonb | kind f | owned by foundation_owner | the owner of schema foundation`. Any other line means a second function by that name. Stop and tell Boswell: once 0012 is on, it would pause every change (the repair page's "A different sentence" says why).
+- **`create_on_public`:** only the master account (`postgres`), `foundation_owner` and `vehiclecomparo_owner`, in any order. `pg_database_owner (owner)` may appear too: that is Postgres's name for whoever owns the database.
+- **`create_on_public_for_api_roles`:** `false` for all three: `anon`, `authenticated` and `service_role`. If any says `true`, stop and talk it through with Boswell before step D.
+*Undo:* none needed. Nothing changes.
+
+### D. Apply 0012, as the foundation's own login
+
+This changes the live database. **With your go:**
+
+```
+! cd ~/tetsuapps/VehicleComparo && npm install --no-save "git+file://$HOME/tetsuapps/tekkster-foundation#security-0.8.2" && npm run db:foundation
+```
+
+*What this does:* puts 0.8.2 into VehicleComparo's folder for this one command, from this laptop's own copy of the branch (only what is committed on it), without changing its `package.json` (`--no-save`). Then it applies 0012, logged in as `foundation_deploy` (from `FOUNDATION_MIGRATE_DATABASE_URL`), and records 0.8.2 as the database's foundation version. 0012 is the last file, so no `--until` is needed.
+*What to look for:* `✅ applied` for `0012_close_the_doors.sql`, then `Done: 1 applied now, …`, ending `database foundation version: 0.8.2 or newer.`
+*If it stops with* `foundation 0012: the server must hold no right on the guest list, … (given by someone other than the table owner): …`: nothing was applied. Tell Boswell. The right it names is taken back by whoever gave it, then this step runs again. The same goes for the Log's message, `foundation 0012: nobody but its owner may lock the change log against writers, …`.
+*Then put the folder back on its own pin:*
+
+```
+! cd ~/tetsuapps/VehicleComparo && npm install
+```
+
+*Undo:* none. **0012 is repaired forward, never undone** (see above).
+
+### E. Publish the tag `v0.8.2` only
+
+**With your go:**
+
+```
+! cd ~/tetsuapps/tekkster-foundation-0.8.2 && git tag v0.8.2 security-0.8.2 && git push origin v0.8.2
+```
+
+*What this does:* names the branch's last commit `v0.8.2`, the very commit step D applied, and sends only that name to GitHub (a public repository). `main` does not move yet, so Vercel builds nothing.
+*What to look for:* the push lists `v0.8.2` only.
+*Undo:* a pushed tag is never moved: a fix would be 0.8.3.
+
+### F. Both apps move their pin to `#v0.8.2`
+
+In each app's `package.json`, the line `"tekkster-foundation": "github:tetsupandoblox/tekkster-foundation#v0.8.1"` ends `#v0.8.2` instead. Then `npm install` in that app.
+- **VehicleComparo:** its release branch already carries the new pin. Its release notes say when it is installed.
+- **Palimpath:** the pin and a preflight, nothing else. PB does it in its own session, with your go.
+
+*What this does:* each app's checks become 0.8.2's, which know the server's new rights. Neither app's site changes.
+*Undo:* the pin goes back to `#v0.8.1`. Its preflight would then be red on the server's rights line, as expected.
+
+### G. Both preflights, all green
+
+```
+! cd ~/tetsuapps/VehicleComparo && npm run preflight
+! cd ~/tetsuapps/MapsInteractiveFun && npm run preflight
+```
+
+*What this does:* each app's read-only live checks. Nothing is saved. PB runs Palimpath's.
+*What to look for:* every line green. The foundation version line says the database (`0.8.2`) is at least the app's (`0.8.2`). The identity check holds four lines new in 0.8.2:
+- `the server (service_role) holds no right on the guest list, table or view` (it replaces the old "may read and change the guest list through public.members (4/4)")
+- `no app code names a doorway that writes`
+- `no app function runs SQL from a string`
+- `every public function with a doorway's name belongs to the foundation`
+
+**How Palimpath shows them:** its preflight prints the identity check as one line with a count, `✅ db: identity (member IDs, directory, who am I): N checked, 0 failures`. A line's own words appear only if it goes red. So a green identity line with 0 failures means all four passed. It runs the identity check only when your `OWNER_EMAIL` has a Google sign-in record on live; otherwise that line is red and says `OWNER_EMAIL has no Google sign-in record`. (Not verified on live yet: read from Palimpath's code, and green on scratch.)
+*Undo:* none needed.
+
+### H. VehicleComparo's 0021, then its preflight
+
+VehicleComparo's release notes give the exact commands. In short: `npm run db:migrate` applies 0021 as `vehiclecomparo_deploy`, after 0012 and the pin. 0021 goes on before VehicleComparo's new code is deployed, because the new code needs it. Then its preflight, all green.
+
+### I. Push `main`: Ostiarch redeploys, and you look
+
+**With your go:**
+
+```
+cd ~/tetsuapps/tekkster-foundation && git checkout main && git merge --ff-only security-0.8.2 && git push origin main
+```
+
+*What this does:* moves the foundation's `main` to the release, and sends it to GitHub. Ostiarch's Vercel project, `tekkster-foundation` (Root Directory `ostiarch`), builds from `main`, so this push starts its new build.
+*What to look for:* the push lists `main`; the Vercel build says "Ready". Then open Ostiarch and look, without changing anything:
+- **People & Roles:** the grid loads, with a column per app. Click a square in Palimpath: its panel opens, lists the roles, and closes with Escape.
+- **+ Whitelist:** the form opens. Pick the app **Ostiarch**: every role but App owner is offered, because you are the platform owner. Close it with Cancel.
+- **App settings → Ostiarch:** the capabilities table's caption reads "Tick a box to give that role the capability. …", and every role's row but the App owner's has tick boxes. Don't tick anything.
+- Nobody else sees the tick-on there, nor a role with powers in Ostiarch's lists. That half can't be seen from your account. It is proven on scratch and in the unit tests.
+*Undo:* in Vercel, "Promote" the previous deployment. The database keeps 0012, which the old Ostiarch also works with.
+
+### J. The outsider probe
+
+Boswell shows you the exact list first, then runs it **with your go.** It is the same set of signed-out requests as on 19 Dec 2026, about 25 of them. No sign-in, and no writes.
+*What to look for:* every one refused or empty. Each protected Ostiarch page sends you to sign in. All three sites send their security headers. The database API, with the public key, reads nothing and writes nothing.
+*Undo:* none needed.
+
+### K. One real change in Ostiarch, and its Log line
+
+**With your go,** as yourself, on People & Roles:
+1. Give the made-up test account **Member** in Palimpath. It is on the guest list already, with no role.
+2. Open the **Log**. The top line is that change, under your name, in your own time zone.
+3. Click the same square again and press **Remove**. The Log gains a second line.
+
+*What this does:* two real, logged changes through the live API: one given, one taken back. They leave nothing behind but the two Log lines, as every change does.
+*What to look for:* both changes go through, and both lines are in the Log.
+*If a change says* `Not allowed: a change must be asked for directly, not from inside another statement.`: nothing was changed. Go to "If every change in Ostiarch is refused (0.8.2)", just below. Reading keeps working meanwhile.
 
 ## If every change in Ostiarch is refused (0.8.2)
 
@@ -969,13 +1186,39 @@ So if that wording changes, every change is refused. Three things can cause it:
 2. **Or capture it on scratch again.** Create the throwaway scratch function, call it once through the scratch API, read what it saw, and drop it. That is how the wording was captured on 20 Dec 2026 (it is kept as `test/fixtures/api-request-change.sql`).
 3. **If it's the call stack, not the text** (after a major Postgres upgrade, or another message language): run `npm run test:scratch` on a scratch database at the same Postgres version. Block security0012, section 2, says which test refused a direct call.
 
-**The repair: forward, never undone.** Undoing 0012 would take away what it makes true. Instead a small migration, 0013, replaces only `foundation.direct_change_text`, with the new wording:
+**A change that waits is not this.** A change can also wait, not fail: while a VACUUM or ANALYZE runs on the Log, a change waits for it to end, then goes through. While it waits, `pg_locks` shows its lock as `ExclusiveLock` on `foundation.change_log` (not an advisory lock).
 
-1. Put the new wording into 0013, and into the fixture.
-2. Run `npm test` (its quick check is `test/direct-change-text.test.ts`) and the gate.
-3. 0013 ships as foundation 0.8.3. `db:foundation` reads migrations from the installed package, so a loose file never reaches live: install 0.8.3 into the app that runs the database step first.
-4. Apply it with `db:foundation`, with your go.
-5. Try the change again in Ostiarch.
+**The repair: forward, never undone.** Undoing 0012 would take away what it makes true. Instead a small migration, 0013, replaces only `foundation.direct_change_text`, with the new wording. It is ready on the local branch `security-0.8.3` (version 0.8.3): today 0013 holds 0012's own wording, as a template. Its real wording can't be known in advance. The steps below were rehearsed on scratch on 21 Dec 2026, with a made-up wording.
+
+`db:foundation` reads migrations from the installed package, so a loose file never reaches live. That is why the repair is a release of its own.
+
+1. **Put in the new wording.** In the 0.8.2 worktree, switch to the branch:
+
+   ```
+   ! cd ~/tetsuapps/tekkster-foundation-0.8.2 && git switch security-0.8.3
+   ```
+
+   Boswell then changes three places, and nothing else:
+   - in `db/migrations/0013_repair_direct_change_text.sql`, the one line marked `-- THE WORDING`: the new text, up to and including `"public"."request_change"(`;
+   - `test/fixtures/api-request-change.sql`: the refused statement, as the log shows it;
+   - `test/fixtures/api-request-change-live.sql`: the same statement, with the `LIMIT 1)` before the call written as `LIMIT $4)` (the form `pg_stat_statements` shows).
+2. **Its unit test and the gate:**
+
+   ```
+   ! cd ~/tetsuapps/tekkster-foundation-0.8.2 && npm test
+   ```
+
+   *What to look for:* every test passes. Two matter most: `direct_change_text: …` (`test/direct-change-text.test.ts`) reads the wording in 0013, the newest file that defines it, and checks both fixtures against it; `the foundation's real migrations pass their own fence` is the gate.
+3. **Commit it on `security-0.8.3`** (Boswell, narrated). The next step installs only what is committed.
+4. **Apply it, with your go:**
+
+   ```
+   ! cd ~/tetsuapps/VehicleComparo && npm install --no-save "git+file://$HOME/tetsuapps/tekkster-foundation#security-0.8.3" && npm run db:foundation
+   ```
+
+   *What to look for:* `✅ applied` for `0013_repair_direct_change_text.sql`, then `Done: 1 applied now, …`, ending `database foundation version: 0.8.3 or newer.` Then `npm install` in the same folder, to go back to its own pin.
+5. **Try the change again** in Ostiarch: it goes through, and the Log has its line.
+6. **Then release 0.8.3:** the CHANGELOG's 0.8.3 entry gets its date and wording, then `npm run release:check`, then the tag `v0.8.3` (with your go), then both apps' pins move to `#v0.8.3`, then `main` is pushed. The same as 0.8.2's steps A, E, F and I.
 
 If the call stack changed instead, 0013 replaces `foundation.require_direct_change` the same way, with the stack the scratch run printed. It starts from 0012's version, so its fourth test (below) stays.
 
@@ -989,7 +1232,7 @@ then schema `public` holds a second function named `request_change`, beside the 
 2. Its owner removes it (`drop function public.request_change(<its argument types>)`), with your go.
 3. Try the change again in Ostiarch.
 
-**Before release day:** check that you can find live's Postgres log in the dashboard. The diagnosis depends on it.
+**Before 0012 goes live:** check that you can find live's Postgres log in the dashboard (step B of "Foundation 0.8.2: going live"). The diagnosis depends on it.
 
 ## If something says no
 

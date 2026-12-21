@@ -143,9 +143,10 @@ test('0.8.1: each of the three write steps is preceded by "With your go"', () =>
   }
 });
 
-test("0.8.1: 0.7.1's step E is still to do, and now comes after 0011", () => {
+test("0.8.1: 0.7.1's step E ran as 0.8.1's step F, after 0011, and the doc says it is done", () => {
   assert.match(s081, /0\.7\.1's step E/);
-  assert.match(s081, /still (pending|to do)/);
+  assert.match(s081, /Done on 15 Dec 2026/);
+  assert.doesNotMatch(s081, /still (pending|to do)/);
   assert.ok(s081.includes(`rm ${VC}/.env.local`) && s081.includes(`rm ${PP}/.env.local`), 'names both cleanups');
   assert.ok(s081.indexOf('git push origin main') < s081.indexOf(`rm ${VC}/.env.local`), 'the cleanup comes after the push of main');
 });

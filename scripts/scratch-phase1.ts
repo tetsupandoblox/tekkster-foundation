@@ -27,7 +27,7 @@
 // first, as a real commit would. Made-up people only, with .invalid addresses built at run time.
 // SUNSET(leaving-supabase): visitors are Supabase's authenticated role, signed in through request.jwt.claims (register entry 6).
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type pg from 'pg';
@@ -335,6 +335,24 @@ export async function phase1Rehearsal(db: pg.Client, expect: Expect, ctx: { owne
     // and records no version; the 0.8.2 step below applies 0012 and records it.
     E(`0.8.1: the deploy runner applies 0011 as foundation_deploy, a partial run that records no version (${'error' in p081 ? p081.error : `applied ${p081.applied.join(', ')}; version recorded: ${p081.recorded}`}; ledger ${line011}); its tables are foundation_owner's (${owners011})`,
       !('error' in p081) && p081.applied.join() === '0011_leave_and_requests.sql' && !p081.recorded && line011 === 'foundation_deploy' && owners011 === 'foundation_owner');
+
+    // ── 0.8.2's grantor read (docs/database.md, "Foundation 0.8.2: going live", step C), run as written, as master, right before
+    // 0012 as live will run it. Look-only. A broken query in the doc goes red here; what it reads is printed.
+    const docText = readFileSync(new URL('../docs/database.md', import.meta.url), 'utf8');
+    const grantorSql = /-- Foundation 0\.8\.2, the grantor read\.[\s\S]*?(?=\n```)/.exec(docText)?.[0] ?? '';
+    let read082: Record<string, unknown> = {};
+    try {
+      await db.query('savepoint grantor_read');
+      read082 = JSON.parse((await one(grantorSql)).look as string);
+      console.log(`   the grantor read, before 0012: ${JSON.stringify(read082)}`);
+    } catch (e) { read082 = { error: describeDbError(e) }; }
+    finally { await db.query('rollback to savepoint grantor_read'); }
+    const listOf = (k: string) => (Array.isArray(read082[k]) ? read082[k] : []) as string[];
+    E(`0.8.2's grantor read runs as written in docs/database.md, and every right on the guest list and the Log, MAINTAIN included, is given by foundation_owner (${'error' in read082 ? read082.error : `${listOf('rights_on_guest_list_and_log').length} right(s), ${listOf('maintain_on_guest_list_and_log').length} MAINTAIN`})`,
+      grantorSql !== '' && !('error' in read082) && listOf('rights_on_guest_list_and_log').length > 0
+      && [...listOf('rights_on_guest_list_and_log'), ...listOf('maintain_on_guest_list_and_log')].every((l) => l.endsWith(' | given by foundation_owner')));
+    E(`0.8.2's grantor read finds exactly one public.request_change, the foundation's own doorway (${JSON.stringify(read082.request_change_in_public)})`,
+      JSON.stringify(read082.request_change_in_public) === JSON.stringify(['text, text, jsonb | kind f | owned by foundation_owner | the owner of schema foundation']));
 
     // ── 0.8.2: foundation 0012 (the server's rights on the guest list), as live will run it: as foundation_deploy, the whole folder ──
     const p082 = await timed('0.8.2: foundation 0012 as foundation_deploy (npm run db:foundation)', () => asLogin('foundation_deploy', async () => {
