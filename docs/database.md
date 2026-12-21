@@ -973,8 +973,9 @@ So if that wording changes, every change is refused. Three things can cause it:
 
 1. Put the new wording into 0013, and into the fixture.
 2. Run `npm test` (its quick check is `test/direct-change-text.test.ts`) and the gate.
-3. Apply it with `db:foundation`, with your go.
-4. Try the change again in Ostiarch.
+3. 0013 ships as foundation 0.8.3. `db:foundation` reads migrations from the installed package, so a loose file never reaches live: install 0.8.3 into the app that runs the database step first.
+4. Apply it with `db:foundation`, with your go.
+5. Try the change again in Ostiarch.
 
 If the call stack changed instead, 0013 replaces `foundation.require_direct_change` the same way, with the stack the scratch run printed.
 

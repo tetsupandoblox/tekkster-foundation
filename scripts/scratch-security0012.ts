@@ -223,35 +223,35 @@ async function directCallOnly(db: pg.Client, E: Expect, ctx: { ownerSub: string;
     many.through && many.logged === 3 && counted.refused);
 
   // ── A planted overload with the same argument names and one other type ───────────────────────────────────────
-  // What a call by name does. It marks what it changes ("Switched"), so a silent switch to it would show. Inlined (plain
-  // language sql), it leaves no frame of its own: only the statement's text, and the overload check (Task 4), see it.
+  // What each kind of call runs. Every public function named request_change must be the foundation's; Task 4's check
+  // reports any other. The look-alike marks what it changes ("Switched"), so which one ran is visible.
   const nameOf = async (who: string) => ((await one('select name from foundation.members where email = $1', [at(who)]))?.name ?? null) as string | null;
   const overload = (type: string) => [`create function public.request_change(kind text, app text, detail ${type}) returns bigint language sql as $f$ select public.request_change(kind, app, detail::jsonb || '{"name": "Switched"}') $f$`,
     `grant execute on function public.request_change(text, text, ${type}) to authenticated`];
-  const OVERLOAD_CASES: [string, string, (who: string) => Query][] = [
-    ['json', 'a call by name with plain quoted values', (who) => `select public.request_change(kind := 'whitelist', app := 'vehiclecomparo', detail := '{"email": "${at(who)}", "name": "Made-up ${who}", "role": "member"}')`],
-    ['json', "the API's wording (typed by the API: text, text, jsonb)", (who) => api(who)],
-    ['json', "the suites' shape ($3::jsonb)", (who) => ({ text: 'select public.request_change($1, $2, $3::jsonb) as id', values: ['whitelist', 'vehiclecomparo', JSON.stringify({ email: at(who), name: `Made-up ${who}`, role: 'member' })] })],
-    ['text', 'a call by name with plain quoted values', (who) => `select public.request_change(kind := 'whitelist', app := 'vehiclecomparo', detail := '{"email": "${at(who)}", "name": "Made-up ${who}", "role": "member"}')`],
-    ['text', "the API's wording (typed by the API: text, text, jsonb)", (who) => api(who)],
-    ['text', 'the API, worded for the overload ("detail" text)', (who) => api(who, FIXTURE.replace('"detail" jsonb', '"detail" text'))],
-  ];
-  const overloadSeen: string[] = [];
-  let silentSwitch = '';
-  let jsonByName = '';
-  for (const [type, how, q] of OVERLOAD_CASES) {
-    const who = `overload.${type}.${overloadSeen.length}`;
-    const o = await ask(overload(type), q(who), () => nameOf(who));
-    const result = o.through ? (o.seen === 'Switched' ? 'the OVERLOAD ran' : `the foundation's own ran (${o.seen})`) : o.said;
-    overloadSeen.push(`${type}, ${how}: ${result}`);
-    if (o.through && o.seen === 'Switched') silentSwitch += `${type}, ${how}; `;
-    if (type === 'json' && /plain quoted/.test(how)) jsonByName = o.said;
+  const byName = (who: string) => `select public.request_change(kind := 'whitelist', app := 'vehiclecomparo', detail := '{"email": "${at(who)}", "name": "Made-up ${who}", "role": "member"}')`;
+  const suites = (who: string): Query => ({ text: 'select public.request_change($1, $2, $3::jsonb) as id', values: ['whitelist', 'vehiclecomparo', JSON.stringify({ email: at(who), name: `Made-up ${who}`, role: 'member' })] });
+  const OVERLOAD_CASES: Record<string, { type: string; q: (who: string) => Query }> = {
+    'json, untyped by name': { type: 'json', q: byName },
+    'json, the API': { type: 'json', q: (who) => api(who) },
+    "json, the suites' shape": { type: 'json', q: suites },
+    'text, untyped by name': { type: 'text', q: byName },
+    'text, the API': { type: 'text', q: (who) => api(who) },
+    'text, the API worded for it': { type: 'text', q: (who) => api(who, FIXTURE.replace('"detail" jsonb', '"detail" text')) },
+  };
+  const ran: Record<string, { o: Outcome; which: string }> = {};
+  for (const [label, c] of Object.entries(OVERLOAD_CASES)) {
+    const who = `overload.${Object.keys(ran).length}`;
+    const o = await ask(overload(c.type), c.q(who), () => nameOf(who));
+    ran[label] = { o, which: o.through ? (o.seen === 'Switched' ? 'look-alike' : 'foundation') : 'refused' };
   }
-  console.log(`   security0012 2. a planted overload, what a call does: ${overloadSeen.join(' | ')}`);
-  E(`2. a planted overload request_change(kind text, app text, detail json): a call by name with plain values fails as "not unique" (${jsonByName}); the API's wording and the suites' shape run the foundation's own`,
-    /^42725 .*not unique/.test(jsonByName) && overloadSeen.filter((l) => l.startsWith('json,') && !/plain quoted/.test(l)).every((l) => /the foundation's own ran/.test(l)));
-  E(`2. a planted overload request_change(kind text, app text, detail text): the API's wording runs the foundation's own, and the API worded for the overload is refused (${overloadSeen.filter((l) => l.startsWith('text,')).join(' | ')})`,
-    /the foundation's own ran/.test(overloadSeen[4]) && /^42501 /.test(overloadSeen[5].split(': ').slice(1).join(': ')));
+  const seen = (labels: string[]) => labels.map((l) => `${l}: ${ran[l].which === 'refused' ? ran[l].o.said : `${ran[l].which} ran`}`).join(' | ');
+  E(`2. with a look-alike request_change(kind text, app text, detail json): an untyped call by name is "not unique"; the API's wording and the suites' shape run the foundation's own (${seen(['json, untyped by name', 'json, the API', "json, the suites' shape"])})`,
+    /^42725 .*not unique/.test(ran['json, untyped by name'].o.said) && ran['json, the API'].which === 'foundation' && ran["json, the suites' shape"].which === 'foundation');
+  E(`2. with a look-alike request_change(kind text, app text, detail text): the API's wording runs the foundation's own, and the API worded for the look-alike is refused (${seen(['text, the API', 'text, the API worded for it'])})`,
+    ran['text, the API'].which === 'foundation' && ran['text, the API worded for it'].o.refused);
+  // Recorded as it stands, so a change shows: Postgres resolves untyped values to text, so this call picks the text
+  // look-alike. The foundation's callers always send detail as jsonb (the two lines above).
+  E(`2. observed: an untyped call by name picks the text look-alike (${seen(['text, untyped by name'])})`, ran['text, untyped by name'].which === 'look-alike');
 
   // ── Each test matters: switch them off one at a time (each sabotage rolled back) ───────────────────────────────
   // require_direct_change, rewritten line for line, so the stack it expects still names the same line.
