@@ -107,22 +107,27 @@ export async function guestList11b(db: pg.Client, expect: Expect, ctx: { ownerSu
     E(`a right on the guest list given by someone other than its owner makes 0008 stop, naming it, rather than leave the door open (${stopped.replace(/^.*?foundation 0008: /, '').slice(0, 220) || 'NOT stopped'})`,
       /0008_change_path_and_log\.sql/.test(stopped) && /still held/.test(stopped) && /authenticated INSERT on foundation\.members/.test(stopped));
     // The same for the server (0.8.2): a read on the table given to service_role by someone other than its owner makes 0012 stop,
-    // naming it, with nothing applied. (0008 passes it: 0008 asks only about visitors and signed-in people.)
-    await db.query('savepoint other_grantor_server');
-    let stoppedServer = '';
-    try {
-      await db.query('create role side_granter nologin');
-      await db.query('grant usage on schema foundation to side_granter');
-      await db.query('grant select on foundation.members to side_granter with grant option');
-      await db.query('grant side_granter to current_user');
-      await db.query('set local role side_granter');
-      await db.query('grant select on foundation.members to service_role');
-      await db.query('reset role');
-      await applyFoundationMigrations(db, { version: ctx.version, mode: 'caller' });
-    } catch (e) { stoppedServer = (e as Error).message; }
-    finally { await db.query('rollback to savepoint other_grantor_server'); await db.query('reset role'); }
-    E(`a right on the guest list given to the server by someone other than its owner makes 0012 stop, naming it, rather than leave the door open (${stoppedServer.replace(/^.*?foundation 0012: /, '').slice(0, 220) || 'NOT stopped'})`,
-      /0012_close_the_doors\.sql/.test(stoppedServer) && /still held/.test(stoppedServer) && /service_role SELECT on foundation\.members/.test(stoppedServer));
+    // naming it, with nothing applied; and so does a read on one column only. (0008 passes both: it asks only about visitors
+    // and signed-in people.)
+    for (const [what, right] of [['a right on the guest list', 'select'], ['a right on one column of the guest list', 'select (email)']]) {
+      await db.query('savepoint other_grantor_server');
+      let stoppedServer = '';
+      try {
+        await db.query('create role side_granter nologin');
+        await db.query('grant usage on schema foundation to side_granter');
+        await db.query(`grant ${right} on foundation.members to side_granter with grant option`);
+        await db.query('grant side_granter to current_user');
+        await db.query('set local role side_granter');
+        await db.query(`grant ${right} on foundation.members to service_role`);
+        await db.query('reset role');
+        await applyFoundationMigrations(db, { version: ctx.version, mode: 'caller' });
+      } catch (e) { stoppedServer = (e as Error).message; }
+      finally { await db.query('rollback to savepoint other_grantor_server'); await db.query('reset role'); }
+      E(`${what} given to the server by someone other than its owner makes 0012 stop, naming it, rather than leave the door open (${stoppedServer.replace(/^.*?foundation 0012: /, '').slice(0, 220) || 'NOT stopped'})`,
+        /0012_close_the_doors\.sql/.test(stoppedServer) && /still held/.test(stoppedServer) && /service_role SELECT on foundation\.members/.test(stoppedServer));
+    }
+    // A column right given by the owner (on top of the table's four) must be gone after 0012 too: "all" takes column rights with it.
+    await db.query('grant select (email), update (name) on foundation.members to service_role');
     const applied = await applyFoundationMigrations(db, { version: ctx.version, mode: 'caller' });
     // Since foundation 0.7.1 the run applies 0010 too (app addresses), and since 0.8.1 0011 (requests, leaving one app):
     // neither changes anything this block looks at. Since 0.8.2, 0012, which takes the server's rights on the guest list.
@@ -216,13 +221,16 @@ export async function guestList11b(db: pg.Client, expect: Expect, ctx: { ownerSu
     // ── Who holds what, read from the catalog ───────────────────────────────────────────────────────────────────
     const rules = (await db.query(`select polname from pg_policy where polrelid = 'foundation.members'::regclass and polcmd <> 'r' order by polname`)).rows.map((r) => r.polname as string);
     E(`no write rule is left on foundation.members: VehicleComparo's three are dropped and only the read rule remains (write rules: ${rules.join(', ') || 'none'})`, rules.length === 0);
-    // MAINTAIN is new in Postgres 17 (it also lets its holder lock the table): Supabase's "every right" for signed-in people carries it.
+    // MAINTAIN is new in Postgres 17: Supabase's "every right" for signed-in people carries it.
     const held = (await db.query(`select r || ' ' || p || ' on ' || t as h from unnest(array['public', 'anon', 'authenticated', 'service_role']) r, unnest(array['foundation.members', 'public.members']) t,
         unnest(array['INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER', 'MAINTAIN']) p
       where has_table_privilege(r, t, p) or (p in ('INSERT', 'UPDATE', 'REFERENCES') and has_any_column_privilege(r, t, p)) order by 1`)).rows.map((r) => r.h as string);
     E(`visitors, signed-in people and the server hold no right to change the guest list, on the table or the view, column rights included (${held.join(', ') || 'none'})`, held.length === 0);
     const kept = (await db.query(`select r || ' ' || p || ' on ' || t as h from (values ('authenticated', 'foundation.members', 'SELECT'), ('authenticated', 'public.members', 'SELECT')) v (r, t, p)
       where not has_table_privilege(r, t, p)`)).rows.map((r) => r.h as string);
+    const serverColumns = (await one(`select string_agg(p, ',') as h from unnest(array['SELECT', 'INSERT', 'UPDATE', 'REFERENCES']) p
+      where has_any_column_privilege('service_role', 'foundation.members', p) or has_any_column_privilege('service_role', 'public.members', p)`)).h;
+    E(`the column rights the owner gave the server (select on email, update on name) are gone too, with every other column right (${serverColumns ?? 'none'})`, serverColumns === null);
     E(`what stays: signed-in people still read (their own row, by the read rule) (missing: ${kept.join(', ') || 'none'})`, kept.length === 0);
 
     // ── The other real doors still work ─────────────────────────────────────────────────────────────────────────

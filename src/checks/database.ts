@@ -240,8 +240,8 @@ export async function checkFoundationIdentity(db: pg.Client, member: { userId: s
   //     view, column rights included: it reads and changes guests only through the foundation's functions. Before 0.8.2 it
   //     read and changed the list through the view (0002), so that is what an older database is held to. Signed-out
   //     visitors (anon) nowhere, on the view or the table, at every version.
-  //     MAINTAIN is new in Postgres 17 (vacuum, analyze, reindex and a lock on the table). has_table_privilege refuses the
-  //     word before 17, so it is asked for only where the server knows it.
+  //     MAINTAIN is new in Postgres 17. has_table_privilege refuses the word before 17, so it is asked for only where the
+  //     server knows it.
   const ALL = ['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER',
     ...((await one("select current_setting('server_version_num')::int >= 170000 as ok")).ok === true ? ['MAINTAIN'] : [])];
   if (installed && !newerVersion('0.8.2', installed)) {

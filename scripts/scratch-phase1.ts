@@ -336,14 +336,15 @@ export async function phase1Rehearsal(db: pg.Client, expect: Expect, ctx: { owne
     E(`0.8.1: the deploy runner applies 0011 as foundation_deploy, a partial run that records no version (${'error' in p081 ? p081.error : `applied ${p081.applied.join(', ')}; version recorded: ${p081.recorded}`}; ledger ${line011}); its tables are foundation_owner's (${owners011})`,
       !('error' in p081) && p081.applied.join() === '0011_leave_and_requests.sql' && !p081.recorded && line011 === 'foundation_deploy' && owners011 === 'foundation_owner');
 
-    // ── 0.8.2: foundation 0012 (the server's key and the doors), as live will run it: as foundation_deploy, the whole folder ──
+    // ── 0.8.2: foundation 0012 (the server's rights on the guest list), as live will run it: as foundation_deploy, the whole folder ──
     const p082 = await timed('0.8.2: foundation 0012 as foundation_deploy (npm run db:foundation)', () => asLogin('foundation_deploy', async () => {
       try { return await applyFoundationAsDeploy({ version: ctx.version, urlVar: URL_VAR, connect: viaLogin('foundation_deploy') }); }
       catch (e) { return { error: describeDbError(e) }; }
     }));
     const line012 = (await oneAs('foundation_owner', `select applied_by from foundation.applied_migrations where filename = '0012_close_the_doors.sql'`))?.applied_by;
     const server012 = (await one(`select count(*) as n from unnest(array['foundation.members', 'public.members']) t,
-        unnest(array['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER', 'MAINTAIN']) p where has_table_privilege('service_role', t, p)`)).n;
+        unnest(array['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER', 'MAINTAIN']) p
+      where has_table_privilege('service_role', t, p) or (p in ('SELECT', 'INSERT', 'UPDATE', 'REFERENCES') and has_any_column_privilege('service_role', t, p))`)).n;
     E(`0.8.2: the deploy runner applies 0012 as foundation_deploy and records the version (${'error' in p082 ? p082.error : `applied ${p082.applied.join(', ')}; version recorded: ${p082.recorded}`}; ledger ${line012}); the server holds ${server012} right(s) on the guest list`,
       !('error' in p082) && p082.applied.join() === '0012_close_the_doors.sql' && p082.recorded && line012 === 'foundation_deploy' && Number(server012) === 0
       && (await oneAs('foundation_owner', 'select version from foundation.installed')).version === ctx.version);

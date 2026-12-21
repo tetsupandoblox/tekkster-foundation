@@ -11,8 +11,8 @@ import { checkFoundationIdentity } from '../src/checks/index';
 
 type Expect = (label: string, pass: boolean) => void;
 
-// Every right a table can carry on Postgres 17 (MAINTAIN is new in 17: vacuum, analyze, refresh, reindex, cluster, and a
-// lock on the table). The four that can also be held on a single column are named in COLUMN_RIGHTS.
+// Every right a table can carry on Postgres 17 (MAINTAIN is new in 17). The four that can also be held on a single column
+// are named in COLUMN_RIGHTS.
 export const EIGHT_RIGHTS = ['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER', 'MAINTAIN'];
 const COLUMN_RIGHTS = ['SELECT', 'INSERT', 'UPDATE', 'REFERENCES'];
 const GUEST_LIST = ['foundation.members', 'public.members'];
@@ -65,6 +65,17 @@ export async function security0012(db: pg.Client, expect: Expect, ctx: { ownerSu
           !red.ok && /^❌/.test(lineOf(red.lines)) && /service_role SELECT on public\.members/.test(lineOf(red.lines)));
       } catch (e) { E(`1. sabotage: the server's read back (${describeDbError(e)})`, false); }
       finally { await db.query('rollback to savepoint s1_regrant'); }
+
+      // Sabotage: a column-only right (no table right at all). The column half of the line must see it.
+      await db.query('savepoint s1_column');
+      try {
+        await db.query('grant select (email) on foundation.members to service_role');
+        const red = await identity();
+        E(`1. sabotage: given select on one column of foundation.members, the server's line goes red, naming it (${lineOf(red.lines).slice(0, 180)})`,
+          !red.ok && /^❌/.test(lineOf(red.lines)) && /service_role SELECT on foundation\.members/.test(lineOf(red.lines))
+          && (await heldOnGuestList(db, ['service_role'])).join() === 'service_role SELECT on foundation.members');
+      } catch (e) { E(`1. sabotage: a column right for the server (${describeDbError(e)})`, false); }
+      finally { await db.query('rollback to savepoint s1_column'); }
 
       // MAINTAIN (new in Postgres 17) is one of the rights the side-door line now names: given to signed-in people, it goes red.
       const sideOf = (lines: string[]) => lines.find((l) => /may not add, change or remove guests directly/.test(l)) ?? 'no such line';

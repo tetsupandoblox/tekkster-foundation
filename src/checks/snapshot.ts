@@ -40,8 +40,9 @@ const EVENT = (who: string) => `'{"user": {"email": "{${who}}"}}'::jsonb`;
 const ASK_AS_OWNER = ['set local role {tableOwner}'];
 const SIGN_INS = (who: string) => `select (select count(*) from auth.users where id = '{${who}Sub}') as accounts, (select count(*) from auth.identities where user_id = '{${who}Sub}') as logins`;
 
-// The made-up world's "signed-in visitors may write the guest list" rule (it names the server too, which holds no right to use it) (an app's own rules would
-// decide who may; here none do, so the foundation's triggers and definer functions are what is under test). Made
+// The made-up world's "signed-in visitors may write the guest list" rule. It still names service_role, which holds no right
+// to use it. (An app's own rules would decide who may; here none do, so the foundation's triggers and definer functions are
+// what is under test.) Made
 // inside each probe's own savepoint, as the guest list's owner, never once for the whole suite (final re-review N1):
 // create policy takes Postgres's strongest lock on the guest list, kept until its savepoint is rolled back, and every
 // signed-in visitor of both sites waits on that lock. Per probe it is held for one probe, then released.
