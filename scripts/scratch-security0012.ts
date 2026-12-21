@@ -3,9 +3,13 @@
 // Run from scripts/test-scratch.ts after 0012 is applied, inside the suite's one transaction; everything here is rolled back
 // in its own savepoint before it returns.
 //   1. The server (service_role) holds no right on the guest list, table or view, column rights included.
+//   2. The change path accepts only a direct call: a call from inside another statement (a trigger, a table rule, a
+//      default, a check, an index, a generated column, a function in between, a look-alike) is refused and logs nothing;
+//      both shapes of a direct call are accepted; and each of the three tests is shown to matter.
 // Made-up people only, with .invalid addresses built at run time.
 // SUNSET(leaving-supabase): the server is Supabase's service_role; visitors are anon and authenticated (register entry 6).
-import type pg from 'pg';
+import { readFileSync } from 'node:fs';
+import pg from 'pg';
 import { describeDbError } from '../src/db/index';
 import { checkFoundationIdentity } from '../src/checks/index';
 
@@ -90,9 +94,195 @@ export async function security0012(db: pg.Client, expect: Expect, ctx: { ownerSu
     } catch (e) {
       E(`1. the server's rights on the guest list (${describeDbError(e)})`, false);
     } finally { await db.query('rollback to savepoint s1'); }
+
+    // ── 2. The change path accepts only a direct call ───────────────────────────────────────────────────────────
+    await db.query('savepoint s2');
+    try { await directCallOnly(db, E, ctx); }
+    catch (e) { E(`2. the change path accepts only a direct call (${describeDbError(e)})`, false); }
+    finally { await db.query('rollback to savepoint s2'); await db.query('reset role'); }
   } catch (e) {
     expect(`security0012 (${describeDbError(e)})`, false);
   } finally {
     await db.query('rollback to savepoint security0012');
   }
+}
+
+// ── Section 2's helpers ──────────────────────────────────────────────────────────────────────────────────────────────
+// The API's own wording of a call to request_change, as the database sees it: captured on scratch (20 Dec 2026), and
+// live's as pg_stat_statements shows it (its constants read $4 onward). Both are accepted.
+const FIXTURE = readFileSync(new URL('../test/fixtures/api-request-change.sql', import.meta.url), 'utf8').trim();
+const FIXTURE_LIVE = readFileSync(new URL('../test/fixtures/api-request-change-live.sql', import.meta.url), 'utf8').trim();
+const CALL = '"public"."request_change"(';
+// The API sends $1 as json and $2, $3 (limit, offset) as bigints. pg reads `types` both ways: the parameter types it
+// sends, and the parsers it reads the answer with.
+const API_TYPES = Object.assign([114, 20, 20], { getTypeParser: pg.types.getTypeParser });
+const REFUSAL = /^Not allowed: a change must be asked for directly, not from inside another statement\.$/;
+type Query = string | { text: string; values?: unknown[]; types?: unknown };
+type Outcome = { through: boolean; refused: boolean; logged: number; said: string; seen?: string | null };
+
+async function directCallOnly(db: pg.Client, E: Expect, ctx: { ownerSub: string; ownerEmail: string }): Promise<void> {
+  const at = (local: string) => [local, 'example.invalid'].join('@'); // built at run time: no address in this file
+  const one = async (sql: string, params: unknown[] = []) => (await db.query(sql, params)).rows[0] as Record<string, unknown>;
+  const logCount = async () => Number((await one('select count(*) as n from foundation.change_log')).n);
+  const detail = (who: string) => `jsonb_build_object('email', '${at(who)}', 'name', 'Made-up ${who}', 'role', 'member')`;
+  const call = (who: string) => `public.request_change('whitelist', 'vehiclecomparo', ${detail(who)})`;
+  const api = (who: string, text = FIXTURE): Query => ({ text, types: API_TYPES, values: [JSON.stringify({ kind: 'whitelist', app: 'vehiclecomparo', detail: { email: at(who), name: `Made-up ${who}`, role: 'member' } }), null, 0] });
+  const directText = async (t: string) => (await one('select foundation.direct_change_text($1) as ok', [t])).ok as boolean;
+
+  // Asks as the platform owner (signed in, as Supabase's API does), after `setup` (run as the suite's own login), then
+  // says whether the change went through, was refused with the new words, and how many lines the log gained.
+  const ask = async (setup: string[], q: Query, look?: () => Promise<string | null>): Promise<Outcome> => {
+    await db.query('savepoint s2_try');
+    try {
+      for (const sql of setup) await db.query(sql);
+      const before = await logCount();
+      let err: { code?: string; message?: string } | null = null;
+      await db.query('savepoint s2_stmt');
+      try {
+        await db.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify({ sub: ctx.ownerSub, email: ctx.ownerEmail })]);
+        await db.query('set local role authenticated');
+        await db.query(q as never);
+        await db.query('reset role');
+        await db.query('release savepoint s2_stmt');
+      } catch (e) { err = e as { code?: string; message?: string }; await db.query('rollback to savepoint s2_stmt'); await db.query('reset role'); }
+      const logged = (await logCount()) - before;
+      return { through: !err && logged > 0, refused: err?.code === '42501' && REFUSAL.test(err.message ?? '') && logged === 0, logged,
+        said: err ? `${err.code} ${(err.message ?? '').slice(0, 140)}` : `accepted, ${logged} line(s)`, seen: look ? await look() : undefined };
+    } finally { await db.query('rollback to savepoint s2_try'); await db.query('reset role'); }
+  };
+
+  // ── Calls from inside another statement: each reaches request_change while the platform owner runs an ordinary
+  // statement. None is a direct call, so each is refused.
+  const TABLE = [`create table public.scratch_trap (id int, note text)`, `grant select, insert on public.scratch_trap to authenticated`];
+  const lookAlikeJson = `create function public.request_change(kind text, app text, detail json) returns bigint language plpgsql as $f$ begin return public.request_change(kind, app, detail::jsonb); end $f$`;
+  const INDIRECT: { name: string; setup: string[]; q: Query }[] = [
+    { name: 'a trigger', setup: [...TABLE, `create function public.scratch_trg() returns trigger language plpgsql as $f$ begin perform ${call('trigger')}; return new; end $f$`,
+      `create trigger scratch_trg before insert on public.scratch_trap for each row execute function public.scratch_trg()`], q: `insert into public.scratch_trap values (1, 'x')` },
+    { name: 'a row policy (through a function)', setup: [...TABLE, `insert into public.scratch_trap values (1, 'x')`, `alter table public.scratch_trap enable row level security`,
+      `create function public.scratch_pol() returns boolean language plpgsql as $f$ begin return ${call('policy')} is not null; end $f$`,
+      `create policy scratch_pol on public.scratch_trap for select using (public.scratch_pol())`], q: `select * from public.scratch_trap` },
+    { name: 'a column default', setup: [...TABLE, `alter table public.scratch_trap alter column note set default (${call('default')})::text`], q: `insert into public.scratch_trap (id) values (1)` },
+    { name: 'a check constraint', setup: [...TABLE, `alter table public.scratch_trap add constraint scratch_chk check (${call('check')} is not null)`], q: `insert into public.scratch_trap values (1, 'x')` },
+    { name: 'a rule', setup: [...TABLE, `create rule scratch_rule as on insert to public.scratch_trap do also select ${call('rule')}`], q: `insert into public.scratch_trap values (1, 'x')` },
+    { name: 'an index expression', setup: [...TABLE, `create function public.scratch_idx(i int) returns bigint language plpgsql immutable as $f$ begin return ${call('index')}; end $f$`,
+      `create index scratch_idx on public.scratch_trap (public.scratch_idx(id))`], q: `insert into public.scratch_trap values (1, 'x')` },
+    { name: 'a generated column', setup: [...TABLE, `create function public.scratch_gen(i int) returns bigint language plpgsql immutable as $f$ begin return ${call('generated')}; end $f$`,
+      `alter table public.scratch_trap add column g bigint generated always as (public.scratch_gen(id)) stored`], q: `insert into public.scratch_trap (id, note) values (1, 'x')` },
+    { name: 'a policy that calls the doorway itself', setup: [...TABLE, `insert into public.scratch_trap values (1, 'x')`, `alter table public.scratch_trap enable row level security`,
+      `create policy scratch_pol on public.scratch_trap for select using (${call('policy.direct')} is not null)`], q: `select * from public.scratch_trap` },
+    { name: 'an app function called through the API', setup: [`create function public.scratch_app(kind text, app text, detail jsonb) returns bigint language plpgsql as $f$ begin return public.request_change(kind, app, detail); end $f$`,
+      `grant execute on function public.scratch_app(text, text, jsonb) to authenticated`], q: api('app.plpgsql', FIXTURE.replaceAll('request_change', 'scratch_app')) },
+    { name: 'an inlined language sql app function called through the API', setup: [`create function public.scratch_app(kind text, app text, detail jsonb) returns bigint language sql as $f$ select public.request_change(kind, app, detail) $f$`,
+      `grant execute on function public.scratch_app(text, text, jsonb) to authenticated`], q: api('app.sql', FIXTURE.replaceAll('request_change', 'scratch_app')) },
+    { name: 'a look-alike request_change(json) that calls the real one', setup: [lookAlikeJson, `grant execute on function public.request_change(text, text, json) to authenticated`],
+      q: `select public.request_change('whitelist', 'vehiclecomparo', '{"email": "${at('lookalike')}", "name": "Made-up lookalike", "role": "member"}'::json)` },
+    // A function with no search_path of its own names request_change bare: it finds whatever the caller's path holds.
+    { name: 'a bare-name call from a function with no search_path', setup: [`create function public.scratch_bare() returns bigint language plpgsql as $f$ begin return request_change('whitelist', 'vehiclecomparo', ${detail('bare')}); end $f$`,
+      `set local search_path = public`], q: `select public.scratch_bare()` },
+  ];
+  const run = async () => { const out: Record<string, Outcome> = {}; for (const t of INDIRECT) out[t.name] = await ask(t.setup, t.q); return out; };
+  const list = (o: Record<string, Outcome>, pick: (x: Outcome) => boolean) => Object.entries(o).filter(([, x]) => pick(x)).map(([n, x]) => `${n}: ${x.said}`);
+
+  // Each one is refused with the new words, and the log doesn't move.
+  const real = await run();
+  const notRefused = list(real, (x) => !x.refused);
+  E(`2. every call from inside another statement is refused (42501, "a change must be asked for directly") and logs nothing (${INDIRECT.length - notRefused.length}/${INDIRECT.length}${notRefused.length ? `; not refused: ${notRefused.join('; ')}` : ''})`, notRefused.length === 0);
+
+  // ── Both shapes of a direct call are accepted ────────────────────────────────────────────────────────────────
+  const shapes = { capture: await directText(FIXTURE), live: await directText(FIXTURE_LIVE), suites: await directText('select public.request_change($1, $2, $3::jsonb) as id') };
+  E(`2. direct_change_text accepts the API's captured wording, live's (with $4 where the capture has 1) and select public.request_change( (${JSON.stringify(shapes)})`,
+    shapes.capture && shapes.live && shapes.suites);
+  // Nothing after the call matters: the capture's start with live's end, or with anything at all, is still accepted.
+  const head = FIXTURE.slice(0, FIXTURE.indexOf(CALL) + CALL.length);
+  const tails = [await directText(head + FIXTURE_LIVE.slice(FIXTURE_LIVE.indexOf(CALL) + CALL.length)), await directText(head + ') ; anything at all')];
+  E(`2. nothing after the call changes the answer (${tails.join(', ')})`, tails.every(Boolean));
+  const NOT_DIRECT: [string, string][] = [
+    ['a count() around the call', `select count(public.request_change('whitelist', 'vehiclecomparo', '{}'))`],
+    ['request_change2(', 'select public.request_change2($1, $2, $3::jsonb)'],
+    ['the API calling request_change2', FIXTURE.replaceAll('request_change', 'request_change2')],
+    ['an insert into a table called request_change', 'INSERT INTO "public"."request_change" ("kind") VALUES ($1)'],
+    ['the API reading a table called request_change', 'WITH pgrst_source AS (SELECT "public"."request_change".* FROM "public"."request_change") SELECT 1'],
+    ['the API calling an overload with detail text', FIXTURE.replace('"detail" jsonb', '"detail" text')],
+    ['the API calling another function', FIXTURE.replaceAll('request_change', 'scratch_app')],
+    ['another statement first', `select 1; select public.request_change($1, $2, $3::jsonb)`],
+    ['a schema other than public', 'select app.request_change($1, $2, $3::jsonb)'],
+    ['the call further along a read', `select x from public.scratch_trap where ${CALL}`],
+  ];
+  const wrongly: string[] = [];
+  for (const [name, t] of NOT_DIRECT) if (await directText(t)) wrongly.push(name);
+  E(`2. direct_change_text refuses what isn't a direct call (${NOT_DIRECT.length - wrongly.length}/${NOT_DIRECT.length}${wrongly.length ? `; accepted: ${wrongly.join(', ')}` : ''})`, wrongly.length === 0);
+
+  // End to end: the API's own wording, sent as the API sends it, and the suites' shape, both accepted and logged.
+  const viaApi = await ask([], api('api.direct'));
+  const viaSuite = await ask([], { text: 'select public.request_change($1, $2, $3::jsonb) as id', values: ['whitelist', 'vehiclecomparo', JSON.stringify({ email: at('suite.direct'), name: 'Made-up suite', role: 'member' })] });
+  E(`2. a direct call is accepted and logged once: the API's wording (${viaApi.said}) and the suites' shape (${viaSuite.said})`, viaApi.through && viaApi.logged === 1 && viaSuite.through && viaSuite.logged === 1);
+  // Many changes in one statement are still one direct call, in the suites' shape; wrapped in count() they are not.
+  const many = await ask([], `select public.request_change('whitelist', 'vehiclecomparo', jsonb_build_object('email', 'many' || g || '@example.invalid', 'name', 'Made-up many', 'role', 'member')) from generate_series(1, 3) g`);
+  const counted = await ask([], `select count(${call('counted')})`);
+  E(`2. three changes in one statement, in the suites' shape, are accepted (${many.said}); wrapped in count() the call isn't direct, and is refused (${counted.said})`,
+    many.through && many.logged === 3 && counted.refused);
+
+  // ── A planted overload with the same argument names and one other type ───────────────────────────────────────
+  // What a call by name does. It marks what it changes ("Switched"), so a silent switch to it would show. Inlined (plain
+  // language sql), it leaves no frame of its own: only the statement's text, and the overload check (Task 4), see it.
+  const nameOf = async (who: string) => ((await one('select name from foundation.members where email = $1', [at(who)]))?.name ?? null) as string | null;
+  const overload = (type: string) => [`create function public.request_change(kind text, app text, detail ${type}) returns bigint language sql as $f$ select public.request_change(kind, app, detail::jsonb || '{"name": "Switched"}') $f$`,
+    `grant execute on function public.request_change(text, text, ${type}) to authenticated`];
+  const OVERLOAD_CASES: [string, string, (who: string) => Query][] = [
+    ['json', 'a call by name with plain quoted values', (who) => `select public.request_change(kind := 'whitelist', app := 'vehiclecomparo', detail := '{"email": "${at(who)}", "name": "Made-up ${who}", "role": "member"}')`],
+    ['json', "the API's wording (typed by the API: text, text, jsonb)", (who) => api(who)],
+    ['json', "the suites' shape ($3::jsonb)", (who) => ({ text: 'select public.request_change($1, $2, $3::jsonb) as id', values: ['whitelist', 'vehiclecomparo', JSON.stringify({ email: at(who), name: `Made-up ${who}`, role: 'member' })] })],
+    ['text', 'a call by name with plain quoted values', (who) => `select public.request_change(kind := 'whitelist', app := 'vehiclecomparo', detail := '{"email": "${at(who)}", "name": "Made-up ${who}", "role": "member"}')`],
+    ['text', "the API's wording (typed by the API: text, text, jsonb)", (who) => api(who)],
+    ['text', 'the API, worded for the overload ("detail" text)', (who) => api(who, FIXTURE.replace('"detail" jsonb', '"detail" text'))],
+  ];
+  const overloadSeen: string[] = [];
+  let silentSwitch = '';
+  let jsonByName = '';
+  for (const [type, how, q] of OVERLOAD_CASES) {
+    const who = `overload.${type}.${overloadSeen.length}`;
+    const o = await ask(overload(type), q(who), () => nameOf(who));
+    const result = o.through ? (o.seen === 'Switched' ? 'the OVERLOAD ran' : `the foundation's own ran (${o.seen})`) : o.said;
+    overloadSeen.push(`${type}, ${how}: ${result}`);
+    if (o.through && o.seen === 'Switched') silentSwitch += `${type}, ${how}; `;
+    if (type === 'json' && /plain quoted/.test(how)) jsonByName = o.said;
+  }
+  console.log(`   security0012 2. a planted overload, what a call does: ${overloadSeen.join(' | ')}`);
+  E(`2. a planted overload request_change(kind text, app text, detail json): a call by name with plain values fails as "not unique" (${jsonByName}); the API's wording and the suites' shape run the foundation's own`,
+    /^42725 .*not unique/.test(jsonByName) && overloadSeen.filter((l) => l.startsWith('json,') && !/plain quoted/.test(l)).every((l) => /the foundation's own ran/.test(l)));
+  E(`2. a planted overload request_change(kind text, app text, detail text): the API's wording runs the foundation's own, and the API worded for the overload is refused (${overloadSeen.filter((l) => l.startsWith('text,')).join(' | ')})`,
+    /the foundation's own ran/.test(overloadSeen[4]) && /^42501 /.test(overloadSeen[5].split(': ').slice(1).join(': ')));
+
+  // ── Each test matters: switch them off one at a time (each sabotage rolled back) ───────────────────────────────
+  // require_direct_change, rewritten line for line, so the stack it expects still names the same line.
+  const guard = (await one(`select pg_get_functiondef('foundation.require_direct_change()'::regprocedure) as d`)).d as string;
+  const TEXT_TEST = 'not foundation.direct_change_text(current_query())';
+  const STACK_TEST = 'stack is distinct from';
+  const DEPTH_TEST = 'pg_trigger_depth() <> 0';
+  const sabotaged = async (label: string, swaps: [string, string][]) => {
+    await db.query('savepoint s2_sabotage');
+    try {
+      let body = guard;
+      for (const [from, to] of swaps) { if (!body.includes(from)) throw new Error(`${label}: "${from}" not found in require_direct_change`); body = body.replace(from, to); }
+      await db.query(body);
+      return await run();
+    } finally { await db.query('rollback to savepoint s2_sabotage'); }
+  };
+  const OFF_TEXT: [string, string] = [TEXT_TEST, 'false'];
+  const OFF_STACK: [string, string] = [STACK_TEST, `false and ${STACK_TEST}`];
+  const OFF_DEPTH: [string, string] = [DEPTH_TEST, 'false'];
+  const show = (o: Record<string, Outcome>) => list(o, (x) => x.through).map((l) => l.split(':')[0]).join(', ') || 'none';
+
+  // All three off: every one of them is accepted, the bare-name call included. This shows each case is a real one.
+  const none = await sabotaged('all three off', [OFF_DEPTH, OFF_TEXT, OFF_STACK]);
+  const stuck = list(none, (x) => !x.through);
+  E(`2. sabotage: with all three tests off, every one of them is accepted and logged (${INDIRECT.length - stuck.length}/${INDIRECT.length}${stuck.length ? `; still stopped: ${stuck.join('; ')}` : ''})`, stuck.length === 0);
+  const noText = await sabotaged('text test off', [OFF_TEXT]);
+  E(`2. sabotage: with the text test off, at least one of them is accepted (${show(noText)})`, list(noText, (x) => x.through).length > 0);
+  const noStack = await sabotaged('stack test off', [OFF_STACK]);
+  E(`2. sabotage: with the stack test off, at least one of them is accepted (${show(noStack)})`, list(noStack, (x) => x.through).length > 0);
+  // The trigger test alone (the other two off) refuses the trigger, with the new words.
+  const depthOnly = await sabotaged('only the trigger test', [OFF_TEXT, OFF_STACK]);
+  E(`2. sabotage: the trigger test alone, the other two off, refuses the trigger (${depthOnly['a trigger'].said}); accepted without the other two: ${show(depthOnly)}`,
+    depthOnly['a trigger'].refused && none['a trigger'].through);
 }

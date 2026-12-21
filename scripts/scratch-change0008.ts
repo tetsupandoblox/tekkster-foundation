@@ -708,7 +708,8 @@ export async function change0008(db: pg.Client, expect: Expect, ctx: { ownerSub:
     try {
       await db.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify({ sub: owner.sub, email: owner.email })]);
       await db.query('set local role authenticated');
-      await db.query(`select count(public.request_change('set_role', 'vehiclecomparo', jsonb_build_object('member', $1::uuid, 'role', case when g % 2 = 0 then 'admin' else 'member' end)))
+      // One statement, 200 changes. Since 0.8.2 (0012) the statement must start with the call itself, so it isn't wrapped in count().
+      await db.query(`select public.request_change('set_role', 'vehiclecomparo', jsonb_build_object('member', $1::uuid, 'role', case when g % 2 = 0 then 'admin' else 'member' end))
         from generate_series(1, 200) g`, [newcomerId]);
       await db.query('reset role');
       const many = await verify();

@@ -943,6 +943,43 @@ This is 0.7.1's step E, still pending, moved here so 0.8.1's steps B and C could
 *What to look for:* no output. A later `ls` of either path says "No such file or directory".
 *Undo:* **this cannot be undone,** except by copying the file again from those folders.
 
+## If every change in Ostiarch is refused (0.8.2)
+
+**The symptom.** Every change in Ostiarch fails: inviting someone, setting a role, leaving, asking for Admin, deciding a request. Each one says:
+
+> Not allowed: a change must be asked for directly, not from inside another statement.
+
+Reading still works. Nothing was changed or lost: a refused change writes nothing, and the change log doesn't move.
+
+**What it means.** Since 0.8.2 (migration 0012), the change path accepts a change only when the statement that reached the database is itself the call. It checks three things:
+
+- No trigger is running.
+- The statement's own text starts the way a direct call does. For Supabase's API, that is the API's exact wording, up to the call.
+- The call stack is exactly a direct call's: nothing in between.
+
+So if that wording changes, every change is refused. Three things can cause it:
+
+- **Supabase upgrades its API** (PostgREST), and the new version words its calls differently.
+- **A major Postgres upgrade** changes how the call stack is worded.
+- **The database's message language changes.** Postgres translates the call stack's words too.
+
+**How to see the new wording.** `pg_stat_statements` can't show it. It counts only statements that finish, and a refused one doesn't.
+
+1. **Live's Postgres log.** Supabase dashboard → your project → Logs → Postgres. Search for `asked for directly`. Live logs every failing statement (`log_min_error_statement = error`), so the refused statement is right next to the refusal. Its values are left out (`log_parameter_max_length_on_error = 0`). That's fine: only the wording matters.
+2. **Or capture it on scratch again.** Create the throwaway scratch function, call it once through the scratch API, read what it saw, and drop it. That is how the wording was captured on 20 Dec 2026 (it is kept as `test/fixtures/api-request-change.sql`).
+3. **If it's the call stack, not the text** (after a major Postgres upgrade, or another message language): run `npm run test:scratch` on a scratch database at the same Postgres version. Block security0012, section 2, says which test refused a direct call.
+
+**The repair: forward, never undone.** Undoing 0012 would take away what it makes true. Instead a small migration, 0013, replaces only `foundation.direct_change_text`, with the new wording:
+
+1. Put the new wording into 0013, and into the fixture.
+2. Run `npm test` (its quick check is `test/direct-change-text.test.ts`) and the gate.
+3. Apply it with `db:foundation`, with your go.
+4. Try the change again in Ostiarch.
+
+If the call stack changed instead, 0013 replaces `foundation.require_direct_change` the same way, with the stack the scratch run printed.
+
+**Before release day:** check that you can find live's Postgres log in the dashboard. The diagnosis depends on it.
+
 ## If something says no
 
 - `nothing applied: … different projects` → one of the two addresses in `.env.local` was pasted from another project. Fix it, and never share the file.
