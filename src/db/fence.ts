@@ -42,6 +42,10 @@ export const DOORWAYS_0009 = ['ostiarch_grid', 'ostiarch_apps', 'ostiarch_app_ro
 export const DOORWAYS_0011 = ['ostiarch_requests'];
 // The public names that are compatibility wrappers for the foundation (§15.4), and its public doorways.
 export const PUBLIC_WRAPPERS = ['members', 'current_email', 'my_member', 'member_directory', 'hook_before_user_created', 'leave_guest_list', ...DOORWAYS_0007, ...DOORWAYS_0008, ...DOORWAYS_0009, ...DOORWAYS_0011];
+// The foundation doorways that write (rule 18): request_change (the one change path), leave_guest_list (a person leaving)
+// and hook_before_user_created (the sign-in hook). Only the foundation's own migrations name them: an app's never does,
+// in any spelling. The doorways that only read (can, can_use, my_member, …) stay open to every app.
+export const WRITE_DOORWAYS = ['request_change', 'leave_guest_list', 'hook_before_user_created'];
 // The guest-list rules VehicleComparo wrote, which the foundation adopts as they are (design §5.3).
 export const ADOPTED_PUBLIC = ['check_one_owner', 'guard_members', 'transfer_ownership', 'is_member', 'can_administer', 'can_manage_admins'];
 // The system schemas every owner may name as a reference, with no policy saying so (rule 13). Only pg_catalog:
@@ -171,7 +175,8 @@ function readSql(sql: string, maskNames: boolean): string {
       else out += sql.slice(i, q.end);
       i = q.end - 1;
     } else if (ch === '-' && sql[i + 1] === '-') {
-      while (i < sql.length && sql[i] !== '\n') i++;
+      // A -- comment ends at a newline or a carriage return, as Postgres reads it.
+      while (i < sql.length && sql[i] !== '\n' && sql[i] !== '\r') i++;
       out += '\n';
     } else if (ch === '/' && sql[i + 1] === '*') {
       let depth = 1;
@@ -451,9 +456,11 @@ function schemaReferences(sql: string, code: string): [string, string][] {
 // extensions' query runners (pgtap's lives_ok and results_eq, pg_cron's cron.schedule) live in their own schemas:
 // under the empty search path they can only be called schema-qualified, which rule 13 refuses unless a policy
 // declares that schema in its reads.
-const STRING_RUNNERS = new Set(['query_to_xml', 'query_to_xmlschema', 'query_to_xml_and_xmlschema', 'cursor_to_xml', 'cursor_to_xmlschema',
+export const STRING_RUNNERS = new Set(['query_to_xml', 'query_to_xmlschema', 'query_to_xml_and_xmlschema', 'cursor_to_xml', 'cursor_to_xmlschema',
   'table_to_xml', 'table_to_xmlschema', 'table_to_xml_and_xmlschema', 'schema_to_xml', 'schema_to_xmlschema', 'schema_to_xml_and_xmlschema',
   'database_to_xml', 'database_to_xmlschema', 'database_to_xml_and_xmlschema', 'ts_stat', 'ts_rewrite']);
+// Rule 15's extension prefix: any name starting with it runs a query given as text.
+export const STRING_RUNNER_PREFIX = 'dblink';
 // Rule 16: the only languages whose bodies the gate reads as SQL.
 const READ_LANGUAGES = new Set(['sql', 'plpgsql']);
 
@@ -493,7 +500,7 @@ function dynamicSqlProblems(sql: string, code: string): string[] {
       continue;
     }
     const name = isIdent(k) ? lower(k) : '';
-    if (name && (STRING_RUNNERS.has(name) || name.startsWith('dblink')) && !seen.has(name)) {
+    if (name && (STRING_RUNNERS.has(name) || name.startsWith(STRING_RUNNER_PREFIX)) && !seen.has(name)) {
       seen.add(name);
       out.push(`names ${name} (it runs a query, or reads tables, given as text, which the gate cannot read)`);
     }
@@ -545,6 +552,22 @@ export function whoIsAskingProblems(text: string): string[] {
   return out;
 }
 
+// Rule 20: the first control character in a file's raw bytes, other than tab (09) and newline (0A), and with a carriage
+// return (0D) allowed only straight before a newline (a Windows line ending). Also DEL (7F) and the C1 controls
+// (U+0080–U+009F, bytes C2 80–C2 9F in UTF-8). Postgres reads a carriage return alone as the end of a line, where an
+// editor may not; and the other control characters have no place in a migration's text.
+export function badControlCharacter(bytes: Uint8Array): { line: number; code: number } | null {
+  let line = 1;
+  for (let i = 0; i < bytes.length; i++) {
+    const b = bytes[i];
+    if (b === 0x0a) { line++; continue; }
+    if (b === 0x09 || (b === 0x0d && bytes[i + 1] === 0x0a)) continue;
+    if (b < 0x20 || b === 0x7f) return { line, code: b };
+    if (b === 0xc2 && bytes[i + 1] >= 0x80 && bytes[i + 1] <= 0x9f) return { line, code: bytes[i + 1] };
+  }
+  return null;
+}
+
 export function fence(dir: string, policy: MigrationPolicy, ctx: PolicyContext = {}): { checked: number; skipped: string[]; failures: string[] } {
   const failures: string[] = [], skipped: string[] = [];
   // A policy that names a reserved schema (or, with the map, another app's) judges nothing: every file is refused until the policy is fixed.
@@ -588,6 +611,9 @@ export function fence(dir: string, policy: MigrationPolicy, ctx: PolicyContext =
       fail('listed as applied before the gate, but its fingerprint no longer matches, so it is judged like any other file');
     }
     checked++;
+    // 20. Text only: tab, newline and Windows line endings, and no other control character (every owner).
+    const control = badControlCharacter(bytes);
+    if (control) fail(`has a control character (U+${control.code.toString(16).toUpperCase().padStart(4, '0')}) on line ${control.line}: a migration holds only printable text, tab, newline and Windows line endings (\\r\\n)`);
     const sql = readSql(bytes.toString('utf8'), true);
     const code = blankStrings(sql); // strings blanked: only for checks that must not read string contents
 
@@ -719,14 +745,19 @@ export function fence(dir: string, policy: MigrationPolicy, ctx: PolicyContext =
       fail(`uses "${stmt.toLowerCase().replace(/\s+/g, ' ')}" (the runner owns the role bracket)`);
 
     // 9. A security definer function always has set search_path = '' exactly (and an alter never resets it).
-    for (const m of sql.matchAll(new RegExp(`\\b(create\\s+(?:or\\s+replace\\s+)?|alter\\s+)(?:function|procedure|routine)\\s+${NAME}`, 'gi'))) {
+    // 19. (apps) So does every function and procedure an app creates, definer or not: its names are fully qualified.
+    for (const m of sql.matchAll(new RegExp(`\\b(create\\s+(?:or\\s+replace\\s+)?|alter\\s+)(function|procedure|routine)\\s+${NAME}`, 'gi'))) {
+      const [, verb, kind, name] = m;
       const header = statementHeader(sql, m.index!);
-      if (/\bsecurity\s+definer\b/i.test(header) && !new RegExp(`\\bset\\s+${setting('search_path')}${EMPTY_PATH}`, 'i').test(header))
-        fail(`${unquote(m[2])} is security definer without set search_path = ''`);
-      if (/^alter/i.test(m[1]) && new RegExp(`\\breset\\s+(?:${setting('search_path')}|all\\b)`, 'i').test(header))
-        fail(`${unquote(m[2])} resets its search path (a security definer function must keep set search_path = '')`);
-      if (/^create/i.test(m[1]) && /\bas\s+(?:e|u&)?'/i.test(statementHeader(code, m.index!)))
-        fail(`${unquote(m[2])} has a 'string' body: write bodies as $$ … $$ (a string body is not read like SQL)`);
+      const emptyPath = new RegExp(`\\bset\\s+${setting('search_path')}${EMPTY_PATH}`, 'i').test(header);
+      if (/\bsecurity\s+definer\b/i.test(header) && !emptyPath)
+        fail(`${unquote(name)} is security definer without set search_path = ''`);
+      else if (!isFoundation && /^create/i.test(verb) && !emptyPath)
+        fail(`${unquote(name)} is a ${kind.toLowerCase()} without set search_path = '' (every function and procedure an app creates has it)`);
+      if (/^alter/i.test(verb) && new RegExp(`\\breset\\s+(?:${setting('search_path')}|all\\b)`, 'i').test(header))
+        fail(`${unquote(name)} resets its search path (a security definer function must keep set search_path = '')`);
+      if (/^create/i.test(verb) && /\bas\s+(?:e|u&)?'/i.test(statementHeader(code, m.index!)))
+        fail(`${unquote(name)} has a 'string' body: write bodies as $$ … $$ (a string body is not read like SQL)`);
     }
     // 10. A DO block has one shape only (a whitelist, so no spelling of a string body can slip through):
     //   do [language <bare word | "quoted name">] $tag$ … $tag$ [language <bare word | "quoted name">] ;
@@ -769,6 +800,14 @@ export function fence(dir: string, policy: MigrationPolicy, ctx: PolicyContext =
     // 17. An app never asks the sign-in system who is asking (whoIsAskingProblems, above). The foundation's own policy is
     // the one place that does, through foundation_signin; any other schema it names is still rule 13's.
     if (!isFoundation) for (const why of whoIsAskingProblems(bytes.toString('utf8'))) fail(why);
+
+    // 18. An app never names a foundation doorway that writes (WRITE_DOORWAYS): bare, with any schema, quoted, in any
+    // capitals, in a body or a grant. Read from code (comments gone, strings blanked), so a note or a message may say it.
+    if (!isFoundation) {
+      const named = new Set<string>();
+      for (const k of tokens(blankDollarTags(code))) { const n = lower(k); if (WRITE_DOORWAYS.includes(n)) named.add(n); }
+      for (const n of named) fail(`names ${n}, a foundation doorway that writes: an app's migration never calls, changes or grants it`);
+    }
   }
   return { checked, skipped, failures };
 }

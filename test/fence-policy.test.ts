@@ -7,7 +7,7 @@ import { cpSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  ADOPTED_PUBLIC, fence, FOUNDATION_POLICY, foundationFence, MASTER_OWNED_SCHEMAS, policyProblems, readBeforeTheGate, stripComments, SYSTEM_SCHEMAS,
+  ADOPTED_PUBLIC, fence, FOUNDATION_POLICY, foundationFence, MASTER_OWNED_SCHEMAS, policyProblems, readBeforeTheGate, stripComments, SYSTEM_SCHEMAS, WRITE_DOORWAYS,
   type MigrationPolicy,
 } from '../src/db/fence.ts';
 import * as db from '../src/db/index.ts';
@@ -767,7 +767,7 @@ for (const [what, sql] of WHO_IS_ASKING)
 
 test('who is asking: setting a setting of the app\'s own is still allowed (only request. is the sign-in system\'s)', () => {
   assert.deepEqual(failuresOf("select pg_catalog.set_config('palimpath.transfer', 'on', true);"), []);
-  assert.deepEqual(failuresOf("create function palimpath.f() returns void language sql set palimpath.mode = 'x' as $$ select 1 $$;"), []);
+  assert.deepEqual(failuresOf("create function palimpath.f() returns void language sql set search_path = '' set palimpath.mode = 'x' as $$ select 1 $$;"), []);
   assert.deepEqual(failuresOf("create table palimpath.t (request int, requests int); update palimpath.t set request = 1, requests = 2;"), []);
 });
 
@@ -793,5 +793,120 @@ test("who is asking: the foundation's own gate keeps its own words (rule 13), no
 });
 
 test("who is asking: current_setting with a plain literal name of the app's own is allowed", () => {
-  assert.deepEqual(failuresOf("create function palimpath.f() returns boolean language sql as $$ select coalesce(current_setting('palimpath.transfer', true), '') = 'on' $$;"), []);
+  assert.deepEqual(failuresOf("create function palimpath.f() returns boolean language sql set search_path = '' as $$ select coalesce(current_setting('palimpath.transfer', true), '') = 'on' $$;"), []);
+});
+
+// foundation 0.8.2, rules 18–20.
+// 18 (apps only): no app migration names a foundation doorway that writes (WRITE_DOORWAYS), in any spelling.
+// 19 (apps only): every create function / procedure has set search_path = '', definer or not.
+// 20 (everyone): no control character but tab and newline; a carriage return only straight before a newline.
+const WRITES = ['request_change', 'leave_guest_list', 'hook_before_user_created'];
+const DOORWAY = /doorway that writes/;
+const EMPTY = /search_path = ''/;
+const CONTROL = /control character/;
+
+test('rule 18: WRITE_DOORWAYS is exported, with the agreed values', () => {
+  assert.deepEqual(WRITE_DOORWAYS, WRITES);
+});
+
+const DOORWAY_FORMS: [string, (n: string) => string][] = [
+  ['bare', (n) => `select ${n}('x');`],
+  ['public.', (n) => `select public.${n}('x');`],
+  ['foundation.', (n) => `select foundation.${n}('x');`],
+  ['in capitals', (n) => `select FOUNDATION.${n.toUpperCase()}('x');`],
+  ['quoted, with a schema', (n) => `select "foundation"."${n}"('x');`],
+  ['quoted, mixed capitals', (n) => `select "${n[0].toUpperCase()}${n.slice(1)}"('x');`],
+  ['spaced around the dot', (n) => `select public . ${n}('x');`],
+  ['inside a function body', (n) => `create function palimpath.f() returns void language plpgsql set search_path = '' as $$ begin perform foundation.${n}('x'); end $$;`],
+  ['in a grant', (n) => `grant execute on function public.${n}(text) to authenticated;`],
+];
+for (const n of WRITES)
+  for (const [form, make] of DOORWAY_FORMS)
+    for (const [who, policy] of [['Palimpath', PAL], ['VehicleComparo', VC]] as const)
+      test(`rule 18: ${who}'s gate refuses ${n} (${form})`, () => {
+        const f = failuresOf(make(n), policy);
+        assert.ok(f.some((l) => DOORWAY.test(l) && l.includes(n)), f.join('\n') || 'no failure at all');
+      });
+
+test('rule 18: the foundation\'s own gate may name its doorways', () => {
+  const f = fence(dir({ '0001_a.sql': "create or replace function public.request_change(a text) returns void language sql set search_path = '' as $$ select foundation.request_change(a) $$;" }), FOUNDATION_POLICY).failures;
+  assert.ok(!f.some((l) => DOORWAY.test(l)), f.join('\n'));
+});
+
+test('rule 18: reading doorways stay allowed: public.can_use(…), foundation.my_member()', () => {
+  assert.deepEqual(failuresOf("create function public.f() returns boolean language sql set search_path = '' as $$ select public.can_use('vc') $$;", VC), []);
+  assert.deepEqual(failuresOf("create function palimpath.f() returns uuid language sql set search_path = '' as $$ select foundation.my_member() $$;"), []);
+});
+
+test('rule 18: a column called request_changed, a comment and a string are not the doorway', () => {
+  assert.deepEqual(failuresOf('create table palimpath.t (request_changed boolean, leave_guest_list_at int); update palimpath.t set request_changed = true;'), []);
+  assert.deepEqual(failuresOf("-- never call request_change from here\ncreate table palimpath.t (a int);"), []);
+  assert.deepEqual(failuresOf("create table palimpath.t (a text default 'see request_change');"), []);
+});
+
+test("rule 19: an app function or procedure without set search_path = '' is refused, definer or not", () => {
+  for (const sql of [
+    'create function palimpath.f() returns int language sql as $$ select 1 $$;',
+    'create or replace function palimpath.f() returns int language sql as $$ select 1 $$;',
+    'CREATE FUNCTION palimpath.f() RETURNS int LANGUAGE sql STABLE AS $$ select 1 $$;',
+    'create procedure palimpath.p() language sql as $$ select 1 $$;',
+    "create function palimpath.f() returns int language sql set search_path = public as $$ select 1 $$;",
+  ]) {
+    const f = failuresOf(sql);
+    assert.ok(f.some((l) => EMPTY.test(l) && /palimpath\.[fp]\b/.test(l)), `${sql}\n${f.join('\n') || 'no failure at all'}`);
+  }
+  const vc = failuresOf('create function public.f() returns int language sql as $$ select 1 $$;', VC);
+  assert.ok(vc.some((l) => EMPTY.test(l) && /public\.f\b/.test(l)), vc.join('\n') || 'no failure at all');
+});
+
+test("rule 19: with set search_path = '' (or to ''), accepted", () => {
+  assert.deepEqual(failuresOf("create function palimpath.f() returns int language sql set search_path = '' as $$ select 1 $$;"), []);
+  assert.deepEqual(failuresOf("create or replace procedure palimpath.p() language sql set search_path to '' as $$ select 1 $$;"), []);
+  assert.deepEqual(failuresOf("create function palimpath.f() returns int language sql security definer set search_path = '' as $$ select 1 $$;"), []);
+});
+
+test('rule 19: a definer function without the empty path is one failure, not two', () => {
+  const f = failuresOf('create function palimpath.f() returns int language sql security definer as $$ select 1 $$;');
+  assert.equal(f.length, 1, f.join('\n'));
+  assert.match(f[0], /security definer/);
+});
+
+test("rule 19: the foundation's own gate keeps rule 9 only (an invoker function may leave the path out)", () => {
+  assert.deepEqual(fence(dir({ '0001_a.sql': 'create function foundation.f() returns int language sql as $$ select 1 $$;' }), FOUNDATION_POLICY).failures, []);
+});
+
+const CONTROLS: [string, string][] = [
+  ['a carriage return alone', '\r'],
+  ['NUL', '\0'],
+  ['a vertical tab', '\v'],
+  ['a form feed', '\f'],
+  ['escape', '\x1b'],
+  ['delete', '\x7f'],
+  ['a C1 next-line', '\u0085'],
+];
+for (const [what, ch] of CONTROLS)
+  for (const [who, policy] of [['Palimpath', PAL], ['the foundation', FOUNDATION_POLICY]] as const)
+    test(`rule 20: ${who}'s gate refuses ${what}, naming the line`, () => {
+      const table = policy === PAL ? 'palimpath' : 'foundation';
+      const f = failuresOf(`create table ${table}.t (a int);\ncreate table ${table}.u (b int);${ch} -- end\n`, policy);
+      assert.ok(f.some((l) => CONTROL.test(l) && /line 2\b/.test(l)), f.join('\n') || 'no failure at all');
+    });
+
+test('rule 20: tab, newline and a Windows line ending (\\r\\n) are fine, comments included', () => {
+  const sql = "-- a note\r\ncreate table palimpath.t (\r\n\ta int\r\n);\r\ncreate function palimpath.f() returns int language sql set search_path = '' as $$\r\n\tselect 1 -- one\r\n$$;\r\n";
+  assert.deepEqual(failuresOf(sql), []);
+});
+
+// T7-2's two-column line: a -- comment ended by a carriage return alone. Postgres ends the comment there and runs
+// what follows; an editor may show it all as one line.
+const T7_2 = 'create table palimpath.t (a int); -- tidy up\rdelete from foundation.members where true;\n';
+test("rule 20: T7-2's two-column line is refused, and the statement after the \\r is read", () => {
+  const f = failuresOf(T7_2);
+  assert.ok(f.some((l) => CONTROL.test(l) && /line 1\b/.test(l)), f.join('\n') || 'no failure at all');
+  assert.ok(f.some((l) => /changes data in foundation\.members/.test(l)), f.join('\n'));
+});
+
+test('readSql ends a -- comment at a carriage return as well as a newline (as Postgres does)', () => {
+  assert.match(stripComments('-- tidy up\rdelete from foundation.members;'), /delete from foundation\.members/);
+  assert.doesNotMatch(stripComments('-- tidy up\r\nselect 1;'), /tidy/);
 });
