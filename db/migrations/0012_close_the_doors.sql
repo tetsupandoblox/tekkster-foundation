@@ -3,6 +3,8 @@
 --      (public.members). It reads and changes guests only through the foundation's own functions.
 --   2. The change path accepts only a direct call: request_change runs only when the statement the caller sent is itself
 --      the call, with nothing in between.
+--   3. The change path's lock is the log's own: every change locks foundation.change_log in EXCLUSIVE mode to the end of
+--      its transaction (take_change_lock), and only the log's owner may lock it so.
 -- 0001-0011 are applied live and never change.
 -- SUNSET(leaving-supabase): the statements name Supabase's API roles anon, authenticated and service_role (register entry 6).
 
@@ -117,3 +119,163 @@ $$;
 revoke execute on function foundation.direct_change_text(text), foundation.require_direct_change(),
   foundation.request_change(text, text, jsonb)
   from public, anon, authenticated, service_role;
+
+-- ── 3. The change path's lock is the log's own ─────────────────────────────────────────────────────────────
+-- Every change takes one lock, held to the end of its transaction, so two changes never interleave and the log's ids
+-- follow its chain. From here that lock is on the log's table itself: EXCLUSIVE mode, which every other writer of the
+-- log waits for and a plain read does not. Only the log's owner may take a lock of that kind on the table: nobody else
+-- holds a right on it (0008 took every right back; MAINTAIN, which also lets its holder lock a table, is named again
+-- below). Taken by request_change (strangers are refused before it), by log_change and by apply_declare.
+-- Note for whoever reads pg_locks: the lock shows as ExclusiveLock on foundation.change_log, not as an advisory lock.
+create or replace function foundation.take_change_lock()
+returns void language sql set search_path = '' as $$
+  lock table foundation.change_log in exclusive mode
+$$;
+
+-- The one writer (0008's, with only the lock line changed).
+create or replace function foundation.log_change(kind text, app text, subject uuid, detail jsonb)
+returns bigint language sql set search_path = '' as $$
+  select foundation.require_read_committed();
+  select foundation.take_change_lock();
+  insert into foundation.change_log (actor, kind, app, subject, detail)
+  values (case when $1 = 'declare' then null else foundation.caller_member_id() end, $1, $2, $3, coalesce($4, '{}'::jsonb))
+  returning id;
+$$;
+
+-- declare() (0008's, with only the lock line changed).
+create or replace function foundation.apply_declare(p_app text, p_declaration jsonb)
+returns integer language plpgsql set search_path = '' as $$
+declare
+  owner_role text := p_app || '_owner';
+  stepped text := current_setting('role');
+  item jsonb;
+  item_name text;
+  item_label text;
+  item_rank integer;
+  default_role text;
+  added integer := 0;
+  added_roles jsonb := '[]';
+  added_caps jsonb := '[]';
+  allowed boolean := false;
+begin
+  perform foundation.require_read_committed();
+  -- Nested, so pg_has_role never runs for a role that doesn't exist; a null anywhere reads as "not allowed".
+  -- SUNSET(leaving-supabase): session_user is the login the connection was made with; if a pooler reports it in another form, this names the wrong role (register entry 10).
+  if owner_role is not null and exists (select 1 from pg_catalog.pg_roles r where r.rolname = owner_role) then
+    allowed := coalesce(pg_has_role(session_user, owner_role::name, 'MEMBER'), false)
+      and (stepped = 'none' or coalesce(pg_has_role(stepped::name, owner_role::name, 'MEMBER'), false));
+  end if;
+  if not coalesce(allowed, false) then
+    raise exception using errcode = '42501',
+      message = 'Not allowed: only ' || coalesce(owner_role, 'an app''s own database owner') || ' declares names for ' || coalesce(p_app, 'an app') || '.';
+  end if;
+  if not exists (select 1 from foundation.apps a where a.id = p_app) then
+    raise exception using errcode = '22023', message = 'There is no app ' || p_app || ' to declare for.';
+  end if;
+  if jsonb_typeof(p_declaration) is distinct from 'object' then
+    raise exception using errcode = '22023', message = 'A declaration is an object: capabilities, roles, parts, settings.';
+  end if;
+  if exists (select 1 from jsonb_object_keys(p_declaration) k where not (k = any (array['capabilities', 'roles', 'parts', 'settings']))) then
+    raise exception using errcode = '22023', message = 'A declaration has only capabilities, roles, parts and settings.';
+  end if;
+  if jsonb_typeof(coalesce(p_declaration -> 'parts', '[]')) <> 'array' or jsonb_array_length(coalesce(p_declaration -> 'parts', '[]')) > 0 then
+    raise exception using errcode = '42501', message = 'Not allowed: parts can''t be declared yet: not yet (design §6.2a; a later phase).';
+  end if;
+  if jsonb_typeof(coalesce(p_declaration -> 'settings', '[]')) <> 'array' or jsonb_array_length(coalesce(p_declaration -> 'settings', '[]')) > 0 then
+    raise exception using errcode = '42501', message = 'Not allowed: settings can''t be declared yet: not yet (design §5.10).';
+  end if;
+  perform foundation.take_change_lock();
+  -- Roles first, so a capability's default roles may name one declared alongside it.
+  for item in select e from jsonb_array_elements(coalesce(p_declaration -> 'roles', '[]')) e loop
+    item_name := item ->> 'name';
+    item_label := trim(item ->> 'label');
+    item_rank := (item ->> 'rank')::integer;
+    if item_name = any (array['app_owner', 'admin', 'member']) then
+      raise exception using errcode = '42501', message = 'Not allowed: ' || item_name || ' is a built-in role; declare adds only an app''s own names.';
+    end if;
+    if item_name is null or item_name !~ '^[a-z][a-z0-9_]*$' or item_label is null or item_label = '' or item_rank is null or item_rank >= 100 then
+      raise exception using errcode = '22023', message = 'Each declared role needs a name (lower case, digits, _), a label and a rank below 100.';
+    end if;
+    insert into foundation.roles (app, role, label, rank) values (p_app, item_name, item_label, item_rank) on conflict do nothing;
+    if found then
+      added := added + 1;
+      added_roles := added_roles || to_jsonb(item_name);
+    end if;
+  end loop;
+  for item in select e from jsonb_array_elements(coalesce(p_declaration -> 'capabilities', '[]')) e loop
+    item_name := item ->> 'name';
+    item_label := trim(item ->> 'label');
+    if item_name = any (array['use', 'manage_people', 'manage_roles', 'read_log', 'manage_apps', 'manage_guest_list']) then
+      raise exception using errcode = '42501', message = 'Not allowed: ' || item_name || ' is a built-in capability; declare adds only an app''s own names.';
+    end if;
+    if item_name is null or item_name !~ '^[a-z][a-z0-9_]*$' or item_label is null or item_label = '' then
+      raise exception using errcode = '22023', message = 'Each declared capability needs a name (lower case, digits, _) and a label.';
+    end if;
+    insert into foundation.capabilities (app, capability, label) values (p_app, item_name, item_label) on conflict do nothing;
+    if found then
+      added := added + 1;
+      insert into foundation.role_capabilities (app, role, capability) values (p_app, 'app_owner', item_name);
+      for default_role in select distinct d from jsonb_array_elements_text(coalesce(item -> 'defaultRoles', '[]')) d loop
+        if not exists (select 1 from foundation.roles ro where ro.app = p_app and ro.role = default_role) then
+          raise exception using errcode = '22023', message = 'defaultRoles names no role of ' || p_app || ': ' || default_role || '.';
+        end if;
+        insert into foundation.role_capabilities (app, role, capability) values (p_app, default_role, item_name) on conflict do nothing;
+      end loop;
+      added_caps := added_caps || jsonb_build_object('name', item_name, 'defaultRoles', coalesce(item -> 'defaultRoles', '[]'));
+    end if;
+  end loop;
+  if added > 0 then
+    perform foundation.log_change('declare', p_app, null, jsonb_build_object('roles', added_roles, 'capabilities', added_caps));
+  end if;
+  return added;
+end $$;
+
+-- The one change path (section 2's, with only the lock line changed). Same order: other isolation levels, then anything
+-- not asked for directly, then strangers, all refused before the lock; then the lock; then the kind.
+create or replace function foundation.request_change(kind text, app text, detail jsonb)
+returns bigint language sql security definer set search_path = '' as $$
+  select foundation.require_read_committed();
+  select foundation.require_direct_change();
+  select foundation.refuse_change('Not allowed: only a current guest can ask for a change.') where foundation.caller_member_id() is null;
+  select foundation.take_change_lock();
+  select case $1
+    when 'whitelist' then foundation.apply_whitelist($2, $3)
+    when 'set_role' then foundation.apply_set_role($2, $3)
+    when 'remove_from_guest_list' then foundation.apply_remove_from_guest_list($2, $3)
+    when 'leave' then foundation.apply_leave($2, $3)
+    when 'new_role' then foundation.apply_new_role($2, $3)
+    when 'role_capability' then foundation.apply_role_capability($2, $3)
+    when 'add_app' then foundation.apply_add_app($2, $3)
+    when 'transfer_app_owner' then foundation.apply_transfer_app_owner($2, $3)
+    when 'set_app_address' then foundation.apply_set_app_address($2, $3)
+    when 'request_role' then foundation.apply_request_role($2, $3)
+    when 'cancel_request' then foundation.apply_cancel_request($2, $3)
+    when 'leave_app' then foundation.apply_leave_app($2, $3)
+    when 'decide_request' then foundation.apply_decide_request($2, $3)
+    when 'abstain_request' then foundation.apply_abstain_request($2, $3)
+    when 'setting' then foundation.refuse_change('App settings can''t be changed yet: not yet (design §5.10).')
+    else foundation.refuse_change('Not allowed: unknown kind of change.')
+  end
+$$;
+
+-- Nobody but their owner calls these. (create or replace keeps a function's rights; taken back again anyway, so this
+-- section says on its own who may call what.)
+revoke execute on function foundation.take_change_lock(), foundation.log_change(text, text, uuid, jsonb),
+  foundation.apply_declare(text, jsonb), foundation.request_change(text, text, jsonb)
+  from public, anon, authenticated, service_role;
+-- MAINTAIN (Postgres 17) on the log for visitors, signed-in people and the server: 0008's list predates it.
+revoke maintain on foundation.change_log from public, anon, authenticated, service_role;
+-- As in section 1: if a right that lets its holder lock the log against writers was given by anyone but the owner, stop,
+-- with nothing applied, naming it.
+do $check$
+declare
+  held text;
+begin
+  select string_agg(r || ' ' || p, ', ' order by r, p) into held
+    from unnest(array['public', 'anon', 'authenticated', 'service_role']) r,
+         unnest(array['INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'MAINTAIN']) p
+   where has_table_privilege(r, 'foundation.change_log', p);
+  if held is not null then
+    raise exception 'foundation 0012: nobody but its owner may lock the change log against writers, but these rights on foundation.change_log are still held (given by someone other than the table owner): %. Take them back as whoever gave them, then run this again.', held;
+  end if;
+end $check$;

@@ -12,7 +12,6 @@ type Expect = (label: string, pass: boolean) => void;
 type Who = { label: string; sub: string; email: string };
 type Reply = { id?: string; code?: string; message?: string };
 const ZEROS = '0'.repeat(64);
-const LOCK_KEY = "hashtext('foundation.change_log')";
 // Messages are shown whole when short, else cut at a word boundary with an ellipsis (never mid-word).
 const cut = (s: string, n = 110) => (s.length <= n ? s : `${s.slice(0, Math.max(s.lastIndexOf(' ', n), 1))}…`);
 
@@ -34,7 +33,6 @@ export async function change0008(db: pg.Client, expect: Expect, ctx: { ownerSub:
     const john: Who = { label: 'John', sub: await signUp(JOHN, 'John Smith'), email: JOHN };
     const joan: Who = { label: 'Joan', sub: await signUp(JOAN, 'Joan Anderson'), email: JOAN };
     const newcomerSub = await addMadeUpSignIn(db, NEWCOMER); // signed in, not yet on the guest list
-    const stranger: Who = { label: 'a stranger', sub: await addMadeUpSignIn(db, at('stranger')), email: at('stranger') }; // signed in, never on the list
     const ownerId = await idOf(ctx.ownerEmail), janeId = await idOf(JANE), johnId = await idOf(JOHN), joanId = await idOf(JOAN);
     // The starting squares, set as master: Joan Admin of Palimpath only; Jane and John Members of VehicleComparo.
     await db.query(`insert into foundation.role_assignments (member_id, app, role) values ($1, 'palimpath', 'admin'), ($2, 'vehiclecomparo', 'member'), ($3, 'vehiclecomparo', 'member')`,
@@ -102,18 +100,20 @@ export async function change0008(db: pg.Client, expect: Expect, ctx: { ownerSub:
     };
 
     // ── Concurrency first, while this transaction holds no lock on the log (Review Focus 3) ───────────────────
-    // Writes to the log take one advisory lock until the end of their transaction. Asked FIRST, because once a change
-    // here is kept, this transaction holds that lock to its end. A second connection can't see this transaction's
-    // uncommitted 0008 at all, so it can't call request_change itself: instead it sees the lock held while a change
-    // is open here, and then holds the lock itself while a change here must wait (55P03 under a 1-second lock_timeout).
+    // Writes to the log take one lock until the end of their transaction: from 0.8.2 (0012) it is the log's own table,
+    // in EXCLUSIVE mode. Asked FIRST, because once a change here is kept, this transaction holds that lock to its end. A
+    // second connection can't see this transaction's uncommitted log, so it can't lock it itself: it sees the lock held
+    // while a change is open here. Real waiting, the old key, and strangers being refused before the lock are proven
+    // in scripts/scratch-security0012.ts, section 4.
     let b: pg.Client | undefined;
     await db.query('savepoint concurrency');
     try {
       b = await openScratch();
       await b.query("set lock_timeout = '5s'");
       const pid = Number((await one('select pg_backend_pid() as p')).p);
-      const seen = async () => Number((await b!.query(`select count(*) as n from pg_locks where pid = $1 and locktype = 'advisory' and granted and objsubid = 1
-          and classid::bigint = ((${LOCK_KEY}::bigint >> 32) & 4294967295) and objid::bigint = (${LOCK_KEY}::bigint & 4294967295)`, [pid])).rows[0].n);
+      const relid = Number((await one(`select 'foundation.change_log'::regclass::oid as o`)).o);
+      const seen = async () => Number((await b!.query(`select count(*) as n from pg_locks where pid = $1 and locktype = 'relation'
+          and database = (select oid from pg_database where datname = current_database()) and relation = $2 and mode = 'ExclusiveLock' and granted`, [pid, relid])).rows[0].n);
       const idle = await seen();
       await db.query('savepoint open_change');
       await db.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify({ sub: owner.sub, email: owner.email })]);
@@ -122,37 +122,8 @@ export async function change0008(db: pg.Client, expect: Expect, ctx: { ownerSub:
       const during = await seen();
       await db.query('rollback to savepoint open_change');
       const afterRollback = await seen();
-      E(`while a request_change is open (uncommitted) here, a second connection sees this one holding the log's lock (before: ${idle}, during: ${during}, after rolling it back: ${afterRollback})`,
+      E(`while a request_change is open (uncommitted) here, a second connection sees this one holding the log's lock, ExclusiveLock on foundation.change_log (before: ${idle}, during: ${during}, after rolling it back: ${afterRollback})`,
         idle === 0 && during === 1 && afterRollback === 0);
-      await b.query('begin');
-      await b.query(`select pg_advisory_xact_lock(${LOCK_KEY})`);
-      const logBefore = await logCount();
-      await db.query('savepoint must_wait');
-      let waited: Reply = {};
-      try {
-        await db.query("set local lock_timeout = '1s'");
-        await db.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify({ sub: owner.sub, email: owner.email })]);
-        await db.query('set local role authenticated');
-        await db.query(`select public.request_change('whitelist', 'vehiclecomparo', $1::jsonb)`, [JSON.stringify({ email: at('must.wait'), name: 'Made-up Waiter', role: 'member' })]);
-        waited = { id: 'went through' };
-      } catch (e) { waited = { code: (e as { code?: string }).code, message: (e as Error).message }; }
-      await db.query('rollback to savepoint must_wait');
-      // A signed-in stranger is refused at once, while the lock is held: they never queue on it (finding 9).
-      await db.query('savepoint stranger_wait');
-      let strangerAsked: Reply = {};
-      try {
-        await db.query("set local lock_timeout = '1s'");
-        await db.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify({ sub: stranger.sub, email: stranger.email })]);
-        await db.query('set local role authenticated');
-        await db.query(`select public.request_change('whitelist', 'vehiclecomparo', $1::jsonb)`, [JSON.stringify({ email: at('stranger.asks'), name: 'Made-up Asker', role: 'member' })]);
-        strangerAsked = { id: 'went through' };
-      } catch (e) { strangerAsked = { code: (e as { code?: string }).code, message: (e as Error).message }; }
-      await db.query('rollback to savepoint stranger_wait');
-      E(`a signed-in stranger (not on the guest list) is refused at once while the log's lock is held, rather than queuing on it (${strangerAsked.code ?? strangerAsked.id}: ${cut(strangerAsked.message ?? '', 90)})`,
-        strangerAsked.code === '42501' && /current guest/.test(strangerAsked.message ?? ''));
-      await b.query('rollback');
-      E(`while the second connection holds the log's lock, a request_change here waits for it rather than racing (${waited.code ?? waited.id}${waited.code ? `: ${cut(describeDbError(waited), 80)}` : ''}); both rolled back (log ${logBefore} → ${await logCount()})`,
-        waited.code === '55P03' && (await logCount()) === logBefore);
     } catch (e) {
       E(`the log's lock across two connections (${describeDbError(e)})`, false);
     } finally { await db.query('rollback to savepoint concurrency'); await b?.end().catch(() => {}); }

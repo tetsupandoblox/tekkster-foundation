@@ -11,7 +11,7 @@ import { change0008 } from './scratch-change0008';
 import { reads0009 } from './scratch-reads0009';
 import { addresses0010 } from './scratch-addresses0010';
 import { requests0011 } from './scratch-requests0011';
-import { security0012 } from './scratch-security0012';
+import { changeLockWaitsOnScratch, security0012 } from './scratch-security0012';
 import { guestList11b } from './scratch-guestlist11b';
 import { phase1Rehearsal } from './scratch-phase1';
 import { declareViaRunner } from './scratch-declaration';
@@ -1048,6 +1048,9 @@ async function main() {
   }
   // Final re-review N2: two connections of their own (the transaction above is over), a visitor's write between two reads.
   await isolationOnScratch(expect);
+  // security0012 section 4: real waiting on the log's lock mode needs a committed table, so it runs here, on two connections
+  // of their own, with a throwaway table it drops before and after.
+  await changeLockWaitsOnScratch(expect);
   console.log(ok ? '\nSCRATCH TESTS PASS' : '\nSCRATCH TESTS FAIL');
   process.exitCode = ok ? 0 : 1;
 }

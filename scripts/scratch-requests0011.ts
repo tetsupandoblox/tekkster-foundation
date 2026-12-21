@@ -709,9 +709,10 @@ export async function requests0011(db: pg.Client, expect: Expect, ctx: { ownerSu
       (appRow.public_objects as string[]).includes('ostiarch_requests')
       && JSON.stringify([...(appRow.public_objects as string[])].sort()) === JSON.stringify([...OWNERSHIP.publicObjects.foundation].sort()));
     // request_change takes the change log's lock before its case: that is what makes "the first answer wins" and "the last
-    // decider can't abstain" one locked step, whoever else is answering at the same moment.
+    // decider can't abstain" one locked step, whoever else is answering at the same moment. From 0.8.2 (0012) the lock is
+    // foundation.take_change_lock(), the log's own table in EXCLUSIVE mode (scripts/scratch-security0012.ts, section 4).
     const rc = (await one(`select pg_get_functiondef('foundation.request_change(text,text,jsonb)'::regprocedure) as d`)).d as string;
-    const [lockAt, caseAt] = [rc.indexOf("pg_advisory_xact_lock(hashtext('foundation.change_log'))"), rc.indexOf('select case $1')];
+    const [lockAt, caseAt] = [rc.indexOf('select foundation.take_change_lock();'), rc.indexOf('select case $1')];
     E(`request_change still takes the change log's lock before its case (lock at ${lockAt}, case at ${caseAt})`, lockAt > 0 && caseAt > lockAt);
   } catch (e) {
     expect(`requests0011 (${describeDbError(e)})`, false);
