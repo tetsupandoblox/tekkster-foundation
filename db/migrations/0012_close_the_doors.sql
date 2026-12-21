@@ -8,6 +8,8 @@
 --      its transaction (take_change_lock), and only the log's owner may lock it so.
 --   4. In Ostiarch itself (the app foundation), only the platform owner gives someone else a role with powers (any
 --      capability other than use), and only the platform owner ticks a capability on for a role.
+--   5. Someone with no role in an app gets one refusal about it, the same whether the app is real, retired or doesn't
+--      exist. Only the platform owner hears that an app doesn't exist.
 -- 0001-0011 are applied live and never change.
 -- SUNSET(leaving-supabase): the statements name Supabase's API roles anon, authenticated and service_role (register entry 6).
 
@@ -436,4 +438,167 @@ end $$;
 -- Nobody but their owner calls these. (create or replace keeps a function's rights; taken back again anyway, so this
 -- section says on its own who may call what.)
 revoke execute on function foundation.put_square(text, uuid, text, uuid), foundation.apply_role_capability(text, jsonb)
+  from public, anon, authenticated, service_role;
+
+-- ── 5. One answer about apps you aren't in ─────────────────────────────────────────────────────────────────
+-- Someone with no role in an app gets the same refusal, in the same words and with the same error code, whether the app
+-- is real, retired or doesn't exist: the question "do you have a role there?" (or, for a hand-over, "may you hand it
+-- over?") is asked before anything about the app itself. Only the platform owner hears that an app doesn't exist.
+-- Someone with a role there still gets the helpful words (a retired app, already asked, declined, no such role).
+-- Three functions, re-created from their newest versions with only their order changed (and one refusal added):
+--   request_problem (0011's): "you have a role there" now comes right after "never Ostiarch", before "the app exists";
+--   apply_transfer_app_owner (0008's): "may you hand it over" now comes before "the app exists" (naming no app at all is
+--     still told so first, to anyone);
+--   apply_set_role (0008's): your own square, in an app you have no role in, is refused in one set of words before any
+--     role is looked up.
+-- The other kinds already answer so: each asks a capability, a role or the caller's own request first.
+
+-- request_problem (0011's, with "only in an app you have a role in" moved up to follow the foundation rule; every other
+-- line unchanged). Its order, about the ASKER: only Admin; never foundation; a role in the app; the app exists and is
+-- active; ranked below its Admin; one waiting request; 7 days after a decline. Writes nothing. my_account asks it too
+-- (may_request): only the order of the refusals changed, so it says yes and no exactly as before.
+create or replace function foundation.request_problem(p_app text, p_role text)
+returns jsonb language plpgsql stable set search_path = '' as $$
+declare
+  me uuid := foundation.caller_member_id();
+  admin_rank integer;
+  waiting_since timestamptz;
+  declined_at timestamptz;
+begin
+  if me is null then
+    return jsonb_build_object('code', '42501', 'words', 'Not allowed: only a current guest can ask for a change.');
+  end if;
+  if not coalesce(p_role = 'admin', false) then
+    return jsonb_build_object('code', '22023', 'words', 'Only Admin rights can be asked for: request_role takes the role admin.');
+  end if;
+  -- foundation is never asked for: begin
+  if coalesce(p_app = 'foundation', false) then
+    return jsonb_build_object('code', '42501',
+      'words', 'Not allowed: Ostiarch''s Admin is appointed directly by the platform owner, never asked for.');
+  end if;
+  -- foundation is never asked for: end
+  if not exists (select 1 from foundation.role_assignments r where r.member_id = me and r.app = p_app) then
+    return jsonb_build_object('code', '42501',
+      'words', 'Not allowed: you can ask for Admin rights only in an app you have a role in.');
+  end if;
+  if p_app is null or not exists (select 1 from foundation.apps a where a.id = p_app and a.status = 'active') then
+    return jsonb_build_object('code', '22023', 'words', 'request_role needs the id of an app that exists and is not retired.');
+  end if;
+  select ro.rank into admin_rank from foundation.roles ro where ro.app = p_app and ro.role = 'admin';
+  if not coalesce(foundation.caller_rank(p_app) < admin_rank, false) then
+    return jsonb_build_object('code', '42501',
+      'words', 'Not allowed: only someone whose role in ' || p_app || ' ranks below Admin can ask to be its Admin.');
+  end if;
+  -- one waiting request: begin
+  select q.asked_at into waiting_since from foundation.role_requests q
+   where q.member_id = me and q.app = p_app and q.status = 'waiting' and foundation.request_still_needed(q.id);
+  if waiting_since is not null then
+    return jsonb_build_object('code', '22023',
+      'words', 'You already asked on ' || coalesce(foundation.when_words(waiting_since), 'an unknown date') || '; it''s waiting.');
+  end if;
+  -- one waiting request: end
+  select q.decided_at into declined_at from foundation.role_requests q
+   where q.member_id = me and q.app = p_app and q.status = 'declined'
+   order by q.decided_at desc nulls last, q.id desc limit 1;
+  if coalesce(declined_at + interval '7 days' > now(), false) then
+    return jsonb_build_object('code', '22023',
+      'words', 'Your request was declined on ' || coalesce(foundation.when_words(declined_at), 'an unknown date')
+        || '. You can ask again from ' || coalesce(foundation.when_words(declined_at + interval '7 days'), 'an unknown date') || '.');
+  end if;
+  return null;
+end $$;
+
+-- apply_transfer_app_owner (0008's, with "may you hand it over" before "the app exists"; every other line unchanged).
+-- Naming no app is refused first, as before, to anyone. Then whoever isn't the app's App owner or the platform owner is
+-- refused in the same words whether the app exists or not; only the platform owner goes on to hear that it doesn't.
+create or replace function foundation.apply_transfer_app_owner(p_app text, p_detail jsonb)
+returns bigint language plpgsql set search_path = '' as $$
+declare
+  me uuid := foundation.caller_member_id();
+  old_owner uuid;
+  who uuid;
+  allowed boolean;
+begin
+  if p_app is null then
+    raise exception using errcode = '22023', message = 'transfer_app_owner needs the id of an app that exists.';
+  end if;
+  select r.member_id into old_owner from foundation.role_assignments r where r.app = p_app and r.role = 'app_owner';
+  -- An app with no App owner makes old_owner null, and "me = null" is null, not false: it must read as "not the owner".
+  allowed := me is not null and (coalesce(me = old_owner, false) or (p_app <> 'foundation' and coalesce(foundation.is_platform_owner(), false)));
+  if not coalesce(allowed, false) then
+    raise exception using errcode = '42501', message = case when p_app = 'foundation'
+      then 'Not allowed: only the platform owner hands the platform over.'
+      else 'Not allowed: only the App owner of ' || p_app || ', or the platform owner, hands it over.' end;
+  end if;
+  if not exists (select 1 from foundation.apps a where a.id = p_app) then
+    raise exception using errcode = '22023', message = 'transfer_app_owner needs the id of an app that exists.';
+  end if;
+  perform foundation.require_details('transfer_app_owner', p_detail, array['member']);
+  who := (p_detail ->> 'member')::uuid;
+  perform foundation.require_current_guest(who);
+  -- C1 hand-over rule: begin
+  -- Same hole as a first role by ID (final review C1, again): the old App owner becomes this app's Admin and the new one has a
+  -- role here, so handing an app to any guest's ID would let her read that guest's email. So unless she is the platform owner,
+  -- she hands an app only to someone she may already see (may_see_member, 0009). The words name no address.
+  if not coalesce(foundation.is_platform_owner(), false) and not coalesce(foundation.may_see_member(who), false) then
+    raise exception using errcode = '42501',
+      message = 'Not allowed: you can hand an app only to someone already in one of your apps. Ask the platform owner to hand it over.';
+  end if;
+  -- C1 hand-over rule: end
+  if who = old_owner then
+    raise exception using errcode = '22023', message = 'That person is already the App owner of ' || p_app || '.';
+  end if;
+  if old_owner is not null then
+    update foundation.role_assignments r set role = 'admin', set_at = now(), set_by = me where r.member_id = old_owner and r.app = p_app;
+  end if;
+  insert into foundation.role_assignments (member_id, app, role, set_at, set_by) values (who, p_app, 'app_owner', now(), me)
+    on conflict (member_id, app) do update set role = excluded.role, set_at = excluded.set_at, set_by = excluded.set_by;
+  return foundation.log_change('transfer_app_owner', p_app, who, jsonb_build_object('from', old_owner));
+end $$;
+
+-- apply_set_role (0008's, with one test added after the previous role is read; every other line unchanged). Your own
+-- square, in an app you have no role in, is refused in one set of words, before put_square looks up any role: the same
+-- whether the app is real, retired or doesn't exist. Someone with a role there goes on to put_square's own rules.
+create or replace function foundation.apply_set_role(p_app text, p_detail jsonb)
+returns bigint language plpgsql set search_path = '' as $$
+declare
+  me uuid := foundation.caller_member_id();
+  who uuid;
+  was text;
+begin
+  if not coalesce(jsonb_typeof(p_detail) = 'object' and (p_detail ->> 'member') = me::text, false) then
+    perform foundation.require_capability(p_app, 'manage_people');
+  end if;
+  perform foundation.require_details('set_role', p_detail, array['member', 'role']);
+  who := (p_detail ->> 'member')::uuid;
+  select r.role into was from foundation.role_assignments r where r.member_id = who and r.app = p_app;
+  -- No role of your own here: begin
+  if was is null and coalesce(who = me, false) then
+    raise exception using errcode = '42501',
+      message = 'Not allowed: you have no role in ' || coalesce(p_app, '(no app named)') || ' to change.';
+  end if;
+  -- No role of your own here: end
+  -- C1 first-square rule: begin
+  -- A first role in this app for someone else, by member ID (final review C1). Every guest can read every guest's ID
+  -- (member_directory), so without this any Admin could pull any guest into their app, and then read their email there.
+  -- So it is given only to someone the caller may already see: may_see_member (0009), the email gate itself: the platform
+  -- owner, or manage_people in an app the person has a role in (with no square here, that is another app). Anyone else is
+  -- added by typing their email (whitelist), which never says whether they were already a guest. put_square is left alone,
+  -- so whitelisting is unaffected. An unknown ID is still 22023 (require_current_guest first). The words name no address.
+  if was is null and (p_detail ->> 'role') is not null and not coalesce(who = me, false) then
+    perform foundation.require_current_guest(who);
+    if not coalesce(foundation.may_see_member(who), false) then
+      raise exception using errcode = '42501',
+        message = 'Not allowed: to give someone their first role in ' || p_app || ', whitelist them by email.';
+    end if;
+  end if;
+  -- C1 first-square rule: end
+  perform foundation.put_square(p_app, who, p_detail ->> 'role', me);
+  return foundation.log_change('set_role', p_app, who, jsonb_build_object('role', p_detail -> 'role', 'from_role', was));
+end $$;
+
+-- Nobody but their owner calls these. (create or replace keeps a function's rights; taken back again anyway, so this
+-- section says on its own who may call what.)
+revoke execute on function foundation.request_problem(text, text), foundation.apply_transfer_app_owner(text, jsonb),
+  foundation.apply_set_role(text, jsonb)
   from public, anon, authenticated, service_role;

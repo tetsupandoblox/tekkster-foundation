@@ -17,6 +17,10 @@
 //   5. Who may give power in Ostiarch (0012's section 4): in the platform's own app (foundation), only the platform owner
 //      gives someone else a role with any capability beyond use (by whitelist or set_role), or ticks a capability on. An
 //      Ostiarch Admin still adds Members, steps themselves down and takes roles away; in an ordinary app nothing changes.
+//   6. One answer about apps you aren't in (0012's section 5): a guest with no role in an app gets the same refusal, word
+//      for word once the app's name is masked, and with the same error code, whether the app is real, retired or made
+//      up, for every kind the change path accepts. Only the platform owner hears that an app doesn't exist; someone with a
+//      role there still gets the helpful words.
 // Made-up people only, with .invalid addresses built at run time.
 // SUNSET(leaving-supabase): the server is Supabase's service_role; visitors are anon and authenticated (register entry 6).
 import { readFileSync } from 'node:fs';
@@ -130,6 +134,12 @@ export async function security0012(db: pg.Client, expect: Expect, ctx: { ownerSu
     try { await ostiarchPowers(db, E, ctx); }
     catch (e) { E(`5. who may give power in Ostiarch (${describeDbError(e)})`, false); }
     finally { await db.query('rollback to savepoint s5'); await db.query('reset role'); }
+
+    // ── 6. One answer about apps you aren't in (0012's section 5) ───────────────────────────────────────────────────
+    await db.query('savepoint s6');
+    try { await oneAnswer(db, E, ctx); }
+    catch (e) { E(`6. one answer about apps you aren't in (${describeDbError(e)})`, false); }
+    finally { await db.query('rollback to savepoint s6'); await db.query('reset role'); }
   } catch (e) {
     expect(`security0012 (${describeDbError(e)})`, false);
   } finally {
@@ -843,6 +853,184 @@ async function ostiarchPowers(db: pg.Client, E: Expect, ctx: { ownerSub: string;
   const noTick = await sabotaged('foundation.apply_role_capability(text,jsonb)', TICK_TEST);
   E(`5. sabotage: with apply_role_capability's Ostiarch test off, an Ostiarch Admin ticks capabilities on, each logged once (${through(noTick, TICKS).join('; ')})`,
     TICKS.every((n) => !!noTick[n].id && noTick[n].logged === 1));
+}
+
+// ── Section 6: one answer about apps you aren't in (0012's section 5) ─────────────────────────────────────────────────
+// A guest with no role in an app is refused in the same words (once the app's name is masked) and with the same error
+// code, whether the app is real (palimpath), retired (vehiclecomparo, set to retired here) or made up. Three functions
+// are named, and a sweep runs every kind request_change's own dispatch accepts, read from its definition, so a kind added
+// later must bring its own probe here or the sweep's first line is red.
+export const NO_ROLE_TO_ASK = 'Not allowed: you can ask for Admin rights only in an app you have a role in.';
+export const NO_ROLE_TO_CHANGE = (app: string) => `Not allowed: you have no role in ${app} to change.`;
+export const NOT_OWNER_HANDS = (app: string) => `Not allowed: only the App owner of ${app}, or the platform owner, hands it over.`;
+const MASK = '<app>';
+
+// A function's definition as one migration file writes it (its last one there): from "create or replace function
+// foundation.<name>(" to the first "end $$;" after it. The sabotage lines put an older one back with this.
+export function definitionIn(file: string, name: string): string {
+  const text = readFileSync(new URL(`../db/migrations/${file}`, import.meta.url), 'utf8');
+  const start = text.lastIndexOf(`create or replace function foundation.${name}(`);
+  const end = text.indexOf('end $$;', start);
+  if (start < 0 || end < 0) throw new Error(`no definition of foundation.${name} in ${file}`);
+  return text.slice(start, end + 'end $$;'.length);
+}
+
+async function oneAnswer(db: pg.Client, E: Expect, ctx: { ownerSub: string; ownerEmail: string }): Promise<void> {
+  const at = (local: string) => [local, 'example.invalid'].join('@'); // built at run time: no address in this file
+  const one = async (sql: string, params: unknown[] = []) => (await db.query(sql, params)).rows[0] as Record<string, unknown>;
+  const idOf = async (email: string) => (await one('select id from foundation.members where email = $1 and left_at is null', [email]))?.id as string;
+  const person = async (local: string, name: string): Promise<Who> => {
+    const sub = await addMadeUpSignIn(db, at(local));
+    await db.query('insert into public.members (email, name) values ($1, $2)', [at(local), name]);
+    return { sub, email: at(local), id: await idOf(at(local)) };
+  };
+  const logCount = async () => Number((await one('select count(*) as n from foundation.change_log')).n);
+  const REAL = 'palimpath', RETIRED = 'vehiclecomparo', MADE_UP = 'no_such_app_s6';
+  const APPS = [REAL, RETIRED, MADE_UP];
+
+  // The cast, set as master. Vera Violet is a Member of Ostiarch only: no role in any of the three apps. Rita Rose is a
+  // Member of palimpath and of vehiclecomparo, so she has a role in the real app and in the retired one.
+  const owner: Who = { sub: ctx.ownerSub, email: ctx.ownerEmail, id: await idOf(ctx.ownerEmail) };
+  const vera = await person('s6.vera.violet', 'Vera Violet');
+  const rita = await person('s6.rita.rose', 'Rita Rose');
+  await db.query(`insert into foundation.role_assignments (member_id, app, role) values ($1, 'foundation', 'member'),
+    ($2, 'palimpath', 'member'), ($2, 'vehiclecomparo', 'member')`, [vera.id, rita.id]);
+
+  // A change asked for as a signed-in guest, in the suites' shape, inside its own savepoint and always rolled back: the
+  // id if accepted, else the code and words; and the log's growth either way (0 once rolled back).
+  const act = async (who: Who, kind: string, app: string | null, detail: unknown, keep = false): Promise<Reply & { logged: number }> => {
+    const before = await logCount();
+    await db.query('savepoint s6_act');
+    try {
+      await db.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify({ sub: who.sub, email: who.email })]);
+      await db.query('set local role authenticated');
+      const id = String((await one('select public.request_change($1, $2, $3::jsonb) as id', [kind, app, JSON.stringify(detail)])).id);
+      await db.query('reset role');
+      await db.query("select set_config('request.jwt.claims', '', true)");
+      if (keep) { await db.query('release savepoint s6_act'); return { id, logged: (await logCount()) - before }; }
+      await db.query('rollback to savepoint s6_act');
+      return { id, logged: 0 };
+    } catch (e) {
+      await db.query('rollback to savepoint s6_act');
+      await db.query('reset role');
+      return { code: (e as { code?: string }).code ?? 'none', message: (e as Error).message, logged: (await logCount()) - before };
+    }
+  };
+  const said = (r: Reply) => r.id ? 'ACCEPTED' : `${r.code} "${(r.message ?? '').slice(0, 100)}"`;
+  const mask = (r: Reply, app: string) => r.id ? 'ACCEPTED' : `${r.code} ${(r.message ?? '').split(app).join(MASK)}`;
+
+  // Rita asks to be Admin of palimpath (kept): her waiting request gives the request kinds a real request id to name.
+  const asked = await act(rita, 'request_role', REAL, { role: 'admin', note: null }, true);
+  const ritaRequest = Number((await one(`select id from foundation.role_requests where member_id = $1 and app = $2 and status = 'waiting'`, [rita.id, REAL]))?.id ?? 0);
+  E(`6. setup: Rita (Member of palimpath) asks to be its Admin, so the request kinds have a real request to name (${said(asked)}; request ${ritaRequest})`,
+    !!asked.id && ritaRequest > 0);
+  await db.query(`update foundation.apps set status = 'retired' where id = $1`, [RETIRED]);
+
+  // The same change, as one person, in the real, the retired and the made-up app. The same answer: all three refused,
+  // with one error code and one set of words once each app's own name is masked, and nothing logged.
+  const threeWay = async (who: Who, kind: string, detail: unknown) => {
+    const out = [];
+    for (const app of APPS) out.push({ app, r: await act(who, kind, app, detail) });
+    const masked = out.map(({ app, r }) => mask(r, app));
+    const same = out.every(({ r }) => !r.id && r.logged === 0) && masked.every((m) => m === masked[0]);
+    return { same, masked: masked[0], said: out.map(({ app, r }) => `${app}: ${said(r)}`).join(' | ') };
+  };
+
+  // ── The three named places ─────────────────────────────────────────────────────────────────────────────────────
+  const NAMED: { name: string; kind: string; detail: unknown; code: string; words: string; fn: string; file: string }[] = [
+    { name: 'request_role (request_problem)', kind: 'request_role', detail: { role: 'admin', note: null }, code: '42501', words: NO_ROLE_TO_ASK,
+      fn: 'request_problem', file: '0011_leave_and_requests.sql' },
+    { name: 'transfer_app_owner (apply_transfer_app_owner)', kind: 'transfer_app_owner', detail: { member: vera.id }, code: '42501', words: NOT_OWNER_HANDS(MASK),
+      fn: 'apply_transfer_app_owner', file: '0008_change_path_and_log.sql' },
+    { name: 'set_role on her own square (apply_set_role)', kind: 'set_role', detail: { member: vera.id, role: 'member' }, code: '42501', words: NO_ROLE_TO_CHANGE(MASK),
+      fn: 'apply_set_role', file: '0008_change_path_and_log.sql' },
+  ];
+  for (const n of NAMED) {
+    const t = await threeWay(vera, n.kind, n.detail);
+    E(`6. ${n.name}: Vera, with no role there, gets one answer for a real, a retired and a made-up app, the same code and words once the app's name is masked (${t.said})`,
+      t.same && t.masked === `${n.code} ${n.words}`);
+  }
+
+  // ── The sweep: every kind request_change accepts ─────────────────────────────────────────────────────────────────
+  // The kinds are read from request_change's own dispatch (its "when '<kind>' then" lines), plus one unknown kind for its
+  // else. Each kind has one or more probes here, as Vera; each probe's details are ones that kind takes, so it can reach
+  // the question of whether she has a role in the app.
+  const rc = (await one(`select pg_get_functiondef('foundation.request_change(text,text,jsonb)'::regprocedure) as d`)).d as string;
+  const DISPATCH = [...rc.matchAll(/when '([a-z_]+)' then/g)].map((m) => m[1]);
+  const PROBES: Record<string, unknown[]> = {
+    whitelist: [{ email: at('s6.new.guest'), name: 'Made-up new guest', role: 'member' }],
+    set_role: [{ member: vera.id, role: 'member' }, { member: vera.id, role: 'no_such_role' }, { member: vera.id, role: null }, { member: rita.id, role: 'member' }],
+    remove_from_guest_list: [{ member: rita.id }],
+    leave: [{}],
+    new_role: [{ role: 'helper', label: 'Helper', rank: 20 }],
+    role_capability: [{ role: 'member', capability: 'read_log', on: true }],
+    add_app: [{ id: 's6app', name: 'Made-up app', address: null }],
+    transfer_app_owner: [{ member: vera.id }, { member: rita.id }],
+    set_app_address: [{ address: 'https://example.invalid/' }],
+    request_role: [{ role: 'admin', note: null }, { role: 'member', note: null }],
+    cancel_request: [{ request: ritaRequest }],
+    leave_app: [{}],
+    decide_request: [{ request: ritaRequest, decision: 'decline' }],
+    abstain_request: [{ request: ritaRequest }],
+    setting: [{}],
+    no_such_kind_s6: [{}],
+  };
+  const unprobed = DISPATCH.filter((k) => !(k in PROBES));
+  const stale = Object.keys(PROBES).filter((k) => k !== 'no_such_kind_s6' && !DISPATCH.includes(k));
+  E(`6. the sweep probes exactly the kinds request_change's dispatch accepts, read from its definition (${DISPATCH.length} kinds: ${DISPATCH.join(', ')}; with no probe: ${unprobed.join(', ') || 'none'}; probed but not in the dispatch: ${stale.join(', ') || 'none'})`,
+    DISPATCH.length >= 15 && unprobed.length === 0 && stale.length === 0);
+  const differ: string[] = [];
+  let probes = 0;
+  for (const [kind, details] of Object.entries(PROBES)) {
+    for (const detail of details) {
+      probes += 1;
+      const t = await threeWay(vera, kind, detail);
+      if (!t.same) differ.push(`${kind} ${JSON.stringify(detail).slice(0, 60)}: ${t.said}`);
+    }
+  }
+  E(`6. sweep: for every kind, Vera (no role in any of the three apps) gets one answer for the real, the retired and the made-up app, code and masked words (${probes - differ.length}/${probes} probes the same${differ.length ? `; differ: ${differ.join(' || ')}` : ''})`,
+    differ.length === 0 && probes > DISPATCH.length);
+
+  // ── Only the platform owner hears that an app doesn't exist ────────────────────────────────────────────────────────
+  const ownerMadeUp = await act(owner, 'transfer_app_owner', MADE_UP, { member: vera.id });
+  const ownerNoApp = await act(owner, 'transfer_app_owner', null, { member: vera.id });
+  const veraNoApp = await act(vera, 'transfer_app_owner', null, { member: vera.id });
+  const EXISTS = 'transfer_app_owner needs the id of an app that exists.';
+  E(`6. the platform owner still hears that an app doesn't exist (made up: ${said(ownerMadeUp)}; no app named: ${said(ownerNoApp)}); naming no app at all is told so to anyone (Vera: ${said(veraNoApp)})`,
+    ownerMadeUp.code === '22023' && ownerMadeUp.message === EXISTS && ownerNoApp.code === '22023' && ownerNoApp.message === EXISTS
+    && veraNoApp.code === '22023' && veraNoApp.message === EXISTS);
+
+  // ── Someone with a role there still gets the helpful words ─────────────────────────────────────────────────────────
+  const HELPFUL: { name: string; kind: string; app: string; detail: unknown; code: string; words: RegExp }[] = [
+    { name: 'the retired app, asking for Admin', kind: 'request_role', app: RETIRED, detail: { role: 'admin', note: null }, code: '22023', words: /^request_role needs the id of an app that exists and is not retired\.$/ },
+    { name: 'already asked', kind: 'request_role', app: REAL, detail: { role: 'admin', note: null }, code: '22023', words: /^You already asked on .+; it's waiting\.$/ },
+    { name: 'raising her own role', kind: 'set_role', app: REAL, detail: { member: rita.id, role: 'admin' }, code: '42501', words: /^Not allowed: you can only step yourself down, to a role ranked below your current one in palimpath\./ },
+    { name: 'a role the app does not have', kind: 'set_role', app: REAL, detail: { member: rita.id, role: 'no_such_role' }, code: '22023', words: /^There is no role named no_such_role in palimpath\.$/ },
+  ];
+  const helpful = [];
+  let helpfulOk = true;
+  for (const h of HELPFUL) {
+    const r = await act(rita, h.kind, h.app, h.detail);
+    const ok = r.code === h.code && h.words.test(r.message ?? '');
+    helpfulOk &&= ok;
+    helpful.push(`${h.name}: ${said(r)}${ok ? '' : ' (not as expected)'}`);
+  }
+  await db.query(`update foundation.role_requests set status = 'declined', decided_at = now() where id = $1`, [ritaRequest]);
+  const declined = await act(rita, 'request_role', REAL, { role: 'admin', note: null });
+  const declinedOk = declined.code === '22023' && /^Your request was declined on .+\. You can ask again from .+\.$/.test(declined.message ?? '');
+  E(`6. Rita, who has a role there, still gets the helpful words (${helpful.join('; ')}; declined: ${said(declined)})`, helpfulOk && declinedOk);
+
+  // Sabotage, each rolled back: put one function's earlier definition back (the order before 0012), and the line for it
+  // above turns red: the real app's answer is no longer the made-up one's.
+  for (const n of NAMED) {
+    await db.query('savepoint s6_sabotage');
+    try {
+      await db.query(definitionIn(n.file, n.fn));
+      const t = await threeWay(vera, n.kind, n.detail);
+      E(`6. sabotage: with ${n.fn} as ${n.file} wrote it, the ${n.name} line turns red: the answers differ (${t.said})`, !t.same);
+    } catch (e) { E(`6. sabotage: ${n.fn} as ${n.file} wrote it (${describeDbError(e)})`, false); }
+    finally { await db.query('rollback to savepoint s6_sabotage'); await db.query('reset role'); }
+  }
 }
 
 // ── Real waiting, on two connections of their own (after the suite's transaction) ─────────────────────────────────────

@@ -314,7 +314,7 @@ export async function change0008(db: pg.Client, expect: Expect, ctx: { ownerSub:
         ['Jane (Member of VehicleComparo) makes herself Admin', jane, 'set_role', 'vehiclecomparo', { member: janeId, role: 'admin' }, /only step yourself down/],
         ['Joan (Admin of Palimpath) moves herself to Peer, the same rank', joan, 'set_role', 'palimpath', { member: joanId, role: 'peer' }, /only step yourself down/],
         ['Joan moves herself to Steward, ranked above', joan, 'set_role', 'palimpath', { member: joanId, role: 'steward' }, /only step yourself down/],
-        ['John (no square in Palimpath) gives himself a role there', john, 'set_role', 'palimpath', { member: johnId, role: 'member' }, /only step yourself down/],
+        ['John (no square in Palimpath) gives himself a role there', john, 'set_role', 'palimpath', { member: johnId, role: 'member' }, /^Not allowed: you have no role in palimpath to change\.$/],
         ['the owner (App owner of VehicleComparo) steps down to Admin', owner, 'set_role', 'vehiclecomparo', { member: ownerId, role: 'admin' }, /App owner can't step down: hand .*over .*transfer_app_owner/],
         ['Joan takes her own Palimpath square away', joan, 'set_role', 'palimpath', { member: joanId, role: null }, /Leave the guest list/],
         ['Jane takes her own VehicleComparo square away', jane, 'set_role', 'vehiclecomparo', { member: janeId, role: null }, /Leave the guest list/],
@@ -371,8 +371,8 @@ export async function change0008(db: pg.Client, expect: Expect, ctx: { ownerSub:
       await db.query(`update foundation.apps set status = 'retired' where id = 'palimpath'`);
       await refusals('in a retired app, and for a caller with no square in the app, nothing is given', [
         ['Joan (Admin of Palimpath, now retired) steps herself down to Member', joan, 'set_role', 'palimpath', { member: joanId, role: 'member' }, /powers you don't have in palimpath/],
-        ['John (no square in Palimpath) gives himself Member there', john, 'set_role', 'palimpath', { member: johnId, role: 'member' }, /only step yourself down|powers you don't have/],
-        ['Jane (no square in foundation) gives herself Member there', jane, 'set_role', 'foundation', { member: janeId, role: 'member' }, /only step yourself down|powers you don't have/],
+        ['John (no square in Palimpath) gives himself Member there', john, 'set_role', 'palimpath', { member: johnId, role: 'member' }, /^Not allowed: you have no role in palimpath to change\.$/],
+        ['Jane (no square in foundation) gives herself Member there', jane, 'set_role', 'foundation', { member: janeId, role: 'member' }, /^Not allowed: you have no role in foundation to change\.$/],
       ]);
     });
 

@@ -10,6 +10,7 @@ import { createHash } from 'node:crypto';
 import type pg from 'pg';
 import { addMadeUpSignIn, describeDbError, OWNERSHIP } from '../src/db/index';
 import { NOTE_CASES } from '../ostiarch/lib/note-cases';
+import { definitionIn } from './scratch-security0012';
 
 type Expect = (label: string, pass: boolean) => void;
 type Who = { label: string; sub: string; email: string; id: string };
@@ -182,7 +183,8 @@ export async function requests0011(db: pg.Client, expect: Expect, ctx: { ownerSu
       ['John, for the role member', john, 'request_role', 'palimpath', { role: 'member', note: null }, /^Only Admin rights can be asked for/, '22023'],
       ['John, a detail too many', john, 'request_role', 'palimpath', { role: 'admin', note: null, member: jane.id }, /takes exactly these details: role, note/, '22023'],
       ['John, no note key', john, 'request_role', 'palimpath', { role: 'admin' }, /takes exactly these details: role, note/, '22023'],
-      ['John, an app that does not exist', john, 'request_role', 'no_such_app', ask(null), /an app that exists and is not retired/, '22023'],
+      // From 0.8.2 (0012, section 5) a guest with no role in an app hears the same words whether it exists or not.
+      ['John, an app that does not exist', john, 'request_role', 'no_such_app', ask(null), /^Not allowed: you can ask for Admin rights only in an app you have a role in\.$/, '42501'],
     ]);
     await db.query('savepoint retired');
     try {
@@ -468,7 +470,30 @@ export async function requests0011(db: pg.Client, expect: Expect, ctx: { ownerSu
         }
       }
     };
+    // may_request is what it was in 0.8.1: 0012 (section 5) changes the order of request_problem's questions, never
+    // their answers' yes or no. For every person in this block, in each app my_account lists, the read now and the read
+    // with 0011's request_problem put back (in a savepoint, rolled back) agree. Run at two moments; one line after the last.
+    const sameAs0011: string[] = [];
+    const notSame: string[] = [];
+    const mayRequestAsIn0011 = async (moment: string) => {
+      const people = [owner, jane, joan, john, yuri, vera, rita];
+      const reads = async () => {
+        const out: string[] = [];
+        for (const w of people) for (const a of (await accountOf(w))?.apps ?? []) out.push(`${short(w)} ${a.id} ${a.may_request}`);
+        return out;
+      };
+      const now = await reads();
+      let then: string[] = [];
+      await db.query('savepoint as_in_0011');
+      try {
+        await db.query(definitionIn('0011_leave_and_requests.sql', 'request_problem'));
+        then = await reads();
+      } finally { await db.query('rollback to savepoint as_in_0011'); }
+      sameAs0011.push(...now.map((x) => `${moment}: ${x}`));
+      if (now.join('|') !== then.join('|')) notSame.push(`${moment}: now ${now.join(', ')}; as in 0011 ${then.join(', ')}`);
+    };
     await askAgreement('John waiting');
+    await mayRequestAsIn0011('John waiting');
 
     // ── Decline: refusals ───────────────────────────────────────────────────────────────────────────────────────
     // Yuri has manage_people in palimpath, so he passes the first check; then John's request reads to him exactly as a
@@ -622,10 +647,13 @@ export async function requests0011(db: pg.Client, expect: Expect, ctx: { ownerSu
         Number(sReq?.request?.id) === freshId && sReq?.request?.status === 'no_longer_needed' && sReq?.may_request === true
         && (await requestOf(freshId))?.status === 'waiting');
       await askAgreement('John no longer needed');
+      await mayRequestAsIn0011('John no longer needed');
     } catch (e) { E(`my_account once the request is no longer needed (${describeDbError(e)})`, false); }
     finally { await db.query('rollback to savepoint stale_account'); }
     E(`may_request agrees with request_role: for John, Joan and the platform owner, in each app they see, while John waits and once his request is no longer needed, the read says yes exactly when an ask is accepted (${askSaid.length - askWrong.length}/${askSaid.length} agree; yes: ${askSaid.filter((s) => s.endsWith('yes')).join(', ') || 'none'}${askWrong.length ? `; differ: ${askWrong.join('; ')}` : ''})`,
       askSaid.length >= 8 && askWrong.length === 0 && askSaid.some((s) => s.endsWith('yes')));
+    E(`may_request is what 0.8.1 said: for every person in this block, in each app my_account lists, at both moments, the read is the same with 0011's request_problem put back (${sameAs0011.length} reads${notSame.length ? `; differ: ${notSame.join(' || ')}` : ''})`,
+      sameAs0011.length >= 14 && notSame.length === 0);
 
     // ── No longer needed, by every route ────────────────────────────────────────────────────────────────────────
     // Each route in its own savepoint, on John's fresh request; then Joan's Approve reads "No longer needed", nothing written.
