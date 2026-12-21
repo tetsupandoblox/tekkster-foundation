@@ -236,12 +236,23 @@ export async function checkFoundationIdentity(db: pg.Client, member: { userId: s
   const added = rowsOf(await as(db, null, `insert into public.members (email, name) values ('id-check@example.com', 'x') returning id`));
   c.expect('a guest added through public.members gets a member ID from the table default', !!added?.[0]?.id);
 
-  // 7b. Who may reach the guest list by privilege: the server (service_role) through the view, as before the
-  //     move; signed-out visitors (anon) nowhere, on the view or the table.
-  const PRIVS = ['SELECT', 'INSERT', 'UPDATE', 'DELETE'];
-  const server = (await db.query(`select has_table_privilege('service_role', 'public.members', p) as ok from unnest($1::text[]) with ordinality u(p, i) order by i`, [PRIVS])).rows.map((r) => r.ok === true);
-  c.expect(`the server (service_role) may read and change the guest list through public.members (${PRIVS.filter((_, i) => server[i]).length}/4)`, server.every(Boolean));
-  const ALL = ['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER'];
+  // 7b. Who may reach the guest list by privilege. From 0.8.2 (0012) the server (service_role) holds no right on it, table or
+  //     view, column rights included: it reads and changes guests only through the foundation's functions. Before 0.8.2 it
+  //     read and changed the list through the view (0002), so that is what an older database is held to. Signed-out
+  //     visitors (anon) nowhere, on the view or the table, at every version.
+  //     MAINTAIN is new in Postgres 17 (vacuum, analyze, reindex and a lock on the table). has_table_privilege refuses the
+  //     word before 17, so it is asked for only where the server knows it.
+  const ALL = ['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER',
+    ...((await one("select current_setting('server_version_num')::int >= 170000 as ok")).ok === true ? ['MAINTAIN'] : [])];
+  if (installed && !newerVersion('0.8.2', installed)) {
+    const serverHas = (await db.query(`select p || ' on ' || t as h from unnest(array['foundation.members', 'public.members']) t, unnest($1::text[]) p
+      where has_table_privilege('service_role', t, p) or (p in ('SELECT', 'INSERT', 'UPDATE', 'REFERENCES') and has_any_column_privilege('service_role', t, p)) order by t, p`, [ALL])).rows.map((r) => `service_role ${r.h}`);
+    c.expect(`the server (service_role) holds no right on the guest list, table or view${serverHas.length ? ` (it holds: ${serverHas.join(', ')})` : ''}`, serverHas.length === 0);
+  } else {
+    const PRIVS = ['SELECT', 'INSERT', 'UPDATE', 'DELETE'];
+    const server = (await db.query(`select has_table_privilege('service_role', 'public.members', p) as ok from unnest($1::text[]) with ordinality u(p, i) order by i`, [PRIVS])).rows.map((r) => r.ok === true);
+    c.expect(`the server (service_role) may read and change the guest list through public.members (${PRIVS.filter((_, i) => server[i]).length}/4)`, server.every(Boolean));
+  }
   const anonHas = (await db.query(`select p from unnest($1::text[]) p
     where has_table_privilege('anon', 'foundation.members', p) or has_table_privilege('anon', 'public.members', p)`, [ALL])).rows.map((r) => r.p);
   c.expect(`signed-out visitors hold no privilege on the guest list, table or view${anonHas.length ? `: they hold ${anonHas.join(', ')}` : ''}`, anonHas.length === 0);
@@ -250,8 +261,8 @@ export async function checkFoundationIdentity(db: pg.Client, member: { userId: s
   //     Before 0008 the apps' own rules still decided, so there is nothing to judge.
   if ((await one("select to_regprocedure('foundation.request_change(text, text, jsonb)') is not null as ok")).ok === true) {
     const side = (await db.query(`select r || ' ' || p || ' on ' || t as h from unnest(array['public', 'anon', 'authenticated']) r,
-        unnest(array['foundation.members', 'public.members']) t, unnest(array['INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER']) p
-      where has_table_privilege(r, t, p) or (p in ('INSERT', 'UPDATE', 'REFERENCES') and has_any_column_privilege(r, t, p)) order by 1`)).rows.map((r) => r.h as string);
+        unnest(array['foundation.members', 'public.members']) t, unnest($1::text[]) p
+      where has_table_privilege(r, t, p) or (p in ('INSERT', 'UPDATE', 'REFERENCES') and has_any_column_privilege(r, t, p)) order by 1`, [ALL.filter((p) => p !== 'SELECT')])).rows.map((r) => r.h as string);
     c.expect(`signed-in people and visitors may not add, change or remove guests directly: only request_change does${side.length ? ` (they hold: ${side.join(', ')})` : ''}`, side.length === 0);
   }
 

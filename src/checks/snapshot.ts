@@ -40,7 +40,7 @@ const EVENT = (who: string) => `'{"user": {"email": "{${who}}"}}'::jsonb`;
 const ASK_AS_OWNER = ['set local role {tableOwner}'];
 const SIGN_INS = (who: string) => `select (select count(*) from auth.users where id = '{${who}Sub}') as accounts, (select count(*) from auth.identities where user_id = '{${who}Sub}') as logins`;
 
-// The made-up world's "signed-in visitors and the server may write the guest list" rule (an app's own rules would
+// The made-up world's "signed-in visitors may write the guest list" rule (it names the server too, which holds no right to use it) (an app's own rules would
 // decide who may; here none do, so the foundation's triggers and definer functions are what is under test). Made
 // inside each probe's own savepoint, as the guest list's owner, never once for the whole suite (final re-review N1):
 // create policy takes Postgres's strongest lock on the guest list, kept until its savepoint is rolled back, and every
@@ -146,14 +146,14 @@ export const FOUNDATION_PROBES: Probe[] = PROBES_WITHOUT_WORLD.map((p) => ({ ...
 // ── The made-up world ──────────────────────────────────────────────────────────────────────────────────
 // Four made-up people, each signed in with a verified Google login; the owner, admin and member are on the guest
 // list (the stranger signed in but is not); the member has a second login on a different address and a gamer name;
-// one former guest exists; and the guest list is writable by signed-in visitors and the server, as an app's would be
-// (the grants here; the rule that lets them, WORLD_RULE, is made inside each foundation probe). Call it once, inside a
+// one former guest exists; and the guest list is writable by signed-in visitors, as an app's would be (the grants here;
+// the rule that lets them, WORLD_RULE, is made inside each foundation probe). The server (service_role) is given nothing on
+// it: from foundation 0.8.2 (0012) it holds no right on the guest list, as live, so the world must not hand one back. Call it once, inside a
 // transaction that is always rolled back. Nothing here locks the guest list against visitors: grants take no lock on
 // the table, inserts and the update take the same lock every visitor's write does (checked on scratch, 10 Dec 2026).
 export async function addSnapshotWorld(db: pg.Client, people: SnapshotPeople): Promise<void> {
-  // What an app does on its own: lets signed-in visitors and the server write the guest list.
-  await db.query('grant insert, update, delete on foundation.members to authenticated, service_role');
-  await db.query('grant select on foundation.members to service_role');
+  // What an app does on its own: lets signed-in visitors write the guest list.
+  await db.query('grant insert, update, delete on foundation.members to authenticated');
   const subs: Record<string, string> = {};
   for (const p of PERSON) subs[p] = await addMadeUpSignIn(db, people[p]);
   // From 0007 on, members.role is a read-only copy of the person's foundation square (an insert may only say "member"), so

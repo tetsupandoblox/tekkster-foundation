@@ -11,6 +11,7 @@ import { change0008 } from './scratch-change0008';
 import { reads0009 } from './scratch-reads0009';
 import { addresses0010 } from './scratch-addresses0010';
 import { requests0011 } from './scratch-requests0011';
+import { security0012 } from './scratch-security0012';
 import { guestList11b } from './scratch-guestlist11b';
 import { phase1Rehearsal } from './scratch-phase1';
 import { declareViaRunner } from './scratch-declaration';
@@ -909,19 +910,19 @@ async function main() {
     } finally { await db.query('rollback to savepoint access0007'); }
     // ── guestlist11b: the guest list changes only through the change path (Ostiarch phase 1, Task 11b) ────────────────
     // In scripts/scratch-guestlist11b.ts: the adopted live table's leftovers (VehicleComparo's three write rules and Supabase's
-    // rights for signed-in people) are put back, 0007-0011 applied over them, and everything is rolled back inside it before
-    // 0007-0011 are applied again just below.
+    // rights for signed-in people) are put back, 0007-0012 applied over them, and everything is rolled back inside it before
+    // 0007-0012 are applied again just below.
     await guestList11b(db, expect, { ownerSub: userId, ownerEmail: OWNER, version: VERSION });
     // ── phase1Rehearsal: the whole of phase 1 in live's order, with stand-ins for the apps (Ostiarch phase 1, Task 13) ─────────
     // In scripts/scratch-phase1.ts: live before phase 1 (0001-0006, the handover with its own check, the fingerprints), then P2 (0007-0009 as
-    // foundation_deploy), P3 (each app's declaration as its deploy login), 0.7.1's step (0010) and 0.8.1's (0011), each as foundation_deploy,
+    // foundation_deploy), P3 (each app's declaration as its deploy login), 0.7.1's step (0010), 0.8.1's (0011) and 0.8.2's (0012), each as foundation_deploy,
     // then the checks. Rolled back inside it; step timings printed.
     await phase1Rehearsal(db, expect, { ownerSub: userId, ownerEmail: OWNER, version: VERSION });
     try {
       const rest = await applyFoundationMigrations(db, { version: VERSION, mode: 'caller' });
-      expect(`0007 to 0011 applied for the checks below (${rest.applied.join(', ') || 'none'})`, rest.applied.join(',') === `${FILE_0007},0008_change_path_and_log.sql,0009_ostiarch_reads.sql,0010_app_addresses.sql,0011_leave_and_requests.sql`);
+      expect(`0007 to 0012 applied for the checks below (${rest.applied.join(', ') || 'none'})`, rest.applied.join(',') === `${FILE_0007},0008_change_path_and_log.sql,0009_ostiarch_reads.sql,0010_app_addresses.sql,0011_leave_and_requests.sql,0012_close_the_doors.sql`);
     } catch (e) {
-      expect(`0007 to 0011 applied for the checks below (${(e as Error).message})`, false);
+      expect(`0007 to 0012 applied for the checks below (${(e as Error).message})`, false);
     }
 
     // ── The app list is read from foundation.apps (Ostiarch phase 1, Task 4) ────────────────────────────────────────
@@ -958,6 +959,10 @@ async function main() {
     // ── requests0011: asking for Admin, cancelling, leaving one app, the note rule, deciding and abstaining (0.8.1) ─
     // In scripts/scratch-requests0011.ts. Everything it does is rolled back inside it.
     await requests0011(db, expect, { ownerSub: userId, ownerEmail: OWNER });
+
+    // ── security0012: the doors 0012 closes, one section at a time (foundation 0.8.2) ─────────────────────────────
+    // In scripts/scratch-security0012.ts. Each section in its own savepoint; everything it does is rolled back inside it.
+    await security0012(db, expect, { ownerSub: userId, ownerEmail: OWNER });
 
     // ── declareViaRunner: access.ts, sent by the shared runner (Ostiarch phase 1, Task 5) ──────────────────────────
     // In scripts/scratch-declaration.ts, with the Supabase-style defaults still in force. Everything it does is rolled back inside it.

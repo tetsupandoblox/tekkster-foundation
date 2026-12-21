@@ -4,7 +4,9 @@
 // members_insert, members_update, members_delete, each "public.can_administer()"). After 0007, can_administer() is true for a
 // foundation Admin, who could then add a guest, change any guest's email or name, or delete a guest outright: no
 // request_change, no log line. A fresh scratch database has none of that, so this block puts the leftovers back first
-// (as they were live before phase 1), then applies 0007-0011 over them, and proves the side door is shut while the real doors still work.
+// (as they were live before phase 1), then applies 0007-0012 over them, and proves the side door is shut while the real doors still work.
+// Since 0.8.2 it also puts back the server's four rights on the table (VehicleComparo's 0004 gave them, live), and proves 0012
+// takes every right on the guest list from the server.
 // Run from scripts/test-scratch.ts on 0001-0006, inside the suite's one transaction; everything here is rolled back in its
 // own savepoint before it returns. Made-up people only, with .invalid addresses built at run time.
 // SUNSET(leaving-supabase): visitors are Supabase's authenticated role, signed in through request.jwt.claims (register entry 6).
@@ -19,6 +21,10 @@ type Outcome = { rows?: number; code?: string; message?: string };
 // VehicleComparo's three write rules, as live has them (moved onto foundation.members with the table).
 export const LEGACY_WRITE_RULES = ['members_insert', 'members_update', 'members_delete'];
 
+// The server's rights on the table, as live has them (VehicleComparo's 0004 gave them; read 20 Dec 2026): exactly these four,
+// given by the table's owner. Through the view (0002) it holds the same four.
+export const LIVE_SERVER_RIGHTS = ['DELETE', 'INSERT', 'SELECT', 'UPDATE'];
+
 // Puts back what the adopted live table carries: Supabase's default rights for signed-in people on the table, and
 // VehicleComparo's three write rules with a stand-in for its can_administer() (its 0008_owner_role.sql:37-41, the same
 // body: an owner or admin by members.role). As master, inside the caller's savepoint.
@@ -27,6 +33,7 @@ export const legacySideDoorSql = [
      select exists (select 1 from foundation.members m where m.email = foundation.current_email() and m.role in ('admin', 'owner')) $f$`,
   'grant execute on function public.can_administer() to authenticated',
   'grant all on foundation.members to authenticated',
+  'grant select, insert, update, delete on foundation.members to service_role',
   'create policy members_insert on foundation.members for insert to authenticated with check (public.can_administer())',
   'create policy members_update on foundation.members for update to authenticated using (public.can_administer()) with check (public.can_administer())',
   'create policy members_delete on foundation.members for delete to authenticated using (public.can_administer())',
@@ -67,9 +74,21 @@ export async function guestList11b(db: pg.Client, expect: Expect, ctx: { ownerSu
     const at = (local: string) => [local, 'example.invalid'].join('@'); // built at run time: no address in this file
     const one = async (sql: string, params: unknown[] = []) => (await db.query(sql, params)).rows[0] as Record<string, unknown>;
     for (const s of legacySideDoorSql) await db.query(s);
+    // A fresh scratch view carries Supabase's "every right" for the server on top of 0002's four; live's carries only the four.
+    await db.query('revoke truncate, references, trigger, maintain on public.members from service_role');
     const leftovers = Number((await one(`select count(*) as n from pg_policy where polrelid = 'foundation.members'::regclass and polname = any($1)`, [LEGACY_WRITE_RULES])).n);
     E(`the adopted table's leftovers are in place before 0007-0011, as live had them: VehicleComparo's three write rules (${leftovers}/3) and every right for signed-in people`,
       leftovers === 3 && (await one(`select has_table_privilege('authenticated', 'foundation.members', 'insert,update,delete') as ok`)).ok === true);
+    // The server's rights, read from each object's own list: exactly live's four, on the table and the view, each given by that
+    // object's owner (whoever owns it at this point of the suite), so the owner's own run of 0012 can take them back.
+    const serverAcl = (await db.query(`select c.oid::regclass::text || ': ' || string_agg(a.privilege_type, ',' order by a.privilege_type)
+          || case when bool_and(a.grantor = c.relowner) then '' else ' (given by someone else)' end as l
+        from pg_class c cross join lateral aclexplode(c.relacl) a
+       where c.oid = any (array['foundation.members', 'public.members']::regclass[]) and a.grantee = 'service_role'::regrole
+       group by c.oid order by 1`)).rows.map((r) => r.l as string);
+    const want = ['foundation.members', 'public.members'].map((t) => `${t}: ${LIVE_SERVER_RIGHTS.join(',')}`);
+    E(`as live, the server (service_role) holds exactly select, insert, update and delete on the table and the view, each given by its owner (${serverAcl.join('; ') || 'none'})`,
+      serverAcl.join('|') === want.join('|'));
     // A right given by someone other than the table's owner survives the owner's revoke: 0008 must then stop, naming it,
     // with nothing applied. Rehearsed with a made-up grantor that holds insert with grant option.
     await db.query('savepoint other_grantor');
@@ -87,10 +106,27 @@ export async function guestList11b(db: pg.Client, expect: Expect, ctx: { ownerSu
     finally { await db.query('rollback to savepoint other_grantor'); await db.query('reset role'); }
     E(`a right on the guest list given by someone other than its owner makes 0008 stop, naming it, rather than leave the door open (${stopped.replace(/^.*?foundation 0008: /, '').slice(0, 220) || 'NOT stopped'})`,
       /0008_change_path_and_log\.sql/.test(stopped) && /still held/.test(stopped) && /authenticated INSERT on foundation\.members/.test(stopped));
+    // The same for the server (0.8.2): a read on the table given to service_role by someone other than its owner makes 0012 stop,
+    // naming it, with nothing applied. (0008 passes it: 0008 asks only about visitors and signed-in people.)
+    await db.query('savepoint other_grantor_server');
+    let stoppedServer = '';
+    try {
+      await db.query('create role side_granter nologin');
+      await db.query('grant usage on schema foundation to side_granter');
+      await db.query('grant select on foundation.members to side_granter with grant option');
+      await db.query('grant side_granter to current_user');
+      await db.query('set local role side_granter');
+      await db.query('grant select on foundation.members to service_role');
+      await db.query('reset role');
+      await applyFoundationMigrations(db, { version: ctx.version, mode: 'caller' });
+    } catch (e) { stoppedServer = (e as Error).message; }
+    finally { await db.query('rollback to savepoint other_grantor_server'); await db.query('reset role'); }
+    E(`a right on the guest list given to the server by someone other than its owner makes 0012 stop, naming it, rather than leave the door open (${stoppedServer.replace(/^.*?foundation 0012: /, '').slice(0, 220) || 'NOT stopped'})`,
+      /0012_close_the_doors\.sql/.test(stoppedServer) && /still held/.test(stoppedServer) && /service_role SELECT on foundation\.members/.test(stoppedServer));
     const applied = await applyFoundationMigrations(db, { version: ctx.version, mode: 'caller' });
     // Since foundation 0.7.1 the run applies 0010 too (app addresses), and since 0.8.1 0011 (requests, leaving one app):
-    // neither changes anything this block looks at.
-    E(`0007 to 0011 apply over them (${applied.applied.join(', ') || 'none'})`, applied.applied.length === 5 && applied.applied.at(-1) === '0011_leave_and_requests.sql');
+    // neither changes anything this block looks at. Since 0.8.2, 0012, which takes the server's rights on the guest list.
+    E(`0007 to 0012 apply over them (${applied.applied.join(', ') || 'none'})`, applied.applied.length === 6 && applied.applied.at(-1) === '0012_close_the_doors.sql');
 
     // ── The people ──────────────────────────────────────────────────────────────────────────────────────────────
     const owner: Who = { label: 'the owner', sub: ctx.ownerSub, email: ctx.ownerEmail };
@@ -180,14 +216,14 @@ export async function guestList11b(db: pg.Client, expect: Expect, ctx: { ownerSu
     // ── Who holds what, read from the catalog ───────────────────────────────────────────────────────────────────
     const rules = (await db.query(`select polname from pg_policy where polrelid = 'foundation.members'::regclass and polcmd <> 'r' order by polname`)).rows.map((r) => r.polname as string);
     E(`no write rule is left on foundation.members: VehicleComparo's three are dropped and only the read rule remains (write rules: ${rules.join(', ') || 'none'})`, rules.length === 0);
-    const held = (await db.query(`select r || ' ' || p || ' on ' || t as h from unnest(array['public', 'anon', 'authenticated']) r, unnest(array['foundation.members', 'public.members']) t,
-        unnest(array['INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER']) p
+    // MAINTAIN is new in Postgres 17 (it also lets its holder lock the table): Supabase's "every right" for signed-in people carries it.
+    const held = (await db.query(`select r || ' ' || p || ' on ' || t as h from unnest(array['public', 'anon', 'authenticated', 'service_role']) r, unnest(array['foundation.members', 'public.members']) t,
+        unnest(array['INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER', 'MAINTAIN']) p
       where has_table_privilege(r, t, p) or (p in ('INSERT', 'UPDATE', 'REFERENCES') and has_any_column_privilege(r, t, p)) order by 1`)).rows.map((r) => r.h as string);
-    E(`visitors and signed-in people hold no right to change the guest list, on the table or the view, column rights included (${held.join(', ') || 'none'})`, held.length === 0);
-    const kept = (await db.query(`select r || ' ' || p || ' on ' || t as h from (values ('authenticated', 'foundation.members', 'SELECT'), ('authenticated', 'public.members', 'SELECT'),
-        ('service_role', 'public.members', 'SELECT'), ('service_role', 'public.members', 'INSERT'), ('service_role', 'public.members', 'UPDATE'), ('service_role', 'public.members', 'DELETE')) v (r, t, p)
+    E(`visitors, signed-in people and the server hold no right to change the guest list, on the table or the view, column rights included (${held.join(', ') || 'none'})`, held.length === 0);
+    const kept = (await db.query(`select r || ' ' || p || ' on ' || t as h from (values ('authenticated', 'foundation.members', 'SELECT'), ('authenticated', 'public.members', 'SELECT')) v (r, t, p)
       where not has_table_privilege(r, t, p)`)).rows.map((r) => r.h as string);
-    E(`what stays: signed-in people still read (their own row, by the read rule), and the server's rights through the view are left as they were (missing: ${kept.join(', ') || 'none'})`, kept.length === 0);
+    E(`what stays: signed-in people still read (their own row, by the read rule) (missing: ${kept.join(', ') || 'none'})`, kept.length === 0);
 
     // ── The other real doors still work ─────────────────────────────────────────────────────────────────────────
     // Joan, a foundation Admin, whitelists someone into the foundation through the change path: accepted and logged.

@@ -98,7 +98,10 @@ export async function snapshotRehearsal(db: pg.Client, expect: Expect, definersA
     expect('...each signed-in person is told their own address, and the signed-out are refused', /snap-owner@/.test(q('public.current_email() as owner')) && /snap-stranger@/.test(q('public.current_email() as stranger')) && q('public.current_email() as anon') === '{"error":"42501"}');
     expect('...leaving forgot the leaver\'s own login (and account when nothing else is on it) and no one else\'s, gamer name included', /"gamer_names_left":"0","member_accounts":"1","member_logins":"1","now_former":"1","others_accounts":"3","others_logins":"3"/.test(q("someone leaving, as the guest list owner (their sign-in records and logins go, no one else's)")) && /"admin_accounts":"0","admin_logins":"0","others_accounts":"3","others_logins":"4"/.test(q("someone leaving whose only login is the leaver's: the account goes too, no one else's")));
     expect('...a duplicate gamer name, a blank one and one for a former guest are each refused', ['the same name twice (ignoring capitals and spaces)', 'a blank name', 'not for a former guest'].every((n) => /"error"/.test(q(`the gamer name rules: ${n}`))));
-    expect('...a guest added through the guest list is stamped with who added them', /"stamped_by_owner":true/.test(q('a guest added by the server (the stamp)')));
+    // Since 0.8.2 (0012) the server holds no right on the guest list, so its add through the view is refused, before and after:
+    // the stamp is proved by the table owner's add (the trigger path), as on live.
+    expect(`...a guest added to the guest list is stamped with who added them (as the table owner), and the server's add through the view is refused (${q('a guest added by the server (the stamp)')})`,
+      /"stamped_by_admin":true/.test(q('a guest added as the table owner (the stamp, trigger path)')) && q('a guest added by the server (the stamp)') === '{"error":"42501"}');
     const cov = await snapshotCoverage(db, FOUNDATION_PROBES);
     const line = await checkSnapshotCoverage(db);
     // Coverage at the end (after 0011). The 0006 definers must ALL be named by a probe, and the ones 0007-0011 added are not (their

@@ -5,7 +5,7 @@
 //      0009 (without it the runner refuses three waiting files at once; asserted).
 //   2b. Since 0.7.1: P2 stops at 0009 (a partial run, no version recorded); after P3, foundation 0010 as foundation_deploy
 //      (--until 0010). Since 0.8.1 that is a partial run too, recording no version; then foundation 0011 as foundation_deploy
-//      (--until 0011), which records it.
+//      (--until 0011), since 0.8.2 a partial run as well; then foundation 0012 as foundation_deploy, which records the version.
 //   3. P3: VehicleComparo's 0020 and its declaration, through the real app runner (applyAppMigrations with access), as
 //      vehiclecomparo_deploy; then Palimpath's declaration the same way, as palimpath_deploy.
 // Then the checks: the handover check run again on the result (it refuses before writing anything: see that line); every made-up person's access identical before and after phase 1; the owner's acceptance test (design §5.1);
@@ -259,15 +259,15 @@ export async function phase1Rehearsal(db: pg.Client, expect: Expect, ctx: { owne
       catch (e) { return describeDbError(e); }
       finally { await db.query('rollback to savepoint p2_without_until'); }
     });
-    // Five since foundation 0.8.1 (0007-0011 wait on a database at 0006); live had three at P2 (0.7.0).
-    E(`P2 without --until is refused, nothing applied (so the phrasebook names the last file): ${without.slice(0, 160)}`, /5 migrations are waiting/.test(without) && /nothing applied/.test(without));
+    // Six since foundation 0.8.2 (0007-0012 wait on a database at 0006); live had three at P2 (0.7.0).
+    E(`P2 without --until is refused, nothing applied (so the phrasebook names the last file): ${without.slice(0, 160)}`, /6 migrations are waiting/.test(without) && /nothing applied/.test(without));
     const p2 = await timed('P2: foundation 0007-0009 as foundation_deploy (npm run db:foundation -- --until 0009_ostiarch_reads.sql)', () => asLogin('foundation_deploy', async () => {
       try { return await applyFoundationAsDeploy({ version: ctx.version, until: '0009_ostiarch_reads.sql', urlVar: URL_VAR, connect: viaLogin('foundation_deploy') }); }
       catch (e) { return { error: describeDbError(e) }; }
     }));
     const p2Ledger = (await oneAs('foundation_owner', `select string_agg(filename || ':' || applied_by, ',' order by filename) as l from foundation.applied_migrations where filename >= '0007'`)).l;
-    // Since foundation 0.7.1 the folder holds 0010 (and since 0.8.1, 0011) too, so P2 (--until 0009, as live ran it with 0.7.0)
-    // is a partial run and records no version; the 0.8.1 step below applies 0011 and records it.
+    // Since foundation 0.7.1 the folder holds 0010 (and since 0.8.1, 0011; since 0.8.2, 0012) too, so P2 (--until 0009, as live ran
+    // it with 0.7.0) is a partial run and records no version; the 0.8.2 step below applies 0012 and records it.
     E(`P2: the deploy runner applies 0007-0009 as foundation_deploy, a partial run that records no version (${'error' in p2 ? p2.error : `applied ${p2.applied.join(', ')}; version recorded: ${p2.recorded}`}; ledger ${p2Ledger})`,
       !('error' in p2) && p2.applied.join() === '0007_apps_roles_capabilities.sql,0008_change_path_and_log.sql,0009_ostiarch_reads.sql' && !p2.recorded
       && p2Ledger === '0007_apps_roles_capabilities.sql:foundation_deploy,0008_change_path_and_log.sql:foundation_deploy,0009_ostiarch_reads.sql:foundation_deploy');
@@ -318,7 +318,7 @@ export async function phase1Rehearsal(db: pg.Client, expect: Expect, ctx: { owne
     const apps071 = (await oneAs('foundation_owner', `select string_agg(id || '=' || name || ' ' || coalesce(address, 'none'), '; ' order by id) as a from foundation.apps`)).a as string;
     const line010 = (await oneAs('foundation_owner', `select applied_by from foundation.applied_migrations where filename = '0010_app_addresses.sql'`))?.applied_by;
     // Since foundation 0.8.1 the folder holds 0011 too, so this step (--until 0010, as live ran it with 0.7.1) is a partial run
-    // and records no version; the 0.8.1 step below applies 0011 and records it.
+    // and records no version; the 0.8.2 step below applies 0012 and records it.
     E(`0.7.1: the deploy runner applies 0010 as foundation_deploy, a partial run that records no version (${'error' in p071 ? p071.error : `applied ${p071.applied.join(', ')}; version recorded: ${p071.recorded}`}; ledger ${line010}); the foundation app is Ostiarch and only empty addresses were filled (${apps071})`,
       !('error' in p071) && p071.applied.join() === '0010_app_addresses.sql' && !p071.recorded && line010 === 'foundation_deploy'
       && apps071 === 'foundation=Ostiarch https://ostiarch.tekkster.works; palimpath=Palimpath https://palimpath.example.invalid; vehiclecomparo=VehicleComparo https://vehiclecomparo.tekkster.works');
@@ -331,8 +331,21 @@ export async function phase1Rehearsal(db: pg.Client, expect: Expect, ctx: { owne
     const line011 = (await oneAs('foundation_owner', `select applied_by from foundation.applied_migrations where filename = '0011_leave_and_requests.sql'`))?.applied_by;
     const owners011 = (await one(`select string_agg(distinct pg_get_userbyid(relowner), ',') as o from pg_class
       where oid = any(array['foundation.role_requests', 'foundation.request_abstentions']::regclass[])`)).o;
-    E(`0.8.1: the deploy runner applies 0011 as foundation_deploy and records the version (${'error' in p081 ? p081.error : `applied ${p081.applied.join(', ')}; version recorded: ${p081.recorded}`}; ledger ${line011}); its tables are foundation_owner's (${owners011})`,
-      !('error' in p081) && p081.applied.join() === '0011_leave_and_requests.sql' && p081.recorded && line011 === 'foundation_deploy' && owners011 === 'foundation_owner'
+    // Since foundation 0.8.2 the folder holds 0012 too, so this step (--until 0011, as live ran it with 0.8.1) is a partial run
+    // and records no version; the 0.8.2 step below applies 0012 and records it.
+    E(`0.8.1: the deploy runner applies 0011 as foundation_deploy, a partial run that records no version (${'error' in p081 ? p081.error : `applied ${p081.applied.join(', ')}; version recorded: ${p081.recorded}`}; ledger ${line011}); its tables are foundation_owner's (${owners011})`,
+      !('error' in p081) && p081.applied.join() === '0011_leave_and_requests.sql' && !p081.recorded && line011 === 'foundation_deploy' && owners011 === 'foundation_owner');
+
+    // ── 0.8.2: foundation 0012 (the server's key and the doors), as live will run it: as foundation_deploy, the whole folder ──
+    const p082 = await timed('0.8.2: foundation 0012 as foundation_deploy (npm run db:foundation)', () => asLogin('foundation_deploy', async () => {
+      try { return await applyFoundationAsDeploy({ version: ctx.version, urlVar: URL_VAR, connect: viaLogin('foundation_deploy') }); }
+      catch (e) { return { error: describeDbError(e) }; }
+    }));
+    const line012 = (await oneAs('foundation_owner', `select applied_by from foundation.applied_migrations where filename = '0012_close_the_doors.sql'`))?.applied_by;
+    const server012 = (await one(`select count(*) as n from unnest(array['foundation.members', 'public.members']) t,
+        unnest(array['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER', 'MAINTAIN']) p where has_table_privilege('service_role', t, p)`)).n;
+    E(`0.8.2: the deploy runner applies 0012 as foundation_deploy and records the version (${'error' in p082 ? p082.error : `applied ${p082.applied.join(', ')}; version recorded: ${p082.recorded}`}; ledger ${line012}); the server holds ${server012} right(s) on the guest list`,
+      !('error' in p082) && p082.applied.join() === '0012_close_the_doors.sql' && p082.recorded && line012 === 'foundation_deploy' && Number(server012) === 0
       && (await oneAs('foundation_owner', 'select version from foundation.installed')).version === ctx.version);
 
     // ── The checks ────────────────────────────────────────────────────────────────────────────────────────────────
