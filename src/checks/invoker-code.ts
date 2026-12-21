@@ -1,0 +1,197 @@
+// Look before writing as master (foundation 0.8.2, Task 8).
+//
+// Some checks write to app tables while logged in as master: the handover's own check (verifyHandover, through each
+// suite's world and probes) does, and an app's preflight may. A write runs whatever code the table carries, and an ordinary
+// (not security definer) function runs with the rights of whoever is writing: here, master's. So before the first such
+// write, this looks for that code and refuses.
+//
+// What counts: an ordinary function, outside pg_catalog and not part of an extension, that a write to (or a read of) an
+// app's table would run, through any of these routes:
+//   a trigger (its function or its when condition), a column default, a generated column, a constraint (check), a domain
+//   used by a column (its check or its default, followed through arrays, domains over domains and composite types), an
+//   index expression or predicate, a partition key, a rule (a view's own rule included), and a row policy.
+// A row policy counts because a visitor's write made under a master login can step back to master.
+// Found only through the catalog's links (pg_depend, and pg_trigger for the trigger's own function), never by reading text.
+//
+// Operators, casts and aggregates: the catalog links a use of an operator to the operator, not to the function behind it,
+// and an aggregate's own steps aren't linked at all. So any operator, cast or aggregate an app owns (in its schemas, or
+// owned by its roles) is refused outright, wherever it is used. Neither app has one. An operator that is reached and not
+// the app's (made by master in public, say) is followed to its function and judged like any other.
+//
+// Whose tables: the ownership map's (foundation.apps where it exists, together with the code map, db/roles/ownership.ts),
+// never the current owner's. Before a handover everything still belongs to master, so asking "who owns this?" would find
+// nothing. The foundation's own tables are not judged: its code is the foundation's own, reviewed and released with it.
+//
+// The limit: this looks, then the writes follow. Someone holding an app's deploy password could change a function between
+// the look and the write. The real fix is R4.1: run the checks under a login that is not master.
+// Not judged either: what a reached function itself calls. A security definer function runs as its owner, so its
+// callees do too; an ordinary one is refused before its callees matter.
+import type pg from 'pg';
+import { OWNERSHIP } from '../../db/roles/ownership';
+import { loadOwnership } from '../db/ownership-source';
+import type { OwnershipMap } from '../db/roles';
+
+// Both maps, joined: the table's apps (a fourth app included) and the code's three, so neither can drop an entry.
+async function appEntries(db: pg.Client) {
+  const maps: OwnershipMap[] = [OWNERSHIP, (await loadOwnership(db)).map];
+  const schemas = new Map<string, string>(), publics = new Map<string, string>(), roles = new Map<string, string>();
+  for (const m of maps) {
+    for (const app of Object.keys(m.ledgers)) {
+      if (app === 'foundation') continue;
+      for (const s of m.schemas[app] ?? []) schemas.set(s, app);
+      for (const p of m.publicObjects[app] ?? []) publics.set(p, app);
+      roles.set(`${app}_owner`, app);
+      roles.set(`${app}_deploy`, app);
+    }
+  }
+  return { schemas, publics, roles };
+}
+
+// $1/$2 the apps' schemas and whose; $3/$4 their public objects and whose; $5/$6 their roles and whose.
+const REACHABLE_SQL = `-- invoker code reachable from app tables
+with recursive
+app_schema as (select s.nspname, s.app from unnest($1::text[], $2::text[]) as s(nspname, app)),
+app_public as (select p.relname, p.app from unnest($3::text[], $4::text[]) as p(relname, app)),
+app_role as (select r.rolname, r.app from unnest($5::text[], $6::text[]) as r(rolname, app)),
+app_rel as (
+  select c.oid, coalesce(s.app, p.app) as app, n.nspname, pg_catalog.format('%I.%I', n.nspname, c.relname) as name
+  from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+  left join app_schema s on s.nspname = n.nspname
+  left join app_public p on n.nspname = 'public' and p.relname = c.relname
+  where c.relkind in ('r', 'p', 'v', 'm', 'f') and (s.app is not null or p.app is not null)
+),
+-- The types an app table's columns use, followed through domains, arrays and composite types.
+col_type(t, rel, app) as (
+  select a.atttypid, r.name, r.app from pg_catalog.pg_attribute a join app_rel r on r.oid = a.attrelid
+  where a.attnum > 0 and not a.attisdropped
+  union
+  select x.next, ct.rel, ct.app from col_type ct join pg_catalog.pg_type ty on ty.oid = ct.t
+  cross join lateral (
+    select ty.typbasetype as next where ty.typtype = 'd'
+    union all select ty.typelem where ty.typcategory = 'A' and ty.typelem <> 0
+    union all select a2.atttypid from pg_catalog.pg_attribute a2
+      where ty.typtype = 'c' and a2.attrelid = ty.typrelid and a2.attnum > 0 and not a2.attisdropped
+  ) x
+),
+domains as (
+  select distinct ct.t as oid, ct.rel, ct.app, pg_catalog.format('%I.%I', tn.nspname, ty.typname) as name
+  from col_type ct join pg_catalog.pg_type ty on ty.oid = ct.t join pg_catalog.pg_namespace tn on tn.oid = ty.typnamespace
+  where ty.typtype = 'd'
+),
+-- Everything attached to an app table that can hold an expression, as (catalog, object, how it is reached).
+links(app, via, classid, objid) as (
+  select r.app, pg_catalog.format('trigger %I on %s', t.tgname, r.name), 'pg_catalog.pg_trigger'::pg_catalog.regclass, t.oid
+    from pg_catalog.pg_trigger t join app_rel r on r.oid = t.tgrelid
+  union all
+  select r.app, case when a.attgenerated <> '' then pg_catalog.format('generated column %s.%I', r.name, a.attname)
+                     else pg_catalog.format('default of %s.%I', r.name, a.attname) end,
+         'pg_catalog.pg_attrdef'::pg_catalog.regclass, ad.oid
+    from pg_catalog.pg_attrdef ad join app_rel r on r.oid = ad.adrelid
+    join pg_catalog.pg_attribute a on a.attrelid = ad.adrelid and a.attnum = ad.adnum
+  union all
+  select r.app, pg_catalog.format('constraint %I on %s', co.conname, r.name), 'pg_catalog.pg_constraint'::pg_catalog.regclass, co.oid
+    from pg_catalog.pg_constraint co join app_rel r on r.oid = co.conrelid
+  union all
+  select r.app, pg_catalog.format('index %I.%I on %s', r.nspname, ic.relname, r.name), 'pg_catalog.pg_class'::pg_catalog.regclass, i.indexrelid
+    from pg_catalog.pg_index i join app_rel r on r.oid = i.indrelid join pg_catalog.pg_class ic on ic.oid = i.indexrelid
+  union all
+  select r.app, pg_catalog.format('partition key of %s', r.name), 'pg_catalog.pg_class'::pg_catalog.regclass, r.oid
+    from app_rel r
+  union all
+  select r.app, case when w.rulename = '_RETURN' then pg_catalog.format('view %s', r.name)
+                     else pg_catalog.format('rule %I on %s', w.rulename, r.name) end,
+         'pg_catalog.pg_rewrite'::pg_catalog.regclass, w.oid
+    from pg_catalog.pg_rewrite w join app_rel r on r.oid = w.ev_class
+  union all
+  select r.app, pg_catalog.format('row policy %I on %s', pol.polname, r.name), 'pg_catalog.pg_policy'::pg_catalog.regclass, pol.oid
+    from pg_catalog.pg_policy pol join app_rel r on r.oid = pol.polrelid
+  union all
+  select d.app, pg_catalog.format('domain %s (its check %I), a column type of %s', d.name, co.conname, d.rel),
+         'pg_catalog.pg_constraint'::pg_catalog.regclass, co.oid
+    from pg_catalog.pg_constraint co join domains d on d.oid = co.contypid
+  union all
+  select d.app, pg_catalog.format('domain %s (its default), a column type of %s', d.name, d.rel), 'pg_catalog.pg_type'::pg_catalog.regclass, d.oid
+    from domains d
+),
+reached(app, via, fn) as (
+  select l.app, l.via, dep.refobjid from links l join pg_catalog.pg_depend dep
+    on dep.classid = l.classid and dep.objid = l.objid and dep.refclassid = 'pg_catalog.pg_proc'::pg_catalog.regclass
+  union
+  select l.app, l.via, t.tgfoid from links l join pg_catalog.pg_trigger t
+    on l.classid = 'pg_catalog.pg_trigger'::pg_catalog.regclass and t.oid = l.objid
+),
+reached_op(app, via, op) as (
+  select l.app, l.via, dep.refobjid from links l join pg_catalog.pg_depend dep
+    on dep.classid = l.classid and dep.objid = l.objid and dep.refclassid = 'pg_catalog.pg_operator'::pg_catalog.regclass
+),
+-- Ordinary: not security definer, outside pg_catalog, not an extension's.
+ordinary as (
+  select p.oid, pg_catalog.format('%I.%I(%s)', n.nspname, p.proname, pg_catalog.pg_get_function_identity_arguments(p.oid)) as name
+  from pg_catalog.pg_proc p join pg_catalog.pg_namespace n on n.oid = p.pronamespace
+  where not p.prosecdef and n.nspname <> 'pg_catalog'
+    and not exists (select 1 from pg_catalog.pg_depend e where e.classid = 'pg_catalog.pg_proc'::pg_catalog.regclass and e.objid = p.oid and e.deptype = 'e')
+),
+type_name as (
+  select ty.oid, ty.typowner, tn.nspname,
+    case when tn.nspname = 'pg_catalog' then pg_catalog.format_type(ty.oid, null) else pg_catalog.format('%I.%I', tn.nspname, ty.typname) end as name
+  from pg_catalog.pg_type ty join pg_catalog.pg_namespace tn on tn.oid = ty.typnamespace
+),
+op_name as (
+  select o.oid, o.oprowner, n.nspname, o.oprcode,
+    pg_catalog.format('%I.%s(%s, %s)', n.nspname, o.oprname,
+      coalesce((select tl.name from type_name tl where tl.oid = o.oprleft), 'none'),
+      coalesce((select tr.name from type_name tr where tr.oid = o.oprright), 'none')) as name
+  from pg_catalog.pg_operator o join pg_catalog.pg_namespace n on n.oid = o.oprnamespace
+),
+not_extension(classid, objid) as (select e.classid, e.objid from pg_catalog.pg_depend e where e.deptype = 'e'),
+found(line) as (
+  select distinct pg_catalog.format('function %s runs with the writer''s rights (not security definer), reached by %s (%s)', o.name, r.via, r.app)
+    from reached r join ordinary o on o.oid = r.fn
+  union
+  select distinct pg_catalog.format('operator %s runs function %s with the writer''s rights (not security definer), reached by %s (%s)', op.name, o.name, r.via, r.app)
+    from reached_op r join op_name op on op.oid = r.op join ordinary o on o.oid = op.oprcode::pg_catalog.oid
+  union
+  select pg_catalog.format('operator %s belongs to %s, and an app''s operators are refused outright (the catalog does not link a use of one to its function)',
+         op.name, coalesce(s.app, ro.app))
+    from op_name op left join app_schema s on s.nspname = op.nspname left join app_role ro on ro.rolname = pg_catalog.pg_get_userbyid(op.oprowner)
+    where (s.app is not null or ro.app is not null)
+      and not exists (select 1 from not_extension x where x.classid = 'pg_catalog.pg_operator'::pg_catalog.regclass and x.objid = op.oid)
+  union
+  select pg_catalog.format('aggregate %I.%I(%s) belongs to %s, and an app''s aggregates are refused outright (the catalog does not link its steps)',
+         n.nspname, p.proname, pg_catalog.pg_get_function_identity_arguments(p.oid), coalesce(s.app, ro.app))
+    from pg_catalog.pg_proc p join pg_catalog.pg_namespace n on n.oid = p.pronamespace
+    left join app_schema s on s.nspname = n.nspname left join app_role ro on ro.rolname = pg_catalog.pg_get_userbyid(p.proowner)
+    where p.prokind = 'a' and (s.app is not null or ro.app is not null)
+      and not exists (select 1 from not_extension x where x.classid = 'pg_catalog.pg_proc'::pg_catalog.regclass and x.objid = p.oid)
+  union
+  select pg_catalog.format('cast from %s to %s belongs to %s, and an app''s casts are refused outright', src.name, tgt.name,
+         coalesce(ss.app, ts.app, fs.app, sr.app, tr.app, fr.app))
+    from pg_catalog.pg_cast c
+    join type_name src on src.oid = c.castsource join type_name tgt on tgt.oid = c.casttarget
+    left join pg_catalog.pg_proc f on f.oid = c.castfunc left join pg_catalog.pg_namespace fn on fn.oid = f.pronamespace
+    left join app_schema ss on ss.nspname = src.nspname left join app_schema ts on ts.nspname = tgt.nspname
+    left join app_schema fs on fs.nspname = fn.nspname
+    left join app_role sr on sr.rolname = pg_catalog.pg_get_userbyid(src.typowner)
+    left join app_role tr on tr.rolname = pg_catalog.pg_get_userbyid(tgt.typowner)
+    left join app_role fr on fr.rolname = pg_catalog.pg_get_userbyid(f.proowner)
+    where coalesce(ss.app, ts.app, fs.app, sr.app, tr.app, fr.app) is not null
+      and not exists (select 1 from not_extension x where x.classid = 'pg_catalog.pg_cast'::pg_catalog.regclass and x.objid = c.oid)
+)
+select line from found order by line`;
+
+// Each piece of ordinary code an app's tables would run as the writer, and each operator, cast or aggregate an app owns,
+// one line each, naming it and what reaches it. [] when there is none.
+export async function invokerCodeReachable(db: pg.Client): Promise<string[]> {
+  const { schemas, publics, roles } = await appEntries(db);
+  const rows = (await db.query(REACHABLE_SQL, [[...schemas.keys()], [...schemas.values()], [...publics.keys()], [...publics.values()],
+    [...roles.keys()], [...roles.values()]])).rows as { line: string }[];
+  return rows.map((r) => r.line);
+}
+
+// Throws, naming each one, when there is any: call it before the first write made as master.
+export async function refuseIfInvokerCodeReachable(db: pg.Client): Promise<void> {
+  const found = await invokerCodeReachable(db);
+  if (!found.length) return;
+  throw new Error(`not writing as master: ${found.length === 1 ? 'this code' : `these ${found.length} pieces of code`} would run with master's rights when an app's table is written: `
+    + `${found.join(' | ')}. Make each function security definer with set search_path = '', or remove it; an app may not own an operator, cast or aggregate`);
+}

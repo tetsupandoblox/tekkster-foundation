@@ -12,6 +12,7 @@
 //   3. the handover's statements run;
 //   4. its probes are asked again (after);
 //   5. roll back to the savepoint: the made-up world AND that trial handover are gone, and the locks they took go too.
+// Before any of it, the guard looks for ordinary code an app's tables would run as master, and refuses if it finds any.
 // Only when every suite is identical does the real handover run, the same statements on the same database, in the
 // same transaction, and commit. A trial handover is the real one's twin, so what was checked is what commits.
 //
@@ -23,6 +24,7 @@
 // Never prints a value on live: the answers hold real guests' names and addresses. Only probe names (and, on
 // scratch, the values) are shown.
 import type pg from 'pg';
+import { refuseIfInvokerCodeReachable } from '../checks/invoker-code';
 import { addSnapshotWorld, answerCounts, FOUNDATION_PROBES, snapshot, snapshotDiff, substanceFailures, type Probe, type SnapshotPeople } from '../checks/snapshot';
 import { describeDbError } from './connect';
 import { HANDOVER_PRECONDITION, handoverSql, ownersOf, type Owner, type OwnershipMap } from './roles';
@@ -126,6 +128,11 @@ export async function verifyHandover(db: pg.Client, o: VerifyOptions): Promise<s
   const snap = o.snapshotFn ?? snapshot;
   // The precondition first, on its own, so its plain words are what the owner sees (not a suite's failure).
   await db.query(HANDOVER_PRECONDITION);
+  // Look before writing as master (src/checks/invoker-code.ts): every suite's world and probes write app tables under this
+  // master login, so any ordinary code those tables would run is refused here, once, before the first world is built.
+  try { await refuseIfInvokerCodeReachable(db); }
+  // Its words name only functions, tables and catalog objects, never a row, so they are shown whole even on live.
+  catch (e) { throw new Error(`handover refused, nothing written: ${describeDbError(e)}`); }
   const trial = handoverSql(o.map);
   // Constraints that wait until commit (live's guest list has one: VehicleComparo's exactly-one-owner trigger).
   // The world and the probes queue their checks; Postgres refuses to change a table's owner while any are queued

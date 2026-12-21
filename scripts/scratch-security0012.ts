@@ -21,12 +21,18 @@
 //      for word once the app's name is masked, and with the same error code, whether the app is real, retired or made
 //      up, for every kind the change path accepts. Only the platform owner hears that an app doesn't exist; someone with a
 //      role there still gets the helpful words.
+//   7. Look before writing as master (Task 8): before the handover's first master write, any ordinary (not security definer)
+//      function an app's table would run is found through the catalog's links and refused, one route at a time (trigger,
+//      default, generated column, check, domain check, domain default, index expression, rule, row policy), and so is any
+//      operator, cast or aggregate an app owns. Each route's marker is a sequence (its count survives a rollback): it
+//      never moves while the handover refuses, and a direct write afterwards moves it, so each trap was real.
 // Made-up people only, with .invalid addresses built at run time.
 // SUNSET(leaving-supabase): the server is Supabase's service_role; visitors are anon and authenticated (register entry 6).
 import { readFileSync } from 'node:fs';
 import pg from 'pg';
 import { addMadeUpSignIn, describeDbError, handoverSql, loadOwnership, openScratch } from '../src/db/index';
-import { appCodeLines, checkFoundationIdentity } from '../src/checks/index';
+import { appCodeLines, checkFoundationIdentity, invokerCodeReachable } from '../src/checks/index';
+import { FOUNDATION_SUITE, verifyHandover, type HandoverSuite } from '../src/db/verified-handover';
 import { standIns } from './scratch-roles';
 
 type Expect = (label: string, pass: boolean) => void;
@@ -140,6 +146,12 @@ export async function security0012(db: pg.Client, expect: Expect, ctx: { ownerSu
     try { await oneAnswer(db, E, ctx); }
     catch (e) { E(`6. one answer about apps you aren't in (${describeDbError(e)})`, false); }
     finally { await db.query('rollback to savepoint s6'); await db.query('reset role'); }
+
+    // ── 7. Look before writing as master (Task 8) ──────────────────────────────────────────────────────────────────
+    await db.query('savepoint s7');
+    try { await lookBeforeWriting(db, E); }
+    catch (e) { E(`7. look before writing as master (${describeDbError(e)})`, false); }
+    finally { await db.query('rollback to savepoint s7'); await db.query('reset role'); }
   } catch (e) {
     expect(`security0012 (${describeDbError(e)})`, false);
   } finally {
@@ -1137,4 +1149,127 @@ export async function changeLockWaitsOnScratch(expect: Expect): Promise<void> {
     await a?.end().catch(() => {});
     await b?.end().catch(() => {});
   }
+}
+
+// ── Section 7: look before writing as master (Task 8) ─────────────────────────────────────────────────────────────────
+// Built on a database BEFORE the handover: the stand-ins are made as master, and nothing is handed over, so every app table
+// still belongs to master. Each route plants one ordinary function where a write to an app table would run it, then:
+//   the guard names the function and the route;
+//   verifyHandover refuses before the first suite's world (which writes that table) is built;
+//   the route's marker, a sequence the function steps (a sequence's count survives a rollback), never moved;
+//   then the same write, made directly, does move it: the function was really in the write's path.
+// VehicleComparo's suite comes first here, so its world would be the first master write if nothing stopped it.
+async function lookBeforeWriting(db: pg.Client, E: Expect): Promise<void> {
+  const one = async (sql: string) => (await db.query(sql)).rows[0] as Record<string, unknown>;
+  const MARKER = 'public.scratch_t8_marker';
+  const moved = async () => (await one(`select is_called from ${MARKER}`)).is_called === true;
+  const T = 'ops.scratch_t8';
+  const TABLE = `create table ${T} (id int, note text)`;
+  // An ordinary function that steps the marker. Immutable in name only, so index expressions and generated columns take it.
+  const FN = `create function ops.scratch_t8_mark(i int) returns int language plpgsql immutable as $f$ begin perform nextval('${MARKER}'); return i; end $f$`;
+  const FN_TEXT = `create function public.scratch_t8_note() returns text language plpgsql as $f$ begin perform nextval('${MARKER}'); return 'x'; end $f$`;
+  const TRG = `create function ops.scratch_t8_trg() returns trigger language plpgsql as $f$ begin perform nextval('${MARKER}'); return new; end $f$`;
+  const INSERT = `insert into ${T} (id) values (1)`;
+  type Route = { name: string; sql: string[]; write: string[]; names: RegExp };
+  const ROUTES: Route[] = [
+    { name: 'a trigger', sql: [TRG, `create trigger scratch_t8_trg before insert on public.settings for each row execute function ops.scratch_t8_trg()`],
+      write: [`insert into public.settings (value) values ('x')`], names: /ops\.scratch_t8_trg\(\).*trigger scratch_t8_trg on public\.settings/ },
+    { name: 'a default', sql: [TABLE, FN_TEXT, `alter table ${T} alter column note set default public.scratch_t8_note()`],
+      write: [INSERT], names: /public\.scratch_t8_note\(\).*default of ops\.scratch_t8\.note/ },
+    { name: 'a generated column', sql: [TABLE, FN, `alter table ${T} add column g int generated always as (ops.scratch_t8_mark(id)) stored`],
+      write: [INSERT], names: /ops\.scratch_t8_mark\(i integer\).*generated column ops\.scratch_t8\.g/ },
+    { name: 'a check constraint', sql: [TABLE, FN, `alter table ${T} add constraint scratch_t8_chk check (ops.scratch_t8_mark(id) is not null)`],
+      write: [INSERT], names: /ops\.scratch_t8_mark\(i integer\).*constraint scratch_t8_chk on ops\.scratch_t8/ },
+    { name: "a domain's check", sql: [FN, `create domain ops.scratch_t8_dc as int check (ops.scratch_t8_mark(value) is not null)`, `create table ${T} (id ops.scratch_t8_dc, note text)`],
+      write: [INSERT], names: /ops\.scratch_t8_mark\(i integer\).*domain ops\.scratch_t8_dc/ },
+    { name: "a domain's default", sql: [FN, `create domain ops.scratch_t8_dd as int default ops.scratch_t8_mark(0)`, `create table ${T} (id int, d ops.scratch_t8_dd)`],
+      write: [INSERT], names: /ops\.scratch_t8_mark\(i integer\).*domain ops\.scratch_t8_dd/ },
+    { name: 'an index expression', sql: [TABLE, FN, `create index scratch_t8_idx on ${T} ((ops.scratch_t8_mark(id)))`],
+      write: [INSERT], names: /ops\.scratch_t8_mark\(i integer\).*index ops\.scratch_t8_idx on ops\.scratch_t8/ },
+    { name: 'a rule', sql: [TABLE, FN, `create rule scratch_t8_rule as on insert to ${T} do also select ops.scratch_t8_mark(new.id)`],
+      write: [INSERT], names: /ops\.scratch_t8_mark\(i integer\).*rule scratch_t8_rule on ops\.scratch_t8/ },
+    // A visitor's write made under a master login: the policy's function runs as the visitor, but the login is still master's.
+    { name: 'a row policy', sql: [TABLE, FN, `alter table ${T} enable row level security`, 'grant usage on schema ops to authenticated',
+      `grant insert on ${T} to authenticated`, 'grant execute on function ops.scratch_t8_mark(int) to authenticated',
+      `create policy scratch_t8_pol on ${T} for insert to authenticated with check (ops.scratch_t8_mark(id) is not null)`],
+      write: ['set local role authenticated', INSERT, 'reset role'], names: /ops\.scratch_t8_mark\(i integer\).*row policy scratch_t8_pol on ops\.scratch_t8/ },
+  ];
+  const people = (app: string) => ({ owner: `t8-${app}-owner`, admin: `t8-${app}-admin`, member: `t8-${app}-member`, stranger: `t8-${app}-stranger` }); // never reached: the guard comes first
+  const suites = (write: string[]): HandoverSuite[] => [
+    { owner: 'vehiclecomparo', people: people('vc'), world: async (d) => { for (const q of write) await d.query(q); }, probes: [{ name: 't8 vc', visitor: 'server', sql: 'select 1 as r' }] },
+    FOUNDATION_SUITE,
+    { owner: 'palimpath', people: people('pp'), world: async () => {}, probes: [{ name: 't8 pp', visitor: 'server', sql: 'select 1 as r' }] },
+  ];
+  const path = (await one('show search_path')).search_path as string;
+  const handover = async (write: string[]): Promise<string> => {
+    const { map } = await loadOwnership(db);
+    await db.query("set local search_path = ''");
+    try { await verifyHandover(db, { map, suites: suites(write), showValues: true }); return 'not refused'; }
+    catch (e) { return describeDbError(e); }
+    finally { await db.query("select set_config('search_path', $1, true)", [path]); await db.query('reset role'); }
+  };
+  // Plants `sql` in a fresh savepoint with a fresh marker; `then` runs the checks; all rolled back.
+  const planted = async (label: string, sql: string[], then: () => Promise<void>) => {
+    await db.query('savepoint s7_route');
+    try {
+      await db.query(`create sequence ${MARKER}`);
+      await db.query(`grant usage on sequence ${MARKER} to authenticated`);
+      for (const q of sql) await db.query(q);
+      await then();
+    } catch (e) { E(`7. ${label} (${describeDbError(e)})`, false); }
+    finally { await db.query('rollback to savepoint s7_route'); await db.query('reset role'); }
+  };
+
+  await standIns(db);
+  // A clean scratch, before the handover: nothing to refuse.
+  const clean = await invokerCodeReachable(db);
+  E(`7. before the handover, a clean scratch (with the stand-ins) has no ordinary function an app table would run (${clean.join(' | ') || 'none'})`, clean.length === 0);
+
+  for (const r of ROUTES) {
+    await planted(r.name, r.sql, async () => {
+      const owner = (await one(`select pg_get_userbyid(c.relowner) as o from pg_class c where c.oid = '${r.name === 'a trigger' ? 'public.settings' : T}'::regclass`)).o;
+      E(`7. ${r.name}: before the handover the trapped table still belongs to master, so who owns it would say nothing (${owner})`, owner === (await one('select current_user as u')).u);
+      const found = await invokerCodeReachable(db);
+      E(`7. ${r.name}: the guard names the function and the route (${found.join(' | ') || 'nothing found'})`, found.length === 1 && r.names.test(found[0]));
+      const said = await handover(r.write);
+      E(`7. ${r.name}: verifyHandover refuses before the first world, naming it (${said.slice(0, 260)})`, /^handover refused, nothing written: /.test(said) && r.names.test(said));
+      E(`7. ${r.name}: the trap's marker never moved`, !(await moved()));
+      for (const q of r.write) await db.query(q);
+      E(`7. ${r.name}: control, the same write made directly moves the marker (the trap was really in its path)`, await moved());
+    });
+  }
+
+  // Sabotage: an app-owned operator in a check constraint. Postgres links the constraint to the operator, not to the function
+  // behind it, so the function routes alone would pass it. Any operator an app owns is refused outright.
+  await planted('an app-owned operator in a check constraint', [FN.replace('scratch_t8_mark(i int) returns int', 'scratch_t8_op(a int, b int) returns boolean').replace('return i;', 'return true;'),
+    'create operator ops.=== (leftarg = int, rightarg = int, function = ops.scratch_t8_op)',
+    `create table ${T} (id int, note text, constraint scratch_t8_opchk check (id operator(ops.===) 0))`], async () => {
+    const linked = (await one(`select count(*)::int as n from pg_depend d join pg_constraint c on c.oid = d.objid and d.classid = 'pg_constraint'::regclass
+      where c.conname = 'scratch_t8_opchk' and d.refclassid = 'pg_proc'::regclass and d.refobjid = 'ops.scratch_t8_op(int, int)'::regprocedure`)).n;
+    E(`7. sabotage, an app-owned operator: the check constraint holds no catalog link to the function behind it (${linked} links)`, linked === 0);
+    const found = await invokerCodeReachable(db);
+    E(`7. sabotage, an app-owned operator in a check constraint: refused, naming the operator (${found.join(' | ') || 'nothing found'})`, found.some((l) => /operator ops\.===\(integer, integer\)/.test(l)));
+    const said = await handover([INSERT]);
+    E(`7. sabotage, an app-owned operator: verifyHandover refuses, naming it (${said.slice(0, 260)})`, /^handover refused, nothing written: /.test(said) && /operator ops\.===/.test(said));
+    E(`7. sabotage, an app-owned operator: the trap's marker never moved`, !(await moved()));
+    await db.query(INSERT);
+    E(`7. sabotage, an app-owned operator: control, a direct write moves the marker`, await moved());
+  });
+  // Casts and aggregates an app owns are refused outright too (neither app has one).
+  await planted('an app-owned cast', [`create type ops.scratch_t8_ty as enum ('a')`,
+    `create function ops.scratch_t8_cast(ops.scratch_t8_ty) returns int language sql immutable as $f$ select 1 $f$`,
+    'create cast (ops.scratch_t8_ty as int) with function ops.scratch_t8_cast(ops.scratch_t8_ty)'], async () => {
+    const found = await invokerCodeReachable(db);
+    E(`7. an app-owned cast is refused outright, naming it (${found.join(' | ') || 'nothing found'})`, found.length === 1 && /cast from ops\.scratch_t8_ty to integer/.test(found[0]));
+  });
+  await planted('an app-owned aggregate', ['create aggregate ops.scratch_t8_agg(int) (sfunc = int4pl, stype = int)'], async () => {
+    const found = await invokerCodeReachable(db);
+    E(`7. an app-owned aggregate is refused outright, naming it (${found.join(' | ') || 'nothing found'})`, found.length === 1 && /aggregate ops\.scratch_t8_agg\(integer\)/.test(found[0]));
+  });
+  // Excluded: a security definer function in the same place is not refused (it runs as its owner, not as master).
+  await planted('a security definer trigger function', [TRG.replace('language plpgsql as', "language plpgsql security definer set search_path = '' as"),
+    `create trigger scratch_t8_trg before insert on public.settings for each row execute function ops.scratch_t8_trg()`], async () => {
+    const found = await invokerCodeReachable(db);
+    E(`7. a security definer trigger function on an app table is not refused (${found.join(' | ') || 'none'})`, found.length === 0);
+  });
 }
