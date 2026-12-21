@@ -48,7 +48,12 @@ test("the guard judges the apps' tables by the ownership map, never the foundati
   assert.ok(publics.includes('settings') && !publics.includes('members'), "VehicleComparo's tables, not the guest list");
   assert.deepEqual([...roles].sort(), ['palimpath_deploy', 'palimpath_owner', 'vehiclecomparo_deploy', 'vehiclecomparo_owner']);
   assert.doesNotMatch(q.sql, /relowner/, 'never asks who owns a table now');
-  for (const route of ['pg_trigger', 'pg_attrdef', 'pg_constraint', 'pg_index', 'pg_rewrite', 'pg_policy', 'contypid', 'pg_depend', 'pg_operator', 'pg_cast', "prokind = 'a'", 'prosecdef', "deptype = 'e'"])
+  const builtins = (q.params as string[][])[6];
+  for (const b of ['query_to_xml(', 'query_to_xmlschema(', 'query_to_xml_and_xmlschema(', 'ts_stat(text)', 'ts_stat(text, text)', 'ts_rewrite(tsquery, text)', 'table_to_xml(', 'set_config(text, text, boolean)'])
+    assert.ok(builtins.some((s) => s.startsWith('pg_catalog.') && s.includes(b)), `refused built-in ${b}`);
+  assert.match(q.sql, /where true -- every type a column uses/, 'every column type is linked, not only domains');
+  assert.match(q.sql, /' :funcid ' \|\| b\.oid::text/, "the refused built-ins are found by oid in each route's stored tree (Postgres keeps no pg_depend link to them)");
+  for (const route of ['pg_range', 'pg_trigger', 'pg_attrdef', 'pg_constraint', 'pg_index', 'pg_rewrite', 'pg_policy', 'contypid', 'pg_depend', 'pg_operator', 'pg_cast', "prokind = 'a'", 'prosecdef', "deptype = 'e'"])
     assert.ok(q.sql.includes(route), route);
   assert.doesNotMatch(q.sql, /prosrc|pg_get_functiondef|pg_get_expr/, 'never reads text');
 });

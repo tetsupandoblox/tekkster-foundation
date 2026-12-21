@@ -12,4 +12,4 @@ export { FOUNDATION_PROBES, WORLD_RULE, addSnapshotWorld, answerCounts, answerKi
 export { checkDeclaration } from './declaration';
 export { checkAuthStaysInFoundation } from './auth-boundary';
 export { checkAccessIntegrity } from './access-integrity';
-export { invokerCodeReachable, refuseIfInvokerCodeReachable } from './invoker-code';
+export { BUILTINS_THAT_RUN_TEXT, INVOKER_CODE_SQL, invokerCodeParams, invokerCodeReachable, refuseIfInvokerCodeReachable } from './invoker-code';

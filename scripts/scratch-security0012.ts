@@ -23,15 +23,16 @@
 //      role there still gets the helpful words.
 //   7. Look before writing as master (Task 8): before the handover's first master write, any ordinary (not security definer)
 //      function an app's table would run is found through the catalog's links and refused, one route at a time (trigger,
-//      default, generated column, check, domain check, domain default, index expression, rule, row policy), and so is any
-//      operator, cast or aggregate an app owns. Each route's marker is a sequence (its count survives a rollback): it
+//      default, generated column, check, domain check, domain default, index expression, rule, row policy, a range type's
+//      functions), and so is any operator, cast or aggregate an app owns, and any of the few built-ins that run SQL given
+//      as text or change the session. Each route's marker is a sequence (its count survives a rollback): it
 //      never moves while the handover refuses, and a direct write afterwards moves it, so each trap was real.
 // Made-up people only, with .invalid addresses built at run time.
 // SUNSET(leaving-supabase): the server is Supabase's service_role; visitors are anon and authenticated (register entry 6).
 import { readFileSync } from 'node:fs';
 import pg from 'pg';
 import { addMadeUpSignIn, describeDbError, handoverSql, loadOwnership, openScratch } from '../src/db/index';
-import { appCodeLines, checkFoundationIdentity, invokerCodeReachable } from '../src/checks/index';
+import { appCodeLines, BUILTINS_THAT_RUN_TEXT, checkFoundationIdentity, INVOKER_CODE_SQL, invokerCodeParams, invokerCodeReachable } from '../src/checks/index';
 import { FOUNDATION_SUITE, verifyHandover, type HandoverSuite } from '../src/db/verified-handover';
 import { standIns } from './scratch-roles';
 
@@ -1170,6 +1171,8 @@ async function lookBeforeWriting(db: pg.Client, E: Expect): Promise<void> {
   const FN_TEXT = `create function public.scratch_t8_note() returns text language plpgsql as $f$ begin perform nextval('${MARKER}'); return 'x'; end $f$`;
   const TRG = `create function ops.scratch_t8_trg() returns trigger language plpgsql as $f$ begin perform nextval('${MARKER}'); return new; end $f$`;
   const INSERT = `insert into ${T} (id) values (1)`;
+  const RANGE_DIFF = `create function ops.scratch_t8_diff(a float8, b float8) returns float8 language plpgsql immutable as $f$ begin perform nextval('${MARKER}'); return a - b; end $f$`;
+  const RANGE_ROWS = `insert into ${T} (id, r) select g, ops.scratch_t8_rng(g, g + 1) from generate_series(1, 2000) g`;
   type Route = { name: string; sql: string[]; write: string[]; names: RegExp };
   const ROUTES: Route[] = [
     { name: 'a trigger', sql: [TRG, `create trigger scratch_t8_trg before insert on public.settings for each row execute function ops.scratch_t8_trg()`],
@@ -1193,6 +1196,16 @@ async function lookBeforeWriting(db: pg.Client, E: Expect): Promise<void> {
       `grant insert on ${T} to authenticated`, 'grant execute on function ops.scratch_t8_mark(int) to authenticated',
       `create policy scratch_t8_pol on ${T} for insert to authenticated with check (ops.scratch_t8_mark(id) is not null)`],
       write: ['set local role authenticated', INSERT, 'reset role'], names: /ops\.scratch_t8_mark\(i integer\).*row policy scratch_t8_pol on ops\.scratch_t8/ },
+    // A built-in that runs SQL handed to it as text: the catalog links the default to query_to_xml, never to the app function
+    // named inside the text.
+    { name: 'a built-in that runs SQL given as text (query_to_xml in a default)', sql: [TABLE, FN,
+      `alter table ${T} alter column note set default pg_catalog.query_to_xml('select ops.scratch_t8_mark(1)', true, true, '')::text`],
+      write: [INSERT], names: /pg_catalog\.query_to_xml\(text, boolean, boolean, text\).*default of ops\.scratch_t8\.note/ },
+    // A range type's subtype_diff runs whenever the GiST index on its column chooses or splits a page. 2000 rows make the
+    // index split and grow a level, so the write reaches both.
+    { name: "a range type's subtype_diff (a GiST-indexed column)", sql: [RANGE_DIFF, 'create type ops.scratch_t8_rng as range (subtype = float8, subtype_diff = ops.scratch_t8_diff)',
+      `create table ${T} (id int, r ops.scratch_t8_rng)`, `create index scratch_t8_gist on ${T} using gist (r)`],
+      write: [RANGE_ROWS], names: /ops\.scratch_t8_diff\(a double precision, b double precision\).*range type ops\.scratch_t8_rng/ },
   ];
   const people = (app: string) => ({ owner: `t8-${app}-owner`, admin: `t8-${app}-admin`, member: `t8-${app}-member`, stranger: `t8-${app}-stranger` }); // never reached: the guard comes first
   const suites = (write: string[]): HandoverSuite[] => [
@@ -1225,6 +1238,10 @@ async function lookBeforeWriting(db: pg.Client, E: Expect): Promise<void> {
   const clean = await invokerCodeReachable(db);
   E(`7. before the handover, a clean scratch (with the stand-ins) has no ordinary function an app table would run (${clean.join(' | ') || 'none'})`, clean.length === 0);
 
+  // Each built-in the guard refuses is named by a signature that exists here (a typo would drop it in silence).
+  const unknown = (await db.query(`select s from unnest($1::text[]) s where to_regprocedure(s) is null`, [BUILTINS_THAT_RUN_TEXT])).rows.map((r) => r.s as string);
+  E(`7. every built-in the guard refuses exists by that signature (${BUILTINS_THAT_RUN_TEXT.length} named; unknown: ${unknown.join(', ') || 'none'})`, unknown.length === 0 && BUILTINS_THAT_RUN_TEXT.length > 0);
+
   for (const r of ROUTES) {
     await planted(r.name, r.sql, async () => {
       const owner = (await one(`select pg_get_userbyid(c.relowner) as o from pg_class c where c.oid = '${r.name === 'a trigger' ? 'public.settings' : T}'::regclass`)).o;
@@ -1238,6 +1255,27 @@ async function lookBeforeWriting(db: pg.Client, E: Expect): Promise<void> {
       E(`7. ${r.name}: control, the same write made directly moves the marker (the trap was really in its path)`, await moved());
     });
   }
+
+  // Sabotage, one per fix round 1 route: the guard's own query, with that fix taken out, no longer sees the route.
+  //   query_to_xml: the list of refused built-ins emptied.  The range type: the type link narrowed back to domains only.
+  const params = async () => invokerCodeParams(db);
+  const routeOf = (prefix: string) => ROUTES.find((r) => r.name.startsWith(prefix))!;
+  const withoutFix = async (sql: string, p: unknown[]) => ((await db.query(sql, p)).rows as { line: string }[]).map((r) => r.line);
+  const NARROWED = INVOKER_CODE_SQL.replace('where true -- every type a column uses', "where d.typtype = 'd' -- every type a column uses");
+  const q2x = routeOf('a built-in that runs SQL');
+  await planted('sabotage, the refused built-ins emptied', q2x.sql, async () => {
+    const p = await params();
+    const off = await withoutFix(INVOKER_CODE_SQL, [...p.slice(0, 6), []]);
+    E(`7. sabotage, the refused built-ins emptied: the query_to_xml default is no longer seen (${off.join(' | ') || 'nothing found'})`, !off.some((l) => q2x.names.test(l)));
+    E(`7. ...and with the list in place it is (control)`, (await invokerCodeReachable(db)).some((l) => q2x.names.test(l)));
+  });
+  const rng = routeOf("a range type's subtype_diff");
+  await planted('sabotage, the type link narrowed to domains', rng.sql, async () => {
+    E(`7. sabotage, the type link narrowed to domains: the query changed`, NARROWED !== INVOKER_CODE_SQL);
+    const off = await withoutFix(NARROWED, await params());
+    E(`7. sabotage, the type link narrowed to domains: the range type's subtype_diff is no longer seen (${off.join(' | ') || 'nothing found'})`, !off.some((l) => rng.names.test(l)));
+    E(`7. ...and with every column type linked it is (control)`, (await invokerCodeReachable(db)).some((l) => rng.names.test(l)));
+  });
 
   // Sabotage: an app-owned operator in a check constraint. Postgres links the constraint to the operator, not to the function
   // behind it, so the function routes alone would pass it. Any operator an app owns is refused outright.
