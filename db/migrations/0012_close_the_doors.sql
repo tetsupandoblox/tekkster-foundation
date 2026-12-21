@@ -2,7 +2,7 @@
 --   1. The server (service_role) holds no right on the guest list, on the table (foundation.members) or the view
 --      (public.members). It reads and changes guests only through the foundation's own functions.
 --   2. The change path accepts only a direct call: request_change runs only when the statement the caller sent is itself
---      the call, with nothing in between.
+--      the call, with nothing in between, and only while public holds no function named request_change but the doorway.
 --   3. The change path's lock is the log's own: every change locks foundation.change_log in EXCLUSIVE mode to the end of
 --      its transaction (take_change_lock), and only the log's owner may lock it so.
 --   4. In Ostiarch itself (the app foundation), only the platform owner gives someone else a role with powers (any
@@ -49,6 +49,8 @@ end $check$;
 --   c. the call stack is exactly a direct call's: this check, inside the inner request_change's statement 2, inside the
 --      doorway's statement 1. Nothing more, nothing less. (Postgres names a SQL function without its schema here, so the
 --      stack alone can't tell two functions of the same name apart: b does.)
+-- And one more, with its own words: d. public holds exactly one function named request_change, the foundation's own
+-- (require_direct_change, below). While any other exists, every change is refused.
 -- If Supabase's API ever words its call differently, every change is refused: see docs/database.md, "If every change in
 -- Ostiarch is refused". The repair replaces direct_change_text only.
 
@@ -83,6 +85,17 @@ begin
                                'SQL function "request_change" statement 2\n'
                                'SQL function "request_change" statement 1' then
     raise exception using errcode = '42501', message = 'Not allowed: a change must be asked for directly, not from inside another statement.';
+  end if;
+  -- d. public holds exactly one function named request_change, and it is the foundation's: the doorway's own signature
+  --    (text, text, jsonb), owned by whoever owns schema foundation (as the identity check's "every public function with
+  --    a doorway's name belongs to the foundation" asks). Any other, of any signature or kind, stops every change until
+  --    it is removed. Below the get diagnostics line, so the stack above is unchanged.
+  if (select count(*) from pg_catalog.pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = 'request_change') <> 1
+     or not exists (select 1 from pg_catalog.pg_proc p
+                     where p.pronamespace = 'public'::regnamespace and p.proname = 'request_change' and p.prokind = 'f'
+                       and pg_catalog.oidvectortypes(p.proargtypes) = 'text, text, jsonb'
+                       and p.proowner = (select n.nspowner from pg_catalog.pg_namespace n where n.nspname = 'foundation')) then
+    raise exception using errcode = '42501', message = 'Not allowed: no change is taken while public holds a function named request_change other than the foundation''s own. Once it is removed, changes work again.';
   end if;
 end $$;
 

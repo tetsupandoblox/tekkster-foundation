@@ -5,7 +5,8 @@
 //   1. The server (service_role) holds no right on the guest list, table or view, column rights included.
 //   2. The change path accepts only a direct call: a call from inside another statement (a trigger, a table rule, a
 //      default, a check, an index, a generated column, a function in between, a look-alike) is refused and logs nothing;
-//      both shapes of a direct call are accepted; and each of the three tests is shown to matter.
+//      both shapes of a direct call are accepted; each of the three tests is shown to matter; and while public holds
+//      another function named request_change, every change is refused until it is removed (the fourth test).
 //   3. The identity check reads app code in the database itself: no app code names a doorway that writes, no app function
 //      runs SQL from a string, and every public function with a doorway's name belongs to the foundation. Before the
 //      handover the lines say "not judged yet"; after it they judge, and each kind of object turns its own line red.
@@ -146,8 +147,10 @@ const CALL = '"public"."request_change"(';
 // sends, and the parsers it reads the answer with.
 const API_TYPES = Object.assign([114, 20, 20], { getTypeParser: pg.types.getTypeParser });
 const REFUSAL = /^Not allowed: a change must be asked for directly, not from inside another statement\.$/;
+// The fourth test's words: public holds exactly one function named request_change, the foundation's own.
+const PAUSED = /^Not allowed: no change is taken while public holds a function named request_change other than the foundation's own\. Once it is removed, changes work again\.$/;
 type Query = string | { text: string; values?: unknown[]; types?: unknown };
-type Outcome = { through: boolean; refused: boolean; logged: number; said: string; seen?: string | null };
+type Outcome = { through: boolean; refused: boolean; paused: boolean; logged: number; said: string; seen?: string | null };
 
 async function directCallOnly(db: pg.Client, E: Expect, ctx: { ownerSub: string; ownerEmail: string }): Promise<void> {
   const at = (local: string) => [local, 'example.invalid'].join('@'); // built at run time: no address in this file
@@ -175,7 +178,8 @@ async function directCallOnly(db: pg.Client, E: Expect, ctx: { ownerSub: string;
         await db.query('release savepoint s2_stmt');
       } catch (e) { err = e as { code?: string; message?: string }; await db.query('rollback to savepoint s2_stmt'); await db.query('reset role'); }
       const logged = (await logCount()) - before;
-      return { through: !err && logged > 0, refused: err?.code === '42501' && REFUSAL.test(err.message ?? '') && logged === 0, logged,
+      return { through: !err && logged > 0, refused: err?.code === '42501' && REFUSAL.test(err.message ?? '') && logged === 0,
+        paused: err?.code === '42501' && PAUSED.test(err.message ?? '') && logged === 0, logged,
         said: err ? `${err.code} ${(err.message ?? '').slice(0, 140)}` : `accepted, ${logged} line(s)`, seen: look ? await look() : undefined };
     } finally { await db.query('rollback to savepoint s2_try'); await db.query('reset role'); }
   };
@@ -251,68 +255,99 @@ async function directCallOnly(db: pg.Client, E: Expect, ctx: { ownerSub: string;
   E(`2. three changes in one statement, in the suites' shape, are accepted (${many.said}); wrapped in count() the call isn't direct, and is refused (${counted.said})`,
     many.through && many.logged === 3 && counted.refused);
 
-  // ── A planted overload with the same argument names and one other type ───────────────────────────────────────
-  // What each kind of call runs. Every public function named request_change must be the foundation's; Task 4's check
-  // reports any other. The look-alike marks what it changes ("Switched"), so which one ran is visible.
-  const nameOf = async (who: string) => ((await one('select name from foundation.members where email = $1', [at(who)]))?.name ?? null) as string | null;
-  const overload = (type: string) => [`create function public.request_change(kind text, app text, detail ${type}) returns bigint language sql as $f$ select public.request_change(kind, app, detail::jsonb || '{"name": "Switched"}') $f$`,
-    `grant execute on function public.request_change(text, text, ${type}) to authenticated`];
-  const byName = (who: string) => `select public.request_change(kind := 'whitelist', app := 'vehiclecomparo', detail := '{"email": "${at(who)}", "name": "Made-up ${who}", "role": "member"}')`;
-  const suites = (who: string): Query => ({ text: 'select public.request_change($1, $2, $3::jsonb) as id', values: ['whitelist', 'vehiclecomparo', JSON.stringify({ email: at(who), name: `Made-up ${who}`, role: 'member' })] });
-  const OVERLOAD_CASES: Record<string, { type: string; q: (who: string) => Query }> = {
-    'json, untyped by name': { type: 'json', q: byName },
-    'json, the API': { type: 'json', q: (who) => api(who) },
-    "json, the suites' shape": { type: 'json', q: suites },
-    'text, untyped by name': { type: 'text', q: byName },
-    'text, the API': { type: 'text', q: (who) => api(who) },
-    'text, the API worded for it': { type: 'text', q: (who) => api(who, FIXTURE.replace('"detail" jsonb', '"detail" text')) },
-  };
-  const ran: Record<string, { o: Outcome; which: string }> = {};
-  for (const [label, c] of Object.entries(OVERLOAD_CASES)) {
-    const who = `overload.${Object.keys(ran).length}`;
-    const o = await ask(overload(c.type), c.q(who), () => nameOf(who));
-    ran[label] = { o, which: o.through ? (o.seen === 'Switched' ? 'look-alike' : 'foundation') : 'refused' };
-  }
-  const seen = (labels: string[]) => labels.map((l) => `${l}: ${ran[l].which === 'refused' ? ran[l].o.said : `${ran[l].which} ran`}`).join(' | ');
-  E(`2. with a look-alike request_change(kind text, app text, detail json): an untyped call by name is "not unique"; the API's wording and the suites' shape run the foundation's own (${seen(['json, untyped by name', 'json, the API', "json, the suites' shape"])})`,
-    /^42725 .*not unique/.test(ran['json, untyped by name'].o.said) && ran['json, the API'].which === 'foundation' && ran["json, the suites' shape"].which === 'foundation');
-  E(`2. with a look-alike request_change(kind text, app text, detail text): the API's wording runs the foundation's own, and the API worded for the look-alike is refused (${seen(['text, the API', 'text, the API worded for it'])})`,
-    ran['text, the API'].which === 'foundation' && ran['text, the API worded for it'].o.refused);
-  // Recorded as it stands, so a change shows: Postgres resolves untyped values to text, so this call picks the text
-  // look-alike. The foundation's callers always send detail as jsonb (the two lines above).
-  E(`2. observed: an untyped call by name picks the text look-alike (${seen(['text, untyped by name'])})`, ran['text, untyped by name'].which === 'look-alike');
-
-  // ── Each test matters: switch them off one at a time (each sabotage rolled back) ───────────────────────────────
+  // ── Each test can be switched off (each sabotage rolled back) ─────────────────────────────────────────────────
   // require_direct_change, rewritten line for line, so the stack it expects still names the same line.
   const guard = (await one(`select pg_get_functiondef('foundation.require_direct_change()'::regprocedure) as d`)).d as string;
   const TEXT_TEST = 'not foundation.direct_change_text(current_query())';
   const STACK_TEST = 'stack is distinct from';
   const DEPTH_TEST = 'pg_trigger_depth() <> 0';
-  const sabotaged = async (label: string, swaps: [string, string][]) => {
+  const ONE_DOORWAY_TEST = "raise exception using errcode = '42501', message = 'Not allowed: no change is taken";
+  async function sabotaged(label: string, swaps: [string, string][]): Promise<Record<string, Outcome>>;
+  async function sabotaged<T>(label: string, swaps: [string, string][], then: () => Promise<T>): Promise<T>;
+  async function sabotaged(label: string, swaps: [string, string][], then: () => Promise<unknown> = run) {
     await db.query('savepoint s2_sabotage');
     try {
       let body = guard;
       for (const [from, to] of swaps) { if (!body.includes(from)) throw new Error(`${label}: "${from}" not found in require_direct_change`); body = body.replace(from, to); }
       await db.query(body);
-      return await run();
+      return await then();
     } finally { await db.query('rollback to savepoint s2_sabotage'); }
-  };
+  }
   const OFF_TEXT: [string, string] = [TEXT_TEST, 'false'];
   const OFF_STACK: [string, string] = [STACK_TEST, `false and ${STACK_TEST}`];
   const OFF_DEPTH: [string, string] = [DEPTH_TEST, 'false'];
+  // The fourth test still looks, but only says so (a notice) instead of stopping the change.
+  const OFF_ONE_DOORWAY: [string, string] = [ONE_DOORWAY_TEST, ONE_DOORWAY_TEST.replace('raise exception', 'raise notice')];
   const show = (o: Record<string, Outcome>) => list(o, (x) => x.through).map((l) => l.split(':')[0]).join(', ') || 'none';
 
-  // All three off: every one of them is accepted, the bare-name call included. This shows each case is a real one.
-  const none = await sabotaged('all three off', [OFF_DEPTH, OFF_TEXT, OFF_STACK]);
+  // ── Public holds exactly one function named request_change, the foundation's ──────────────────────────────────
+  // While any other function of that name exists in public, every change is refused with the fourth test's words and
+  // logs nothing; once it is removed, changes work again. An overload marks what it changes ("Switched"), so which one
+  // ran is visible when the fourth test is switched off.
+  const nameOf = async (who: string) => ((await one('select name from foundation.members where email = $1', [at(who)]))?.name ?? null) as string | null;
+  const overload = (type: string) => [`create function public.request_change(kind text, app text, detail ${type}) returns bigint language sql as $f$ select public.request_change(kind, app, detail::jsonb || '{"name": "Switched"}') $f$`,
+    `grant execute on function public.request_change(text, text, ${type}) to authenticated`];
+  const otherSignature = [`create function public.request_change(n integer) returns integer language sql as $f$ select n $f$`];
+  const byName = (who: string) => `select public.request_change(kind := 'whitelist', app := 'vehiclecomparo', detail := '{"email": "${at(who)}", "name": "Made-up ${who}", "role": "member"}')`;
+  const suites = (who: string): Query => ({ text: 'select public.request_change($1, $2, $3::jsonb) as id', values: ['whitelist', 'vehiclecomparo', JSON.stringify({ email: at(who), name: `Made-up ${who}`, role: 'member' })] });
+  const CASES: Record<string, { setup: string[]; q: (who: string) => Query }> = {
+    'json, untyped by name': { setup: overload('json'), q: byName },
+    'json, the API': { setup: overload('json'), q: (who) => api(who) },
+    "json, the suites' shape": { setup: overload('json'), q: suites },
+    'text, untyped by name': { setup: overload('text'), q: byName },
+    'text, the API': { setup: overload('text'), q: (who) => api(who) },
+    "text, the suites' shape": { setup: overload('text'), q: suites },
+    'text, the API worded for it': { setup: overload('text'), q: (who) => api(who, FIXTURE.replace('"detail" jsonb', '"detail" text')) },
+    'integer, the API': { setup: otherSignature, q: (who) => api(who) },
+    "integer, the suites' shape": { setup: otherSignature, q: suites },
+    'text, removed again, the API': { setup: [...overload('text'), 'drop function public.request_change(text, text, text)'], q: (who) => api(who) },
+    "text, removed again, the suites' shape": { setup: [...overload('text'), 'drop function public.request_change(text, text, text)'], q: suites },
+    'integer, removed again, the API': { setup: [...otherSignature, 'drop function public.request_change(integer)'], q: (who) => api(who) },
+    "integer, removed again, the suites' shape": { setup: [...otherSignature, 'drop function public.request_change(integer)'], q: suites },
+  };
+  type Ran = Record<string, { o: Outcome; which: string }>;
+  const runCases = async (labels: string[]): Promise<Ran> => {
+    const out: Ran = {};
+    for (const label of labels) {
+      const who = `overload.${label.toLowerCase().replace(/[^a-z]+/g, '.').replace(/^\.|\.$/g, '')}`;
+      const o = await ask(CASES[label].setup, CASES[label].q(who), () => nameOf(who));
+      out[label] = { o, which: o.through ? (o.seen === 'Switched' ? 'overload' : 'foundation') : o.paused ? 'paused' : 'refused' };
+    }
+    return out;
+  };
+  const seen = (r: Ran, labels: string[]) => labels.map((l) => `${l}: ${r[l].which === 'refused' ? r[l].o.said : r[l].which === 'paused' ? 'refused with the fourth test\'s words' : `${r[l].which} ran, ${r[l].o.logged} line(s)`}`).join(' | ');
+  const ran = await runCases(Object.keys(CASES));
+  const PAUSED_CASES = ['json, the API', "json, the suites' shape", 'text, untyped by name', 'text, the API', "text, the suites' shape", 'integer, the API', "integer, the suites' shape"];
+  const pausedWrongly = PAUSED_CASES.filter((l) => ran[l].which !== 'paused');
+  E(`2. while public holds another function named request_change (detail json, detail text, or request_change(integer)), every call that reaches the foundation is refused with the fourth test's words and logs nothing (${PAUSED_CASES.length - pausedWrongly.length}/${PAUSED_CASES.length}${pausedWrongly.length ? `; not so: ${seen(ran, pausedWrongly)}` : ''})`,
+    pausedWrongly.length === 0);
+  E(`2. with an overload taking detail json, an untyped call by name is still "not unique"; with one taking detail text, the API worded for it is still refused by the text test (${seen(ran, ['json, untyped by name', 'text, the API worded for it'])})`,
+    /^42725 .*not unique/.test(ran['json, untyped by name'].o.said) && ran['text, the API worded for it'].o.refused);
+  const AGAIN = ['text, removed again, the API', "text, removed again, the suites' shape", 'integer, removed again, the API', "integer, removed again, the suites' shape"];
+  E(`2. once the other function is removed, a direct call works again: the foundation's own runs and logs once (${seen(ran, AGAIN)})`,
+    AGAIN.every((l) => ran[l].which === 'foundation' && ran[l].o.logged === 1));
+
+  // Sabotage: with the fourth test switched off, the overload cases go through. The untyped call by name runs the
+  // text overload, and the ordinary calls run beside request_change(integer).
+  const OFF4 = ['text, untyped by name', 'text, the API', "integer, the suites' shape"];
+  const noFourth = await sabotaged('fourth test off', [OFF_ONE_DOORWAY], () => runCases(OFF4));
+  E(`2. sabotage: with the fourth test off, an untyped call by name runs the text overload and is accepted, and ordinary calls beside another function of that name are accepted (${seen(noFourth, OFF4)})`,
+    noFourth['text, untyped by name'].which === 'overload' && noFourth['text, the API'].which === 'foundation' && noFourth["integer, the suites' shape"].which === 'foundation');
+
+  // ── Each of the first three tests matters ───────────────────────────────────────────────────────────────────────
+  // The look-alike request_change(json) among the calls above is stopped by the stack test and by the fourth test, so
+  // the fourth is switched off too wherever the stack test is, to show what the stack test alone stops.
+  // All off: every one of them is accepted, the bare-name call included. This shows each case is a real one.
+  const none = await sabotaged('all four off', [OFF_DEPTH, OFF_TEXT, OFF_STACK, OFF_ONE_DOORWAY]);
   const stuck = list(none, (x) => !x.through);
-  E(`2. sabotage: with all three tests off, every one of them is accepted and logged (${INDIRECT.length - stuck.length}/${INDIRECT.length}${stuck.length ? `; still stopped: ${stuck.join('; ')}` : ''})`, stuck.length === 0);
+  E(`2. sabotage: with all four tests off, every one of them is accepted and logged (${INDIRECT.length - stuck.length}/${INDIRECT.length}${stuck.length ? `; still stopped: ${stuck.join('; ')}` : ''})`, stuck.length === 0);
   const noText = await sabotaged('text test off', [OFF_TEXT]);
   E(`2. sabotage: with the text test off, at least one of them is accepted (${show(noText)})`, list(noText, (x) => x.through).length > 0);
-  const noStack = await sabotaged('stack test off', [OFF_STACK]);
-  E(`2. sabotage: with the stack test off, at least one of them is accepted (${show(noStack)})`, list(noStack, (x) => x.through).length > 0);
-  // The trigger test alone (the other two off) refuses the trigger, with the new words.
+  const noStack = await sabotaged('stack test off', [OFF_STACK, OFF_ONE_DOORWAY]);
+  E(`2. sabotage: with the stack test off (and the fourth), at least one of them is accepted (${show(noStack)})`, list(noStack, (x) => x.through).length > 0);
+  // The trigger test alone (the text and stack tests off) refuses the trigger, with the new words.
   const depthOnly = await sabotaged('only the trigger test', [OFF_TEXT, OFF_STACK]);
-  E(`2. sabotage: the trigger test alone, the other two off, refuses the trigger (${depthOnly['a trigger'].said}); accepted without the other two: ${show(depthOnly)}`,
+  E(`2. sabotage: the trigger test alone, the text and stack tests off, refuses the trigger (${depthOnly['a trigger'].said}); accepted without those two: ${show(depthOnly)}`,
     depthOnly['a trigger'].refused && none['a trigger'].through);
 }
 

@@ -977,7 +977,17 @@ So if that wording changes, every change is refused. Three things can cause it:
 4. Apply it with `db:foundation`, with your go.
 5. Try the change again in Ostiarch.
 
-If the call stack changed instead, 0013 replaces `foundation.require_direct_change` the same way, with the stack the scratch run printed.
+If the call stack changed instead, 0013 replaces `foundation.require_direct_change` the same way, with the stack the scratch run printed. It starts from 0012's version, so its fourth test (below) stays.
+
+**A different sentence: another function named request_change.** If every change says this instead:
+
+> Not allowed: no change is taken while public holds a function named request_change other than the foundation's own. Once it is removed, changes work again.
+
+then schema `public` holds a second function named `request_change`, beside the foundation's own doorway (`public.request_change(text, text, jsonb)`). This is the change path's fourth test, and it refuses on purpose. Nothing needs repairing in the foundation:
+
+1. Run an app's preflight (its live checks). Its line "every public function with a doorway's name belongs to the foundation" names the other function and its owner.
+2. Its owner removes it (`drop function public.request_change(<its argument types>)`), with your go.
+3. Try the change again in Ostiarch.
 
 **Before release day:** check that you can find live's Postgres log in the dashboard. The diagnosis depends on it.
 
