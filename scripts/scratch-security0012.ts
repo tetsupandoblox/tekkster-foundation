@@ -212,6 +212,10 @@ async function directCallOnly(db: pg.Client, E: Expect, ctx: { ownerSub: string;
     // A function with no search_path of its own names request_change bare: it finds whatever the caller's path holds.
     { name: 'a bare-name call from a function with no search_path', setup: [`create function public.scratch_bare() returns bigint language plpgsql as $f$ begin return request_change('whitelist', 'vehiclecomparo', ${detail('bare')}); end $f$`,
       `set local search_path = public`], q: `select public.scratch_bare()` },
+    // The suites' shape, with an app function in the call's own argument: the text starts as a direct call's and no
+    // trigger runs, but the function's own call to the doorway has a frame of its own. Only the stack test stops it.
+    { name: "an app function in the call's own argument", setup: [`create function public.scratch_arg() returns jsonb language plpgsql as $f$ begin perform ${call('argument.inner')}; return ${detail('argument')}; end $f$`],
+      q: `select public.request_change('whitelist', 'vehiclecomparo', public.scratch_arg())` },
   ];
   const run = async () => { const out: Record<string, Outcome> = {}; for (const t of INDIRECT) out[t.name] = await ask(t.setup, t.q); return out; };
   const list = (o: Record<string, Outcome>, pick: (x: Outcome) => boolean) => Object.entries(o).filter(([, x]) => pick(x)).map(([n, x]) => `${n}: ${x.said}`);
@@ -327,24 +331,28 @@ async function directCallOnly(db: pg.Client, E: Expect, ctx: { ownerSub: string;
   E(`2. once the other function is removed, a direct call works again: the foundation's own runs and logs once (${seen(ran, AGAIN)})`,
     AGAIN.every((l) => ran[l].which === 'foundation' && ran[l].o.logged === 1));
 
-  // Sabotage: with the fourth test switched off, the overload cases go through. The untyped call by name runs the
-  // text overload, and the ordinary calls run beside request_change(integer).
+  // Sabotage: with the fourth test switched off, a change made through an overload is accepted, and so are ordinary
+  // calls beside request_change(integer).
   const OFF4 = ['text, untyped by name', 'text, the API', "integer, the suites' shape"];
   const noFourth = await sabotaged('fourth test off', [OFF_ONE_DOORWAY], () => runCases(OFF4));
-  E(`2. sabotage: with the fourth test off, an untyped call by name runs the text overload and is accepted, and ordinary calls beside another function of that name are accepted (${seen(noFourth, OFF4)})`,
+  E(`2. sabotage: with the fourth test off, an overload's change is accepted, and ordinary calls beside another function of that name are accepted (${seen(noFourth, OFF4)})`,
     noFourth['text, untyped by name'].which === 'overload' && noFourth['text, the API'].which === 'foundation' && noFourth["integer, the suites' shape"].which === 'foundation');
 
   // ── Each of the first three tests matters ───────────────────────────────────────────────────────────────────────
-  // The look-alike request_change(json) among the calls above is stopped by the stack test and by the fourth test, so
-  // the fourth is switched off too wherever the stack test is, to show what the stack test alone stops.
+  // The look-alike request_change(json) among the calls above is stopped by both the stack test and the fourth test.
+  // The app function in the call's own argument is stopped by the stack test alone.
   // All off: every one of them is accepted, the bare-name call included. This shows each case is a real one.
   const none = await sabotaged('all four off', [OFF_DEPTH, OFF_TEXT, OFF_STACK, OFF_ONE_DOORWAY]);
   const stuck = list(none, (x) => !x.through);
   E(`2. sabotage: with all four tests off, every one of them is accepted and logged (${INDIRECT.length - stuck.length}/${INDIRECT.length}${stuck.length ? `; still stopped: ${stuck.join('; ')}` : ''})`, stuck.length === 0);
   const noText = await sabotaged('text test off', [OFF_TEXT]);
   E(`2. sabotage: with the text test off, at least one of them is accepted (${show(noText)})`, list(noText, (x) => x.through).length > 0);
-  const noStack = await sabotaged('stack test off', [OFF_STACK, OFF_ONE_DOORWAY]);
-  E(`2. sabotage: with the stack test off (and the fourth), at least one of them is accepted (${show(noStack)})`, list(noStack, (x) => x.through).length > 0);
+  const noStack = await sabotaged('stack test off', [OFF_STACK]);
+  E(`2. sabotage: with only the stack test off, the app function in the call's own argument is accepted (${noStack["an app function in the call's own argument"].said}; accepted: ${show(noStack)})`,
+    noStack["an app function in the call's own argument"].through);
+  const noStackOrFourth = await sabotaged('stack and fourth tests off', [OFF_STACK, OFF_ONE_DOORWAY]);
+  E(`2. sabotage: with the stack test and the fourth both off, the look-alike request_change(json) is accepted too (${show(noStackOrFourth)})`,
+    noStackOrFourth['a look-alike request_change(json) that calls the real one'].through);
   // The trigger test alone (the text and stack tests off) refuses the trigger, with the new words.
   const depthOnly = await sabotaged('only the trigger test', [OFF_TEXT, OFF_STACK]);
   E(`2. sabotage: the trigger test alone, the text and stack tests off, refuses the trigger (${depthOnly['a trigger'].said}); accepted without those two: ${show(depthOnly)}`,

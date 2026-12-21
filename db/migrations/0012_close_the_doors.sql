@@ -2,7 +2,8 @@
 --   1. The server (service_role) holds no right on the guest list, on the table (foundation.members) or the view
 --      (public.members). It reads and changes guests only through the foundation's own functions.
 --   2. The change path accepts only a direct call: request_change runs only when the statement the caller sent is itself
---      the call, with nothing in between, and only while public holds no function named request_change but the doorway.
+--      the call, with nothing in between, and only while public holds no function named request_change but the
+--      foundation's own doorway.
 --   3. The change path's lock is the log's own: every change locks foundation.change_log in EXCLUSIVE mode to the end of
 --      its transaction (take_change_lock), and only the log's owner may lock it so.
 --   4. In Ostiarch itself (the app foundation), only the platform owner gives someone else a role with powers (any
@@ -49,8 +50,9 @@ end $check$;
 --   c. the call stack is exactly a direct call's: this check, inside the inner request_change's statement 2, inside the
 --      doorway's statement 1. Nothing more, nothing less. (Postgres names a SQL function without its schema here, so the
 --      stack alone can't tell two functions of the same name apart: b does.)
--- And one more, with its own words: d. public holds exactly one function named request_change, the foundation's own
--- (require_direct_change, below). While any other exists, every change is refused.
+-- And one more, with its own words: d. public holds exactly one function named request_change, and it is the
+-- foundation's own doorway: (text, text, jsonb), owned by schema foundation's owner (require_direct_change, below).
+-- While any other exists, every change is refused.
 -- If Supabase's API ever words its call differently, every change is refused: see docs/database.md, "If every change in
 -- Ostiarch is refused". The repair replaces direct_change_text only.
 

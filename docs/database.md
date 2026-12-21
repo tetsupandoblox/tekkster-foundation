@@ -985,7 +985,7 @@ If the call stack changed instead, 0013 replaces `foundation.require_direct_chan
 
 then schema `public` holds a second function named `request_change`, beside the foundation's own doorway (`public.request_change(text, text, jsonb)`). This is the change path's fourth test, and it refuses on purpose. Nothing needs repairing in the foundation:
 
-1. Run an app's preflight (its live checks). Its line "every public function with a doorway's name belongs to the foundation" names the other function and its owner.
+1. See every function of that name, whoever owns it. In the SQL editor: `select oidvectortypes(proargtypes) as args, prokind, pg_get_userbyid(proowner) as owner from pg_proc where pronamespace = 'public'::regnamespace and proname = 'request_change';`. There should be exactly one row: `text, text, jsonb`, kind `f`, owned by the foundation's owner. Any other row is the one to remove. (An app's preflight line "every public function with a doorway's name belongs to the foundation" also names it, unless it belongs to the foundation's own owner.)
 2. Its owner removes it (`drop function public.request_change(<its argument types>)`), with your go.
 3. Try the change again in Ostiarch.
 
