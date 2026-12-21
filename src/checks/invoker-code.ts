@@ -65,28 +65,9 @@ app_rel as (
   left join app_public p on n.nspname = 'public' and p.relname = c.relname
   where c.relkind in ('r', 'p', 'v', 'm', 'f') and (s.app is not null or p.app is not null)
 ),
--- The types an app table's columns use, followed through domains, arrays, composite types, ranges and multiranges.
-col_type(t, rel, app) as (
-  select a.atttypid, r.name, r.app from pg_catalog.pg_attribute a join app_rel r on r.oid = a.attrelid
-  where a.attnum > 0 and not a.attisdropped
-  union
-  select x.next, ct.rel, ct.app from col_type ct join pg_catalog.pg_type ty on ty.oid = ct.t
-  cross join lateral (
-    select ty.typbasetype as next where ty.typtype = 'd'
-    union all select ty.typelem where ty.typcategory = 'A' and ty.typelem <> 0
-    union all select a2.atttypid from pg_catalog.pg_attribute a2
-      where ty.typtype = 'c' and a2.attrelid = ty.typrelid and a2.attnum > 0 and not a2.attisdropped
-    union all select rg.rngsubtype from pg_catalog.pg_range rg where ty.typtype = 'r' and rg.rngtypid = ty.oid
-    union all select rg.rngtypid from pg_catalog.pg_range rg where ty.typtype = 'm' and rg.rngmultitypid = ty.oid
-  ) x
-),
-col_types as (
-  select distinct ct.t as oid, ct.rel, ct.app, ty.typtype, pg_catalog.format('%I.%I', tn.nspname, ty.typname) as name
-  from col_type ct join pg_catalog.pg_type ty on ty.oid = ct.t join pg_catalog.pg_namespace tn on tn.oid = ty.typnamespace
-),
 -- Everything attached to an app table that can hold an expression, as (catalog, object, how it is reached), with the
 -- expression as the catalog stores it, parsed (a node tree: each call is ":funcid <oid>"; this is not source text).
-links(app, via, classid, objid, tree) as (
+route_obj(app, via, classid, objid, tree) as (
   select r.app, pg_catalog.format('trigger %I on %s', t.tgname, r.name), 'pg_catalog.pg_trigger'::pg_catalog.regclass, t.oid, t.tgqual::text
     from pg_catalog.pg_trigger t join app_rel r on r.oid = t.tgrelid
   union all
@@ -115,16 +96,54 @@ links(app, via, classid, objid, tree) as (
   select r.app, pg_catalog.format('row policy %I on %s', pol.polname, r.name), 'pg_catalog.pg_policy'::pg_catalog.regclass, pol.oid,
          pg_catalog.concat_ws(' ', pol.polqual::text, pol.polwithcheck::text)
     from pg_catalog.pg_policy pol join app_rel r on r.oid = pol.polrelid
+),
+-- The types an app table uses: its columns' types, and every type a route's expression uses (a constant, a cast, a
+-- domain coercion), each followed through domains, arrays, composite types, ranges, multiranges, and the types a domain's
+-- own check or default uses. The second column says how the table reaches the type.
+col_type(t, used, app) as (
+  select a.atttypid, pg_catalog.format('a column type of %s', r.name), r.app from pg_catalog.pg_attribute a join app_rel r on r.oid = a.attrelid
+  where a.attnum > 0 and not a.attisdropped
+  union
+  select dep.refobjid, pg_catalog.format('used by %s', ro.via), ro.app from route_obj ro join pg_catalog.pg_depend dep
+    on dep.classid = ro.classid and dep.objid = ro.objid and dep.refclassid = 'pg_catalog.pg_type'::pg_catalog.regclass
+    -- objsubid 0: what the expression uses. A table's own links to its columns' types carry the column's number; those
+    -- types are already its column types, just above.
+    and dep.objsubid = 0
+  where true -- every type a route's expression uses
+  union
+  select x.next, ct.used, ct.app from col_type ct join pg_catalog.pg_type ty on ty.oid = ct.t
+  cross join lateral (
+    select ty.typbasetype as next where ty.typtype = 'd'
+    union all select ty.typelem where ty.typcategory = 'A' and ty.typelem <> 0
+    union all select a2.atttypid from pg_catalog.pg_attribute a2
+      where ty.typtype = 'c' and a2.attrelid = ty.typrelid and a2.attnum > 0 and not a2.attisdropped
+    union all select rg.rngsubtype from pg_catalog.pg_range rg where ty.typtype = 'r' and rg.rngtypid = ty.oid
+    union all select rg.rngtypid from pg_catalog.pg_range rg where ty.typtype = 'm' and rg.rngmultitypid = ty.oid
+    union all select dc.refobjid from pg_catalog.pg_constraint co join pg_catalog.pg_depend dc
+      on dc.classid = 'pg_catalog.pg_constraint'::pg_catalog.regclass and dc.objid = co.oid and dc.refclassid = 'pg_catalog.pg_type'::pg_catalog.regclass
+      where ty.typtype = 'd' and co.contypid = ty.oid
+    union all select dd.refobjid from pg_catalog.pg_depend dd
+      where ty.typtype = 'd' and dd.classid = 'pg_catalog.pg_type'::pg_catalog.regclass and dd.objid = ty.oid
+        and dd.refclassid = 'pg_catalog.pg_type'::pg_catalog.regclass
+  ) x
+),
+col_types as (
+  select distinct ct.t as oid, ct.used, ct.app, ty.typtype, pg_catalog.format('%I.%I', tn.nspname, ty.typname) as name
+  from col_type ct join pg_catalog.pg_type ty on ty.oid = ct.t join pg_catalog.pg_namespace tn on tn.oid = ty.typnamespace
+),
+-- Every route, and each type the table uses (its checks, its default, a range's functions).
+links(app, via, classid, objid, tree) as (
+  select ro.app, ro.via, ro.classid, ro.objid, ro.tree from route_obj ro
   union all
-  select d.app, pg_catalog.format('domain %s (its check %I), a column type of %s', d.name, co.conname, d.rel),
+  select d.app, pg_catalog.format('domain %s (its check %I), %s', d.name, co.conname, d.used),
          'pg_catalog.pg_constraint'::pg_catalog.regclass, co.oid, co.conbin::text
     from pg_catalog.pg_constraint co join col_types d on d.oid = co.contypid and d.typtype = 'd'
   union all
   -- Every type a column uses, not only domains: a domain's default, and a range type's subtype_diff and canonical functions,
   -- are each linked from the type itself.
-  select d.app, case d.typtype when 'd' then pg_catalog.format('domain %s (its default), a column type of %s', d.name, d.rel)
-                               when 'r' then pg_catalog.format('range type %s (its functions), a column type of %s', d.name, d.rel)
-                               else pg_catalog.format('type %s, a column type of %s', d.name, d.rel) end,
+  select d.app, case d.typtype when 'd' then pg_catalog.format('domain %s (its default), %s', d.name, d.used)
+                               when 'r' then pg_catalog.format('range type %s (its functions), %s', d.name, d.used)
+                               else pg_catalog.format('type %s, %s', d.name, d.used) end,
          'pg_catalog.pg_type'::pg_catalog.regclass, d.oid,
          (select ty.typdefaultbin::text from pg_catalog.pg_type ty where ty.oid = d.oid)
     from col_types d where true -- every type a column uses
@@ -167,7 +186,7 @@ risky_builtin as (
 ),
 not_extension(classid, objid) as (select e.classid, e.objid from pg_catalog.pg_depend e where e.deptype = 'e'),
 found(line) as (
-  select distinct pg_catalog.format('built-in %s runs SQL given to it as text, or changes the session for later statements, reached by %s (%s)',
+  select distinct pg_catalog.format('built-in %s runs code chosen by a value (SQL given as text, or a type named by text or oid), or changes the session for later statements, reached by %s (%s)',
          (select pg_catalog.format('pg_catalog.%I(%s)', p.proname, pg_catalog.oidvectortypes(p.proargtypes)) from pg_catalog.pg_proc p where p.oid = b.oid),
          r.via, r.app)
     from (select l.app, l.via, b.oid from links l join risky_builtin b
@@ -211,11 +230,16 @@ found(line) as (
 select line from found order by line`;
 
 // The built-ins in pg_catalog that an app's table must never reach, wherever they sit. Every other pg_catalog function is
-// trusted, as the brief says; these are not, because the catalog can't see past them:
+// trusted, as the brief says; these are not, because each runs code chosen by a value, which the catalog can't see past.
+// Chosen by one pass over pg_catalog (Task 8 fix round 2), by family: every function callable from SQL whose arguments
+// name a query, a type, a relation or a function (text, oid, reg*, cstring), plus those that change the session:
 //   query_to_xml, query_to_xmlschema, query_to_xml_and_xmlschema, ts_stat and ts_rewrite(tsquery, text) run SQL handed to
 //     them as text, so the function named inside that text has no catalog link from the table;
 //   table_to_xml…, schema_to_xml… and database_to_xml… (each with its xmlschema and xml_and_xmlschema forms) build and run
 //     queries over whatever tables, views or schemas they are given, so a view's code runs with no link from the table either;
+//   pg_input_is_valid and pg_input_error_info, and the input functions that take a type's oid (domain_in, array_in,
+//     record_in, range_in, multirange_in), run the input of a type chosen by a value: for a domain that is its checks, for
+//     an array, a composite or a range the same of the types inside it. A type named as text or by a bare oid has no link;
 //   set_config changes a setting (the role, the search path) for the statements that follow in the same transaction.
 // Not judging every built-in: this is the short list of those that run SQL or change what later statements do.
 export const BUILTINS_THAT_RUN_TEXT = [
@@ -229,6 +253,9 @@ export const BUILTINS_THAT_RUN_TEXT = [
     const args = what === 'table' ? 'regclass, boolean, boolean, text' : what === 'schema' ? 'name, boolean, boolean, text' : 'boolean, boolean, text';
     return `pg_catalog.${what}_to_${form}(${args})`;
   })),
+  'pg_catalog.pg_input_is_valid(text, text)',
+  'pg_catalog.pg_input_error_info(text, text)',
+  ...['domain_in', 'array_in', 'record_in', 'range_in', 'multirange_in'].map((f) => `pg_catalog.${f}(cstring, oid, integer)`),
   'pg_catalog.set_config(text, text, boolean)',
 ];
 
@@ -252,5 +279,5 @@ export async function refuseIfInvokerCodeReachable(db: pg.Client): Promise<void>
   if (!found.length) return;
   throw new Error(`not writing as master: ${found.length === 1 ? 'this code' : `these ${found.length} pieces of code`} would run with master's rights when an app's table is written: `
     + `${found.join(' | ')}. Make each function security definer with set search_path = '', or remove it; an app may not own an operator, cast or aggregate, `
-    + 'nor reach a built-in that runs SQL given as text or changes the session');
+    + 'nor reach a built-in that runs code chosen by a value or changes the session');
 }

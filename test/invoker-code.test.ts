@@ -52,6 +52,10 @@ test("the guard judges the apps' tables by the ownership map, never the foundati
   for (const b of ['query_to_xml(', 'query_to_xmlschema(', 'query_to_xml_and_xmlschema(', 'ts_stat(text)', 'ts_stat(text, text)', 'ts_rewrite(tsquery, text)', 'table_to_xml(', 'set_config(text, text, boolean)'])
     assert.ok(builtins.some((s) => s.startsWith('pg_catalog.') && s.includes(b)), `refused built-in ${b}`);
   assert.match(q.sql, /where true -- every type a column uses/, 'every column type is linked, not only domains');
+  assert.match(q.sql, /where true -- every type a route's expression uses/, "the types a route's expression uses are followed too");
+  for (const b of ['pg_input_is_valid(text, text)', 'pg_input_error_info(text, text)', 'domain_in(cstring, oid, integer)', 'array_in(cstring, oid, integer)',
+    'record_in(cstring, oid, integer)', 'range_in(cstring, oid, integer)', 'multirange_in(cstring, oid, integer)'])
+    assert.ok(builtins.includes(`pg_catalog.${b}`), `refused built-in ${b}`);
   assert.match(q.sql, /' :funcid ' \|\| b\.oid::text/, "the refused built-ins are found by oid in each route's stored tree (Postgres keeps no pg_depend link to them)");
   for (const route of ['pg_range', 'pg_trigger', 'pg_attrdef', 'pg_constraint', 'pg_index', 'pg_rewrite', 'pg_policy', 'contypid', 'pg_depend', 'pg_operator', 'pg_cast', "prokind = 'a'", 'prosecdef', "deptype = 'e'"])
     assert.ok(q.sql.includes(route), route);

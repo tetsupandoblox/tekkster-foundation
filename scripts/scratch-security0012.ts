@@ -1172,6 +1172,7 @@ async function lookBeforeWriting(db: pg.Client, E: Expect): Promise<void> {
   const TRG = `create function ops.scratch_t8_trg() returns trigger language plpgsql as $f$ begin perform nextval('${MARKER}'); return new; end $f$`;
   const INSERT = `insert into ${T} (id) values (1)`;
   const RANGE_DIFF = `create function ops.scratch_t8_diff(a float8, b float8) returns float8 language plpgsql immutable as $f$ begin perform nextval('${MARKER}'); return a - b; end $f$`;
+  const DOMAIN_CHECKED = 'create domain ops.scratch_t8_dc as int check (ops.scratch_t8_mark(value) is not null)';
   const RANGE_ROWS = `insert into ${T} (id, r) select g, ops.scratch_t8_rng(g, g + 1) from generate_series(1, 2000) g`;
   type Route = { name: string; sql: string[]; write: string[]; names: RegExp };
   const ROUTES: Route[] = [
@@ -1206,6 +1207,20 @@ async function lookBeforeWriting(db: pg.Client, E: Expect): Promise<void> {
     { name: "a range type's subtype_diff (a GiST-indexed column)", sql: [RANGE_DIFF, 'create type ops.scratch_t8_rng as range (subtype = float8, subtype_diff = ops.scratch_t8_diff)',
       `create table ${T} (id int, r ops.scratch_t8_rng)`, `create index scratch_t8_gist on ${T} using gist (r)`],
       write: [RANGE_ROWS], names: /ops\.scratch_t8_diff\(a double precision, b double precision\).*range type ops\.scratch_t8_rng/ },
+    // A built-in that runs the code of a type named by a value: pg_input_is_valid runs the named domain's checks. The default
+    // names the domain only as text, so the catalog links the default to the built-in alone.
+    { name: 'a built-in that runs a type named as text (pg_input_is_valid in a default)', sql: [TABLE, FN, DOMAIN_CHECKED,
+      `alter table ${T} alter column note set default pg_catalog.pg_input_is_valid('1', 'ops.scratch_t8_dc')::text`],
+      write: [INSERT], names: /pg_catalog\.pg_input_is_valid\(text, text\).*default of ops\.scratch_t8\.note/ },
+    // Types used inside an expression, not as a column's type. A GiST index over range constants calls no function, yet the
+    // range's subtype_diff runs as the index chooses and splits pages; a domain used only inside a default runs its check.
+    { name: 'a range type used only inside an index expression', sql: [TABLE, RANGE_DIFF, 'create type ops.scratch_t8_rng as range (subtype = float8, subtype_diff = ops.scratch_t8_diff)',
+      `create index scratch_t8_gx on ${T} using gist ((case when id > 0 then '[1,2)'::ops.scratch_t8_rng else '[2,3)'::ops.scratch_t8_rng end))`],
+      write: [`insert into ${T} (id) select g from generate_series(-1000, 1000) g`],
+      names: /ops\.scratch_t8_diff\(a double precision, b double precision\).*range type ops\.scratch_t8_rng.*index ops\.scratch_t8_gx on ops\.scratch_t8/ },
+    { name: 'a domain used only inside a default', sql: [TABLE, FN, DOMAIN_CHECKED,
+      `alter table ${T} alter column note set default ((('1'::ops.scratch_t8_dc))::int)::text`],
+      write: [INSERT], names: /ops\.scratch_t8_mark\(i integer\).*domain ops\.scratch_t8_dc.*default of ops\.scratch_t8\.note/ },
   ];
   const people = (app: string) => ({ owner: `t8-${app}-owner`, admin: `t8-${app}-admin`, member: `t8-${app}-member`, stranger: `t8-${app}-stranger` }); // never reached: the guard comes first
   const suites = (write: string[]): HandoverSuite[] => [
@@ -1276,6 +1291,24 @@ async function lookBeforeWriting(db: pg.Client, E: Expect): Promise<void> {
     E(`7. sabotage, the type link narrowed to domains: the range type's subtype_diff is no longer seen (${off.join(' | ') || 'nothing found'})`, !off.some((l) => rng.names.test(l)));
     E(`7. ...and with every column type linked it is (control)`, (await invokerCodeReachable(db)).some((l) => rng.names.test(l)));
   });
+
+  // Fix round 2's two: the named built-in list emptied, and the types a route's expression uses no longer followed.
+  const piv = routeOf('a built-in that runs a type named as text');
+  await planted('sabotage, the refused built-ins emptied (pg_input_is_valid)', piv.sql, async () => {
+    const off = await withoutFix(INVOKER_CODE_SQL, [...(await params()).slice(0, 6), []]);
+    E(`7. sabotage, the refused built-ins emptied: the pg_input_is_valid default is no longer seen (${off.join(' | ') || 'nothing found'})`, !off.some((l) => piv.names.test(l)));
+    E(`7. ...and with the list in place it is (control)`, (await invokerCodeReachable(db)).some((l) => piv.names.test(l)));
+  });
+  const UNSEEDED = INVOKER_CODE_SQL.replace("where true -- every type a route's expression uses", "where false -- every type a route's expression uses");
+  for (const prefix of ['a range type used only inside an index expression', 'a domain used only inside a default']) {
+    const r = routeOf(prefix);
+    await planted(`sabotage, expression types not followed (${prefix})`, r.sql, async () => {
+      E(`7. sabotage, expression types not followed: the query changed`, UNSEEDED !== INVOKER_CODE_SQL);
+      const off = await withoutFix(UNSEEDED, await params());
+      E(`7. sabotage, expression types not followed: ${prefix} is no longer seen (${off.join(' | ') || 'nothing found'})`, !off.some((l) => r.names.test(l)));
+      E(`7. ...and with them followed it is (control: ${prefix})`, (await invokerCodeReachable(db)).some((l) => r.names.test(l)));
+    });
+  }
 
   // Sabotage: an app-owned operator in a check constraint. Postgres links the constraint to the operator, not to the function
   // behind it, so the function routes alone would pass it. Any operator an app owns is refused outright.
