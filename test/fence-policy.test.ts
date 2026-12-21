@@ -897,11 +897,10 @@ test('rule 20: tab, newline and a Windows line ending (\\r\\n) are fine, comment
   assert.deepEqual(failuresOf(sql), []);
 });
 
-// T7-2's two-column line: a -- comment ended by a carriage return alone. Postgres ends the comment there and runs
-// what follows; an editor may show it all as one line.
-const T7_2 = 'create table palimpath.t (a int); -- tidy up\rdelete from foundation.members where true;\n';
-test("rule 20: T7-2's two-column line is refused, and the statement after the \\r is read", () => {
-  const f = failuresOf(T7_2);
+// A carriage return is allowed only before a newline; a -- comment ends at either.
+const CR_IN_COMMENT = 'create table palimpath.t (a int); -- tidy up\rdelete from foundation.members where true;\n';
+test('rule 20: a carriage return inside a comment line is refused, and the text after it is still read', () => {
+  const f = failuresOf(CR_IN_COMMENT);
   assert.ok(f.some((l) => CONTROL.test(l) && /line 1\b/.test(l)), f.join('\n') || 'no failure at all');
   assert.ok(f.some((l) => /changes data in foundation\.members/.test(l)), f.join('\n'));
 });
@@ -909,4 +908,35 @@ test("rule 20: T7-2's two-column line is refused, and the statement after the \\
 test('readSql ends a -- comment at a carriage return as well as a newline (as Postgres does)', () => {
   assert.match(stripComments('-- tidy up\rdelete from foundation.members;'), /delete from foundation\.members/);
   assert.doesNotMatch(stripComments('-- tidy up\r\nselect 1;'), /tidy/);
+});
+
+test('rule 20: a carriage return before another carriage return, or at the end of the file, is refused', () => {
+  for (const sql of ['create table palimpath.t (a int);\r\r\n', 'create table palimpath.t (a int);\r']) {
+    const f = failuresOf(sql);
+    assert.ok(f.some((l) => CONTROL.test(l) && /line 1\b/.test(l)), JSON.stringify(sql) + '\n' + (f.join('\n') || 'no failure at all'));
+  }
+});
+
+test("rules 9 and 19: set search_path = '' inside a string is not the function's own clause", () => {
+  for (const sql of [
+    "create function palimpath.f(a text default 'x set search_path = '' y') returns int language sql as $$ select 1 $$;",
+    "create function palimpath.f() returns int language sql set work_mem = 'a set search_path = '' b' as $$ select 1 $$;",
+  ]) {
+    const f = failuresOf(sql);
+    assert.ok(f.some((l) => EMPTY.test(l) && /palimpath\.f\b/.test(l)), `${sql}\n${f.join('\n') || 'no failure at all'}`);
+  }
+  const definer = "create function palimpath.f(a text default 'x set search_path = '' y') returns int language sql security definer as $$ select 1 $$;";
+  for (const policy of [PAL, FOUNDATION_POLICY]) {
+    const f = failuresOf(policy === PAL ? definer : definer.replace('palimpath.', 'foundation.'), policy);
+    assert.ok(f.some((l) => /security definer without set search_path = ''/.test(l)), f.join('\n') || 'no failure at all');
+  }
+});
+
+test("rules 9 and 19: a real set search_path = '' after a string default is accepted", () => {
+  assert.deepEqual(failuresOf("create function palimpath.f(a text default 'x') returns int language sql security definer set search_path = '' as $$ select 1 $$;"), []);
+});
+
+test("rule 19: an alter that adds the path after a bare create still refuses the create", () => {
+  const f = failuresOf("create function palimpath.f() returns int language sql as $$ select 1 $$;\nalter function palimpath.f() set search_path = '';");
+  assert.ok(f.some((l) => EMPTY.test(l) && /palimpath\.f\b/.test(l)), f.join('\n') || 'no failure at all');
 });

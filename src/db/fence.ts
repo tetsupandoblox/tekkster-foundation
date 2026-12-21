@@ -10,7 +10,9 @@
 // revokes, and data changes (insert / update / delete / truncate / merge / copy ... from) — wherever they appear,
 // function and DO bodies included. Bodies must be $tag$ … $tag$ (a 'string' body is refused: it isn't read as SQL). Every owner is
 // refused: extensions and roles (set up by hand), role membership grants, stepping into another role (the runner
-// owns that bracket), and a security definer function without set search_path = ''. A schema the policy only
+// owns that bracket), a security definer function without set search_path = '', and any control character but tab,
+// newline and a carriage return before a newline (rule 20). For an app, also: every function and procedure it creates
+// has set search_path = '' (rule 19), and it never names a foundation doorway that writes (rule 18). A schema the policy only
 // reads (a foreign key target, a function it calls, a type) is never the target of a change. And no other schema
 // may be named at all (rule 13): every schema a file names is its own, in its reads, or pg_catalog.
 //
@@ -554,8 +556,8 @@ export function whoIsAskingProblems(text: string): string[] {
 
 // Rule 20: the first control character in a file's raw bytes, other than tab (09) and newline (0A), and with a carriage
 // return (0D) allowed only straight before a newline (a Windows line ending). Also DEL (7F) and the C1 controls
-// (U+0080–U+009F, bytes C2 80–C2 9F in UTF-8). Postgres reads a carriage return alone as the end of a line, where an
-// editor may not; and the other control characters have no place in a migration's text.
+// (U+0080–U+009F, bytes C2 80–C2 9F in UTF-8), deliberately: a migration's text is printable characters, tab and
+// newline, and a carriage return is allowed only before a newline.
 export function badControlCharacter(bytes: Uint8Array): { line: number; code: number } | null {
   let line = 1;
   for (let i = 0; i < bytes.length; i++) {
@@ -748,7 +750,8 @@ export function fence(dir: string, policy: MigrationPolicy, ctx: PolicyContext =
     // 19. (apps) So does every function and procedure an app creates, definer or not: its names are fully qualified.
     for (const m of sql.matchAll(new RegExp(`\\b(create\\s+(?:or\\s+replace\\s+)?|alter\\s+)(function|procedure|routine)\\s+${NAME}`, 'gi'))) {
       const [, verb, kind, name] = m;
-      const header = statementHeader(sql, m.index!);
+      // Read with strings blanked, so only the statement's own clauses count ('' itself stays as two quotes).
+      const header = statementHeader(code, m.index!);
       const emptyPath = new RegExp(`\\bset\\s+${setting('search_path')}${EMPTY_PATH}`, 'i').test(header);
       if (/\bsecurity\s+definer\b/i.test(header) && !emptyPath)
         fail(`${unquote(name)} is security definer without set search_path = ''`);
