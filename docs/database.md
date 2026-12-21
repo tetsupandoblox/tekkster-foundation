@@ -1009,12 +1009,34 @@ Three more things change outside the database:
 
 ### A. Bring in `main`, then check the release
 
+**First, the private-words list.** The release check reads `.private-words`, a list kept out of git. Only the foundation's main folder has it; the 0.8.2 worktree doesn't. Check both by name:
+
+```
+! ls ~/tetsuapps/tekkster-foundation/.private-words ~/tetsuapps/tekkster-foundation-0.8.2/.private-words
+```
+
+*What this does:* lists the two paths by name only. It never shows what is inside.
+*What to look for:* the main folder's path printed back, and "No such file or directory" for the worktree's. If the main folder's is missing too, stop and tell Boswell.
+
+Then, **with your go**, copy it into the worktree:
+
+```
+! cp ~/tetsuapps/tekkster-foundation/.private-words ~/tetsuapps/tekkster-foundation-0.8.2/.private-words
+```
+
+*What this does:* puts a copy of the list in the worktree, still kept out of git there. Nothing is shown and nothing leaves the laptop.
+*What to look for:* no output.
+*Undo:* `rm ~/tetsuapps/tekkster-foundation-0.8.2/.private-words` removes the copy. The main folder's stays.
+
+Then bring in `main` and check the release:
+
 ```
 ! cd ~/tetsuapps/tekkster-foundation-0.8.2 && git log --oneline -1 main && git merge --no-edit main && npm run release:check
 ```
 
 *What this does:* merges `main` (85c4da2, docs only: one line in `docs/ostiarch-design.md` §7, "a visual redesign of Ostiarch joins the later phase") into `security-0.8.2`. So `main` can later move to the release in one step. Then it checks the release. Nothing leaves the laptop.
 *What to look for:* the first line printed reads `85c4da2 Design: a visual redesign of Ostiarch joins the later phase (look only)`. If it names another commit, `main` has moved since: stop and tell Boswell, so the newer `main` gets a look first. Then `RELEASE CHECK PASS — ready to tag v0.8.2`.
+*If it says* `RELEASE CHECK FAIL`: stop. Read Boswell the name of every item marked ❌, and the line under it. Don't go on to step D.
 *Undo:* `git reset --hard HEAD~1` takes the merge back out, before step D only. Boswell says so before running it, because it throws work away.
 
 ### B. Find live's Postgres log (your own check)
