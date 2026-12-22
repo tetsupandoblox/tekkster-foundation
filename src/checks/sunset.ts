@@ -1,7 +1,8 @@
 // The sunset-register check (migration-safety design §5.8, layer 3): a workaround that exists only because of where
-// we live is never forgotten. Every tag of the form SUNSET(<condition>) in src/, db/ and scripts/ must be named in
-// the register under that condition, and every register entry must name a file that still holds its tag. Files
-// only; no database. Positive counts: no tags at all, or no entries at all, is red (a check that saw nothing).
+// we live is never forgotten. Every tag of the form SUNSET(<condition>) in src/, db/, scripts/,
+// ostiarch/app/ and ostiarch/lib/ must be named in the register under that condition, and every register entry must
+// name a file that still holds its tag. Files only; no database. Positive counts: no tags at all, or no entries at
+// all, is red (a check that saw nothing).
 //
 // Register shape (docs/sunset-register.md): a "## Condition: <condition>" heading, then "### " entries, each with
 // one "**Foundation files:**" line of backticked paths. Other lines (app-side files, undo steps) are prose.
@@ -12,7 +13,8 @@ import { SWEEP_PATTERNS } from './sunset-patterns';
 export { SWEEP_PATTERNS };
 
 const TAG = /SUNSET\(([a-z][a-z0-9-]*)\)/g;
-const SCANNED = ['src', 'db', 'scripts'];
+const SCANNED = ['src', 'db', 'scripts']; // the sweep below reads these only
+const TAGGED = [...SCANNED, 'ostiarch/app', 'ostiarch/lib']; // tags are read from Ostiarch's code too
 const TEXT = /\.(?:ts|tsx|js|mjs|sql)$/;
 
 export function walk(root: string, rel: string, out: string[]): void {
@@ -29,7 +31,7 @@ export function walk(root: string, rel: string, out: string[]): void {
 // condition → the files (relative, forward slashes) that hold a tag for it.
 export function tagsIn(root: string): Map<string, Set<string>> {
   const files: string[] = [];
-  for (const d of SCANNED) walk(root, d, files);
+  for (const d of TAGGED) walk(root, d, files);
   const found = new Map<string, Set<string>>();
   for (const f of files) {
     for (const m of readFileSync(join(root, f), 'utf8').matchAll(TAG)) {
@@ -62,7 +64,7 @@ export function checkSunsetRegister(root: string, registerPath = 'docs/sunset-re
   const c = lineCollector();
   const tags = tagsIn(root);
   const tagCount = [...tags.values()].reduce((n, s) => n + s.size, 0);
-  c.expect(`at least one sunset tag exists in src/, db/ and scripts/ (${tags.size} condition(s), ${tagCount} tagged file(s))`, tagCount > 0);
+  c.expect(`at least one sunset tag exists in src/, db/, scripts/, ostiarch/app/ and ostiarch/lib/ (${tags.size} condition(s), ${tagCount} tagged file(s))`, tagCount > 0);
 
   const full = join(root, registerPath);
   const text = existsSync(full) ? readFileSync(full, 'utf8') : null;
@@ -92,7 +94,7 @@ export function checkSunsetRegister(root: string, registerPath = 'docs/sunset-re
 }
 
 // ---- The sweep: a second pair of eyes that does not depend on anyone remembering to tag ----
-// Looks for Supabase-specific words in src/, db/ and scripts/ (tests and docs are not scanned). A file with a hit
+// Looks for Supabase-specific words in src/, db/ and scripts/ (ostiarch/, tests and docs are not scanned). A file with a hit
 // must hold a leaving-supabase sunset tag or be on the allow-list below. Word boundaries and case-insensitive,
 // so common look-alike words do not hit. The pattern list lives in its own file (sunset-patterns.ts), which is the
 // only file the allow-list exempts from itself; this file is swept like any other.
@@ -127,7 +129,7 @@ export function checkSupabaseSweep(root: string, allow: SweepAllow[] = SWEEP_ALL
       }
     }
   }
-  c.expect(`the sweep found Supabase-specific words (${total} hit line(s) in ${hits.size} of ${files.length} scanned files in src/, db/ and scripts/; tests and docs are not scanned)`, total > 0);
+  c.expect(`the sweep found Supabase-specific words (${total} hit line(s) in ${hits.size} of ${files.length} scanned files in src/, db/ and scripts/; ostiarch/, tests and docs are not scanned)`, total > 0);
   const allowed = new Map(allow.map((a) => [a.file, a.reason]));
   const untagged: string[] = [];
   let untaggedFiles = 0;

@@ -289,6 +289,7 @@ The full design is [the 0.8.1 spec](superpowers/specs/2026-12-13-ostiarch-0.8.1-
 
 ### 6.4 Ostiarch acts as the person, never as master
 - Ostiarch's server uses **the signed-in person's own session.** There is no service key and no master address.
+- **One exception (0.8.2):** a daily job, `/api/keepalive`, calls `public.keepalive()` signed out, so the free database doesn't pause. It gets the number 1 back and nobody's data. It is temporary (`docs/sunset-register.md`, condition `supabase-paid`).
 - **Every change is a foundation function** that calls `can()` itself, writes the change, and writes the log line, in one transaction.
 - The screens are only a convenience. **The database is the lock**, as everywhere else in the foundation.
 

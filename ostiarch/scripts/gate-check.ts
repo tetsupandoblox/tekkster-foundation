@@ -4,7 +4,7 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join, relative, resolve, sep } from 'node:path';
-import { DOOR_ROUTES, PUBLIC_PATHS, decide } from '../lib/door.ts';
+import { DOOR_ROUTES, EXACT_PUBLIC_PATHS, PUBLIC_PATHS, decide } from '../lib/door.ts';
 import { scanStepDown } from '../lib/step-down-scan.ts';
 
 export type Result = { name: string; ok: boolean; lines: string[] };
@@ -60,9 +60,11 @@ export function routesOnDisk(root: string): string[] {
 
 export function checkRouteGate(root: string): Result {
   const c = collector('every route is public or behind the door');
-  const listed = new Set<string>([...PUBLIC_PATHS, ...DOOR_ROUTES]);
+  const listed = new Set<string>([...PUBLIC_PATHS, ...EXACT_PUBLIC_PATHS, ...DOOR_ROUTES]);
+  const exact = (r: string) => (EXACT_PUBLIC_PATHS as readonly string[]).includes(r);
+  const open = (r: string) => (PUBLIC_PATHS as readonly string[]).includes(r) || exact(r);
   const onDisk = routesOnDisk(root);
-  for (const r of onDisk) c.expect(listed.has(r) ? `${r} is listed (${(PUBLIC_PATHS as readonly string[]).includes(r) ? 'public' : 'behind the door'})` : `${r} has a page but is not listed in lib/door.ts: the door never judged it`, listed.has(r));
+  for (const r of onDisk) c.expect(listed.has(r) ? `${r} is listed (${exact(r) ? 'public (this exact address)' : open(r) ? 'public' : 'behind the door'})` : `${r} has a page but is not listed in lib/door.ts: the door never judged it`, listed.has(r));
   for (const r of listed) if (!onDisk.includes(r)) c.expect(`${r} is listed in lib/door.ts but has no page (stale list)`, false);
 
   const odd = unsupportedRouteShapes(root);
@@ -70,7 +72,7 @@ export function checkRouteGate(root: string): Result {
 
   // The door's answers for the listed routes, signed out and as a stranger.
   for (const r of listed) {
-    const isPublic = (PUBLIC_PATHS as readonly string[]).includes(r);
+    const isPublic = open(r);
     const out = decide({ path: r, signedIn: false, isGuest: false });
     c.expect(`${r}: signed out ${isPublic ? 'is let through (public)' : 'goes to /login'}`, isPublic ? out.action === 'allow' : out.action === 'redirect' && out.to === '/login');
     if (!isPublic) {
@@ -78,6 +80,12 @@ export function checkRouteGate(root: string): Result {
       const mayReach = r === '/not-invited' || r === '/auth/signout';
       c.expect(`${r}: a signed-in non-guest ${mayReach ? 'may reach it' : 'goes to /not-invited'}`, mayReach ? stranger.action === 'allow' : stranger.action === 'redirect' && stranger.to === '/not-invited');
     }
+  }
+
+  // An exact public address opens itself and nothing below it.
+  for (const r of EXACT_PUBLIC_PATHS) {
+    const below = decide({ path: `${r}/x`, signedIn: false, isGuest: false });
+    c.expect(`${r}/x: signed out goes to /login (only the exact address is public)`, below.action === 'redirect' && below.to === '/login');
   }
 
   // proxy.ts really is the door.
@@ -91,7 +99,8 @@ export function checkRouteGate(root: string): Result {
   return c.result();
 }
 
-// Ostiarch holds no service key and no database address (it only ever has the person's own session and the public key).
+// Ostiarch holds no service key and no database address (it has the person's own session, the public key, and the
+// daily job's password, CRON_SECRET, which opens /api/keepalive and nothing else).
 // Built from pieces so this file does not contain the words it hunts for.
 const FORBIDDEN: [string, RegExp][] = [
   ['the database address variable', new RegExp('SUPABASE_' + 'DB_URL')],

@@ -1,10 +1,10 @@
 # Sunset register
 
-This file lists every piece of the foundation that exists only because the database lives on Supabase. Each one is a workaround, a name, or a bridge that a different database would not need, or would need differently.
+This file lists every piece of the foundation that exists only because the database lives on Supabase, or only because it lives there on the free plan. Each one is a workaround, a name, or a bridge that a different database would not need, or would need differently.
 
 **Why it exists.** A workaround that nobody wrote down gets forgotten, and the day the database moves it quietly breaks something. So each piece is tagged in the code with a comment of the form `SUNSET(<condition>)`, and listed here with the steps to undo it. A check (`src/checks/sunset.ts`, run by `npm run release:check`) goes red if a tag has no entry here, or if an entry names a file that no longer holds its tag. The installers (`db:foundation`, `db:roles`) also refuse to run on a database that is not Supabase, and point here.
 
-**How to read it.** One condition today: `leaving-supabase`. Each entry has what it is, why it exists, the undo steps in order, the foundation files that hold its tag, and where the apps keep their own copy of the same dependency. The apps keep their own registers: the app-side files listed here are for finding them, and nothing in an app is tagged by the foundation.
+**How to read it.** Two conditions today: `leaving-supabase` and, at the end, `supabase-paid` (the free plan's one workaround). Each entry has what it is, why it exists, the undo steps in order, the foundation files that hold its tag, and where the apps keep their own copy of the same dependency. The apps keep their own registers: the app-side files listed here are for finding them, and nothing in an app is tagged by the foundation. Ostiarch is the exception, because it lives in this repository: tags in `ostiarch/app/` and `ostiarch/lib/` are read by the check too.
 
 **Not in this file:** project addresses, project references, hostnames, emails and passwords. The pooler's login naming is written as `<role>.<project-ref>`, literally.
 
@@ -32,7 +32,7 @@ Moving to a database we control fully (self-hosted Postgres, or another host). R
 **App-side files (untagged; each app keeps its own register).**
 - VehicleComparo: `lib/current-member.ts`, `lib/people.ts`, `lib/supabase/admin.ts`, `app/auth/actions.ts`, `app/auth/callback/route.ts`, `app/login/LoginButton.tsx`, `app/vehicles/page.tsx`, `app/vehicles/new/actions.ts`, `app/admin/actions.ts`, `app/admin/page.tsx`, `app/api/keepalive/route.ts`, `proxy.ts`; the admin client's callers: `app/api/fill/route.ts`, `lib/ai/spend.ts`, `lib/library/fill-jobs.ts`
 - Palimpath: `lib/current-member.ts`, `app/auth/actions.ts`, `app/auth/callback/route.ts`, `app/auth/signout/route.ts`, `app/login/LoginButton.tsx`, `proxy.ts`
-- Ostiarch (this repository's `ostiarch/` folder, not in the npm package): `lib/ostiarch.ts`, `app/login/LoginButton.tsx`, `app/auth/callback/route.ts`, `app/auth/signout/route.ts`, `app/account/actions.ts`, `app/not-invited/page.tsx`, `components/SiteHeader.tsx`, `proxy.ts`
+- Ostiarch (this repository's `ostiarch/` folder, not in the npm package): `lib/ostiarch.ts`, `app/login/LoginButton.tsx`, `app/auth/callback/route.ts`, `app/auth/signout/route.ts`, `app/account/actions.ts`, `app/not-invited/page.tsx`, `components/SiteHeader.tsx`, `proxy.ts`, `app/api/keepalive/route.ts` (or remove it: condition `supabase-paid`)
 
 ### 2. The pinned Supabase database certificate
 
@@ -203,3 +203,33 @@ Two habits of the pooler come with it, both seen on scratch (10 Dec 2026) and ha
 **Foundation files:** `db/migrations/0008_change_path_and_log.sql`
 
 **App-side files.** None: apps reach `declare()` through the shared runner.
+
+## Condition: supabase-paid
+
+The shared Supabase project moves to a paid plan. A free project pauses after about a week without use; a paid one doesn't. If the database leaves Supabase first, this goes then too.
+
+### 1. The daily keep-awake job
+
+**What it is.** Once a day, at 15:00 UTC, Vercel calls Ostiarch's `/api/keepalive`. The route checks the password `CRON_SECRET`, then calls the database function `public.keepalive()` signed out, with the public key. The door lets that one exact address through without a sign-in, because the route guards itself.
+
+**Why it exists.** Nobody may use the apps for a week, and the free project would then pause, for every app at once. VehicleComparo ran this job until 0.8.2; Ostiarch runs it from then on, so the shared database doesn't depend on one app for it.
+
+**Who owns the database half.** `public.keepalive()` and its receipt table `ops.keepalive_receipt` belong to VehicleComparo: its migrations `0005_keepalive.sql`, `0015_keepalive_receipt.sql` and `0019_stamp_author_asks_the_foundation.sql` made them. The foundation has no migration for them and only calls the function. VehicleComparo's own register describes them, under this same condition name.
+
+**While it stays.** Vercel's docs call cron jobs a legacy feature (from the plan review, 22 Dec 2026; not checked here). If Vercel withdraws them, something else must call the address daily until the project is paid for.
+
+**Undo, in order.**
+1. Confirm the upgrade first: the Supabase dashboard shows a paid plan for the project.
+2. Delete `ostiarch/vercel.json` (it holds only this schedule). From the next deployment nothing calls the job.
+3. Delete `ostiarch/app/api/keepalive/route.ts`, `ostiarch/lib/keepalive.ts` and `ostiarch/lib/keepalive.test.ts`.
+4. Take `/api/keepalive` out of `EXACT_PUBLIC_PATHS` in `ostiarch/lib/door.ts`. The list is then empty: remove it, its line in the header comment, its use in `ostiarch/scripts/gate-check.ts`, and its tests.
+5. Make the wording true again: the password paragraph on the privacy page, `CRON_SECRET` in `ostiarch/settings.example.txt` ("only these three" becomes two) and in the comment above `checkNoKeys` in `ostiarch/scripts/gate-check.ts`, README.md, `docs/ostiarch-design.md` §6.4 and `docs/database.md` step P5.
+6. Remove `CRON_SECRET` from Ostiarch's settings in Vercel.
+7. Retire the function and its receipt table in a new VehicleComparo migration; never edit an applied one. Its register has the steps.
+8. Remove this entry and its condition, then run `npm run release:check`.
+
+**Foundation files:** `ostiarch/app/api/keepalive/route.ts`, `ostiarch/lib/keepalive.ts`, `ostiarch/lib/door.ts`, `ostiarch/app/privacy/page.tsx`
+
+**Also (cannot carry a tag, or not read for tags):** `ostiarch/vercel.json`, `ostiarch/settings.example.txt`, `ostiarch/scripts/gate-check.ts`.
+
+**App-side files.** VehicleComparo: `app/api/keepalive/route.ts`, `vercel.json`, `proxy.ts`, `scripts/preflight.ts`, and the three migrations above.

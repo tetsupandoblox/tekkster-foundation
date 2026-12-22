@@ -1,5 +1,11 @@
-# Ostiarch reads only these two, at run time, from the host's settings. Never commit real values.
+# Ostiarch reads only these three, at run time, from the host's settings. Never commit real values.
 # It holds no service key and no database address.
-# To use it: copy this file to ostiarch/.env.local (git-ignored; Next.js reads only that name), then fill in the two values.
+# To use it: copy this file to ostiarch/.env.local (git-ignored; Next.js reads only that name), then fill in the first two values.
 NEXT_PUBLIC_SUPABASE_URL=
 NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=
+
+# Server only: never put NEXT_PUBLIC_ in front of it. The password the host's daily job shows /api/keepalive, which keeps
+# the free database awake. Use a new random value (openssl rand -hex 32), not VehicleComparo's. It is needed on the host;
+# on a laptop it can stay empty, and the job then answers 401 to everyone.
+# It goes when the database is on a paid plan (docs/sunset-register.md, condition supabase-paid).
+CRON_SECRET=

@@ -509,7 +509,7 @@ In Vercel's dashboard, add a new project from the foundation's GitHub repository
 1. **Project name:** `tekkster-foundation`. (It was created under this name on 13 Dec 2026. The name says which repository it builds from; the Root Directory below makes it Ostiarch.)
 2. **Root Directory:** `ostiarch` (the folder inside the foundation repository).
 3. **Include source files outside of the Root Directory in the Build Step:** must be **on**. Ostiarch is built from its folder but installs the foundation from the folder above it.
-4. **Environment variables:** exactly two, the same values the apps use: `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`. **No service key**, and no database address. Ostiarch acts only as the signed-in person.
+4. **Environment variables:** exactly two, the same values the apps use: `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`. **No service key**, and no database address. Ostiarch acts only as the signed-in person. (From 0.8.2 there is a third, `CRON_SECRET`, for the daily job that keeps the database awake: `ostiarch/settings.example.txt` says what it is.)
 5. **Domain:** add `ostiarch.tekkster.works`.
 
 Then in Supabase's dashboard, Authentication, URL Configuration, add this to **Redirect URLs**:

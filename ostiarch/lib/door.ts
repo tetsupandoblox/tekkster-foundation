@@ -4,11 +4,16 @@
 //
 // Every route the door judges is listed here, so the route check (scripts/gate-check.ts) can prove none is missing:
 //   public (anyone):                       /login  /auth/callback  /privacy
+//   public, this exact address only:     /api/keepalive (the daily job; it guards itself with CRON_SECRET)
 //   signed in only, guest or not:          /not-invited (guests are sent home)  /auth/signout
 //   guests only:                           everything else, including / (Apps) and /account
 //   guests who manage an app:              /people and /settings (anyone else is sent to /)
 
 export const PUBLIC_PATHS = ['/login', '/auth/callback', '/privacy'] as const;
+
+// Public at this exact address only: nothing below it is open.
+// SUNSET(supabase-paid): the daily keep-awake job (docs/sunset-register.md).
+export const EXACT_PUBLIC_PATHS = ['/api/keepalive'] as const;
 
 // The routes behind the door. A new page must be added here; the route check goes red until it is.
 export const DOOR_ROUTES = ['/', '/people', '/settings', '/account', '/log', '/not-invited', '/auth/signout'] as const;
@@ -28,6 +33,7 @@ export const isManagerPath = (path: string) => MANAGER_PATHS.some((p) => under(p
 
 export function decide({ path, signedIn, isGuest, hasApps }: DoorInput): DoorDecision {
   if (PUBLIC_PATHS.some((p) => under(path, p))) return allow;
+  if ((EXACT_PUBLIC_PATHS as readonly string[]).includes(path)) return allow;
   if (!signedIn) return to('/login');
   if (under(path, '/auth/signout')) return allow; // anyone signed in may sign out
   if (!isGuest) return under(path, '/not-invited') ? allow : to('/not-invited');

@@ -5,7 +5,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync, cpSync, readFileSync, ex
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { checkRouteGate, checkNoKeys, checkFoundationCopyFresh, checkSecurityHeaders, checkStepDownTakesOnlyApp } from '../ostiarch/scripts/gate-check.ts';
-import { PUBLIC_PATHS, DOOR_ROUTES } from '../ostiarch/lib/door.ts';
+import { PUBLIC_PATHS, EXACT_PUBLIC_PATHS, DOOR_ROUTES } from '../ostiarch/lib/door.ts';
 import { scanAnswers } from '../ostiarch/lib/answer-scan.ts';
 
 const PROXY = `import { proxySession } from "tekkster-foundation/proxy";
@@ -21,10 +21,27 @@ function app(routes: string[], proxy = PROXY) {
   writeFileSync(join(root, 'proxy.ts'), proxy);
   return root;
 }
-const all = [...PUBLIC_PATHS, ...DOOR_ROUTES];
+const all = [...PUBLIC_PATHS, ...EXACT_PUBLIC_PATHS, ...DOOR_ROUTES];
 
 test('route gate: green when every route is listed and the proxy uses the door', () => {
   const root = app(all); try { const r = checkRouteGate(root); assert.ok(r.ok, r.lines.join('\n')); assert.match(r.lines.join('\n'), /\d+ routes/); } finally { rmSync(root, { recursive: true }); }
+});
+test('route gate: an exact public address is named as one, and a path below it is checked to be closed', () => {
+  const root = app(all);
+  try {
+    const { lines } = checkRouteGate(root);
+    for (const r of EXACT_PUBLIC_PATHS) {
+      assert.ok(lines.includes(`✅ ${r} is listed (public (this exact address))`), lines.join('\n'));
+      assert.ok(lines.includes(`✅ ${r}: signed out is let through (public)`));
+      assert.ok(lines.includes(`✅ ${r}/x: signed out goes to /login (only the exact address is public)`));
+    }
+    assert.ok(lines.includes('✅ /login is listed (public)'));
+  } finally { rmSync(root, { recursive: true }); }
+});
+test('route gate: red for a page below an exact public address that nobody listed, and for the address with no page', () => {
+  for (const routes of [[...all, '/api/keepalive/x'], all.filter((x) => x !== '/api/keepalive')]) {
+    const root = app(routes); try { const r = checkRouteGate(root); assert.ok(!r.ok); assert.match(r.lines.join('\n'), /❌ \/api\/keepalive/); } finally { rmSync(root, { recursive: true }); }
+  }
 });
 test('route gate: red for a page nobody listed', () => {
   const root = app([...all, '/secret']); try { const r = checkRouteGate(root); assert.ok(!r.ok); assert.match(r.lines.join('\n'), /❌.*\/secret/); } finally { rmSync(root, { recursive: true }); }

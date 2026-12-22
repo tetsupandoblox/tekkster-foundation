@@ -1,7 +1,7 @@
 // The door: one pure function. Path + who is asking -> let through, or send elsewhere.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { decide, isManagerPath, PUBLIC_PATHS, DOOR_ROUTES } from '../ostiarch/lib/door.ts';
+import { decide, isManagerPath, PUBLIC_PATHS, EXACT_PUBLIC_PATHS, DOOR_ROUTES } from '../ostiarch/lib/door.ts';
 
 const out = { signedIn: false, isGuest: false };
 const stranger = { signedIn: true, isGuest: false };
@@ -15,6 +15,21 @@ test('the public list is exactly these three', () => {
 
 test('public paths are open to everyone: signed out, stranger, guest', () => {
   for (const path of PUBLIC_PATHS) for (const who of [out, stranger, guest]) assert.deepEqual(decide({ path, ...who }), allow, `${path}`);
+});
+
+test('the exact public list is exactly the daily job', () => {
+  assert.deepEqual([...EXACT_PUBLIC_PATHS], ['/api/keepalive']);
+});
+
+test('an exact public path is open to everyone: signed out, stranger, guest', () => {
+  for (const path of EXACT_PUBLIC_PATHS) for (const who of [out, stranger, guest]) assert.deepEqual(decide({ path, ...who }), allow, path);
+});
+
+test('only that exact address is open: nothing below it, beside it or above it', () => {
+  for (const path of ['/api/keepalive/x', '/api/keepalive/', '/api/keepalivex', '/api']) {
+    assert.deepEqual(decide({ path, ...out }), go('/login'), path);
+    assert.deepEqual(decide({ path, ...stranger }), go('/not-invited'), path);
+  }
 });
 
 test('"/loginx" is not under "/login"', () => {
@@ -72,5 +87,5 @@ test('the door routes are exactly these', () => {
 
 test('every listed door route is judged, and none is public', () => {
   assert.ok(DOOR_ROUTES.length >= 4);
-  for (const r of DOOR_ROUTES) assert.ok(!(PUBLIC_PATHS as readonly string[]).includes(r), r);
+  for (const r of DOOR_ROUTES) assert.ok(!([...PUBLIC_PATHS, ...EXACT_PUBLIC_PATHS] as readonly string[]).includes(r), r);
 });

@@ -67,15 +67,34 @@ test('no register file at all: red', () => {
   assert.match(lines(r), /❌ the register exists/);
 });
 
-test('tags in tests or docs are not counted; only src/, db/ and scripts/', () => {
+test('tags in tests or docs are not counted; only src/, db/, scripts/, ostiarch/app/ and ostiarch/lib/', () => {
   const r = checkSunsetRegister(repo({ 'test/t.ts': tag('leaving-supabase'), 'docs/other.md': tag('leaving-supabase'), 'docs/sunset-register.md': register(['One', ['test/t.ts']]) }));
   assert.equal(r.ok, false);
+});
+
+test('a tag under ostiarch/app or ostiarch/lib counts: red with no entry, green once the register names it', () => {
+  for (const f of ['ostiarch/app/api/x/route.ts', 'ostiarch/app/page.tsx', 'ostiarch/lib/x.ts']) {
+    const files = { 'src/a.ts': tag('leaving-supabase'), [f]: tag('moving-house') };
+    const entries = register(['One', ['src/a.ts']]);
+    const bare = checkSunsetRegister(repo({ ...files, 'docs/sunset-register.md': entries }));
+    assert.equal(bare.ok, false, f);
+    assert.ok(lines(bare).includes(`missing: ${f}`), lines(bare));
+    const named = checkSunsetRegister(repo({ ...files, 'docs/sunset-register.md': `${entries}\n## Condition: moving-house\n\n### 1. X\n\n**Foundation files:** \`${f}\`\n` }));
+    assert.equal(named.ok, true, lines(named));
+  }
+});
+
+test('nothing else under ostiarch/ is read for tags: not node_modules, .next, or its other folders', () => {
+  const t = tag('moving-house');
+  const root = repo({ 'src/a.ts': tag('leaving-supabase'), 'ostiarch/node_modules/x/i.ts': t, 'ostiarch/app/node_modules/x/i.ts': t, 'ostiarch/.next/i.js': t, 'ostiarch/app/.next/i.js': t, 'ostiarch/scripts/i.ts': t });
+  assert.deepEqual([...tagsIn(root).keys()], ['leaving-supabase']);
 });
 
 test('the real repo: green', () => {
   const r = checkSunsetRegister('.');
   assert.equal(r.ok, true, lines(r));
-  assert.match(lines(r), /\(10\/10\)/, 'all ten entries seen (entry 9, the extensions line, added 10 Dec 2026; entry 10, the declare check, added 11 Dec 2026)');
+  assert.match(lines(r), /entry for supabase-paid .*\(1\/1\)/, 'the free plan\'s one entry (the daily keep-awake job, 0.8.2)');
+  assert.match(lines(r), /entry for leaving-supabase .*\(10\/10\)/, 'all ten entries seen (entry 9, the extensions line, added 10 Dec 2026; entry 10, the declare check, added 11 Dec 2026)');
 });
 
 // Spots found by reading the code for Supabase's names (auth.*, anon/authenticated, request.jwt.claims,
@@ -169,6 +188,11 @@ test('sweep: anonymous, authenticate(), authenticated_at, author. and oauth.x do
 test('sweep: tests and docs are not scanned', () => {
   const r = checkSupabaseSweep(repo({ 'src/a.ts': `${T}\nanon\n`, 'test/t.ts': 'anon\n', 'docs/x.md': 'service_role\n' }), []);
   assert.equal(r.ok, true, lines(r));
+});
+test('sweep: ostiarch/ is not scanned, though its tags are', () => {
+  const r = checkSupabaseSweep(repo({ 'src/a.ts': `${T}\nanon\n`, 'ostiarch/app/page.tsx': 'anon\n', 'ostiarch/lib/x.ts': 'service_role\n' }), []);
+  assert.equal(r.ok, true, lines(r));
+  assert.match(lines(r), /in 1 of 1 scanned files/);
 });
 test('sweep: the real repo is green, with a reason on every allow-list entry', () => {
   const r = checkSupabaseSweep('.');
