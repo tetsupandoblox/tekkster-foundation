@@ -1673,9 +1673,10 @@ So if that wording changes, every change is refused. Three things can cause it:
 1. **Put in the new wording.** In the 0.8.2 worktree, switch to the branch, and bring in what `main` has. **With your go:**
 
    ```
-   ! cd ~/tetsuapps/tekkster-foundation-0.8.2 && git switch security-0.8.3 && git merge --no-edit main
+   ! cd ~/tetsuapps/tekkster-foundation-0.8.2 && git switch security-0.8.3 && git merge --no-edit -X ours main
    ```
 
+   *What this does:* `-X ours` means: where both changed the same lines, the repair branch's lines stay. They already hold 0.8.2's.
    *What to look for:* git names the merge, with no line that says `CONFLICT`. If there is one, stop: Boswell takes the merge back and looks. (This is the repair's own version of step A. Step A's `85c4da2` doesn't matter here: `main` may have moved on to 0.8.2 by now.)
 
    Boswell then changes three places, and nothing else:
