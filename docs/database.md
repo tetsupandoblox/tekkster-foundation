@@ -113,7 +113,7 @@ The login proof: a real deploy login, through the pooler, trying the attack list
 ```
 
 *What this does:* on scratch only, makes a throwaway pair of roles (`proof_owner` and `proof_deploy`) with setup's own statements, logs in as `proof_deploy` with a random password that is never shown, and tries each attack: becoming master, SQL built at run time, other schemas, the guest list, the sign-in records, roles, schemas, extensions, other roles' defaults. It also runs the real runner as that login. Then it drops everything it made. Unlike the rehearsals, it has to save the roles for a moment (a second login can't see unsaved ones). So a run that is stopped half-way leaves them behind; the next run drops them first and says so.
-*What to look for:* every attack refused with its code, or (seven extension attacks) caught by the extensions line, then `✅ 0 proof roles left` and `✅ LOGIN PROOF PASS`. Why seven are only caught: on Supabase, any login can create, move and drop Supabase's own list of extensions (its `supautils` add-on does it as its superuser), and the database does not refuse it. The gate refuses it in migrations, in every spelling. A stolen deploy password typing it by hand is what the extensions line is for (next section).
+*What to look for:* every attack refused with its code, or (for seven extension attacks) refused or caught by the extensions line, then `✅ 0 proof roles left` and `✅ LOGIN PROOF PASS`. Why seven may be only caught: on 10 December 2026, on Supabase, any login could create, move and drop Supabase's own list of extensions (its `supautils` add-on did it as its superuser), and the database did not refuse it. On 22 December, on scratch, the database refused all seven. The gate refuses it in migrations, in every spelling. A stolen deploy password typing it by hand, where the database lets it, is what the extensions line is for (next section).
 *Undo for all of section 0:* none needed. Nothing was saved.
 
 ### The extensions line, and refreshing its list
@@ -239,8 +239,10 @@ The "foundation installed" lines are green (the pin, the installed copy and the 
 ### L1. Create the roles, the passwords and the sign-in chokepoints
 
 ```
-cd ~/tetsuapps/VehicleComparo && npm run db:roles -- setup
+cd ~/tetsuapps/MapsInteractiveFun && npm run db:roles -- setup
 ```
+
+**Which folder, and when:** Palimpath's, once it is on `#v0.8.2` (step F of "Foundation 0.8.2: going live"). Before that, no app's usual folder is on it: don't run setup, and ask Boswell. (In December 2026 it ran from VehicleComparo's folder, which stays on an older version.)
 
 *What this does:* creates the six roles, the two sign-in chokepoints, the ledgers' new fingerprint columns, and each owner's "new functions start locked" defaults. Nothing changes hands yet, and nothing uses the chokepoints yet. Running it twice changes nothing.
 *Since 0.8.2:* run setup only from a folder on `#v0.8.2` or newer. An older copy gives VehicleComparo's owner role its right in `public` back. If you did run an older one, do step C2 of "Foundation 0.8.2: going live" again.
@@ -303,11 +305,13 @@ cd ~/tetsuapps/VehicleComparo && npm run db:roles -- handover . ../MapsInteracti
 *Undo:*
 
 ```
-cd ~/tetsuapps/VehicleComparo && npm run db:roles -- undo
+cd ~/tetsuapps/MapsInteractiveFun && npm run db:roles -- undo
 ```
 
+**Which folder, and when:** Palimpath's, once it is on `#v0.8.2` (step F of "Foundation 0.8.2: going live"). An older copy doesn't know the newer tables and functions, so it would hand back only a part. Before step F, stop and ask Boswell.
+
 *What the undo does:* hands everything back to master. It was rehearsed on scratch.
-*Since 0.8.2:* before a second handover, run `npm run db:roles -- setup` again. A handover needs VehicleComparo's owner role to hold its right in `public`, and step C2 of "Foundation 0.8.2: going live" took it back. Setup gives it back only while that role owns nothing there. After the handover, do C2 again. Run setup only from a folder on `#v0.8.2` or newer: an older copy gives that right back every time.
+*Since 0.8.2:* before a second handover, run L1's setup command again, from Palimpath's folder. Then ask Boswell for the handover command: the one above starts in an older folder. A handover needs VehicleComparo's owner role to hold its right in `public`, and step C2 of "Foundation 0.8.2: going live" took it back. Setup gives it back only while that role owns nothing there. After the handover, do C2 again. Run setup only from a folder on `#v0.8.2` or newer: an older copy gives that right back every time.
 
 **What changes for you after L3.** Master no longer owns the guest list or VehicleComparo's tables.
 - **Adding or editing rows** (`npm run seed:admin`, or the Supabase dashboard's table editor) is expected to keep working. Read from live on 10 Dec 2026: master does not hold Supabase's "write everything" role (`pg_write_all_data`), but it inherits the server role (`service_role`), which may add, change and delete rows in the guest list and in all 12 VehicleComparo tables, and master skips row rules. Tried on scratch after a handover (VehicleComparo's rehearsal, 10 Dec 2026): `seed:admin`'s own statement confirmed the owner, and a guest row was added, changed and removed, all as master.
@@ -1202,17 +1206,18 @@ select jsonb_pretty(jsonb_build_object(
 - **`names_shared_in_extensions`:** `[]` (empty). What belongs to an installed add-on isn't listed. Any line at all: stop, and tell Boswell the line.
 - **`temporary_objects`:** before C2, one line starts with `PUBLIC`, and every line ends `given by postgres`. Scratch shows `PUBLIC`, `postgres` and `dashboard_user`. **If the `PUBLIC` line names another giver, stop before C2 and tell Boswell:** C2 couldn't take that right back.
 
-**Then the second query.** It asks whether Supabase lets one of our apps' logins install add-ons in the live database:
+**Then the second query.** It asks whether one of our apps' logins is in the group that Supabase lets install its privileged add-ons:
 
 ```sql
--- Foundation 0.8.2, step C's second query: who may install add-ons. Read only.
-select current_setting('supautils.privileged_role', true) as may_install_add_ons,
+-- Foundation 0.8.2, step C's second query: who is in the group for Supabase's privileged add-ons. Read only.
+set local search_path = '';
+select current_setting('supautils.privileged_role', true) as the_group,
        (select bool_or(pg_catalog.pg_has_role(r.oid, to_regrole(nullif(current_setting('supautils.privileged_role', true), '')), 'MEMBER'))
-          from pg_catalog.pg_roles r where r.rolname ~ '_(owner|deploy)$' and r.rolname !~ '^pg_') as our_logins_may;
+          from pg_catalog.pg_roles r where r.rolname ~ '_(owner|deploy)$' and r.rolname !~ '^pg_') as our_logins_are_in_it;
 ```
 
-*What to look for:* one row. `may_install_add_ons` is `supabase_privileged_role`, and `our_logins_may` is `false`. Scratch gives the same answer, and there Supabase refuses our logins.
-*Any other answer, or an empty one:* stop, and tell Boswell.
+*What to look for:* one row. `the_group` is `supabase_privileged_role`, and `our_logins_are_in_it` is `false`. Scratch gives the same answer, and there no login of ours got an add-on into `public`.
+*Any other answer, or an empty one or `NULL`:* stop, and tell Boswell.
 *Undo:* none needed. Nothing changes.
 
 ### C2. Take two rights back
@@ -1235,7 +1240,7 @@ select pg_catalog.has_schema_privilege('vehiclecomparo_owner', 'public', 'CREATE
 - **The first right:** everyone's right to make temporary objects (tables, types and functions that last for one connection). No site, migration, backup or daily job makes any.
 - **The second right:** VehicleComparo's owner role's right to make things in the schema `public`. It needed that to move in. Its tables stay its own, and it reads and changes them as before. Its next migration, 0021 (step H), and 0021's undo only change rules on tables that are there already.
 - **Who still can, and why that is right:** in `public`, the foundation (its doorways live there) and the master account. Temporary objects: the master account, and Supabase's own `dashboard_user`, which nobody logs in as.
-- **Add-ons are Supabase's to allow.** On scratch, Supabase refuses an app's login any add-on in `public` (tried with a real login, 22 December 2026). On 10 December it still allowed them. Step C's second query asks live. Either way, the preflight's extensions line goes red and names any add-on that was added.
+- **Add-ons are Supabase's to allow.** On scratch, none of the 71 add-ons we tried went into `public` (with a real app's login, 22 December 2026). On 10 December Supabase still let an app's login install its privileged ones. Step C's second query reads live's setting. The same setting is a good sign, not a proof. Either way, the preflight's extensions line goes red and names any add-on that was added.
 
 *What to look for:* one row, and all three columns say `false`.
 *If a column says `true`:* the right is still there, because someone else gave it. **Stop before step D, and tell Boswell which column.**
