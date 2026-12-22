@@ -339,20 +339,71 @@ export async function phase1Rehearsal(db: pg.Client, expect: Expect, ctx: { owne
     // ── 0.8.2's grantor read (docs/database.md, "Foundation 0.8.2: going live", step C), run as written, as master, right before
     // 0012 as live will run it. Look-only. A broken query in the doc goes red here; what it reads is printed.
     const docText = readFileSync(new URL('../docs/database.md', import.meta.url), 'utf8');
-    const grantorSql = /-- Foundation 0\.8\.2, the grantor read\.[\s\S]*?(?=\n```)/.exec(docText)?.[0] ?? '';
-    let read082: Record<string, unknown> = {};
-    try {
+    // A pasted query, as the page has it: from its first comment line to the end of its block. Its last statement's rows.
+    const pasted = (first: string) => docText.slice(docText.indexOf(first)).split(/\n *```/)[0];
+    const lastOf = async (sql: string) => ([] as pg.QueryResult[]).concat(await db.query(sql)).at(-1)!.rows as Record<string, unknown>[];
+    const GRANTOR = '-- Foundation 0.8.2, the grantor read.';
+    const grantorSql = docText.includes(GRANTOR) ? pasted(GRANTOR) : '';
+    const grantorRead = async (setup: string[] = []) => {
       await db.query('savepoint grantor_read');
-      read082 = JSON.parse((await one(grantorSql)).look as string);
-      console.log(`   the grantor read, before 0012: ${JSON.stringify(read082)}`);
-    } catch (e) { read082 = { error: describeDbError(e) }; }
-    finally { await db.query('rollback to savepoint grantor_read'); }
+      try { for (const s of setup) await db.query(s); return JSON.parse((await lastOf(grantorSql))[0].look as string) as Record<string, unknown>; }
+      catch (e) { return { error: describeDbError(e) } as Record<string, unknown>; }
+      finally { await db.query('rollback to savepoint grantor_read'); }
+    };
+    const read082 = await grantorRead();
+    console.log(`   the grantor read, before 0012: ${JSON.stringify(read082)}`);
     const listOf = (k: string) => (Array.isArray(read082[k]) ? read082[k] : []) as string[];
     E(`0.8.2's grantor read runs as written in docs/database.md, and every right on the guest list and the Log, MAINTAIN included, is given by foundation_owner (${'error' in read082 ? read082.error : `${listOf('rights_on_guest_list_and_log').length} right(s), ${listOf('maintain_on_guest_list_and_log').length} MAINTAIN`})`,
       grantorSql !== '' && !('error' in read082) && listOf('rights_on_guest_list_and_log').length > 0
       && [...listOf('rights_on_guest_list_and_log'), ...listOf('maintain_on_guest_list_and_log')].every((l) => l.endsWith(' | given by foundation_owner')));
     E(`0.8.2's grantor read finds exactly one public.request_change, the foundation's own doorway (${JSON.stringify(read082.request_change_in_public)})`,
       JSON.stringify(read082.request_change_in_public) === JSON.stringify(['text, text, jsonb | kind f | owned by foundation_owner | the owner of schema foundation']));
+    // Its last key: names in public that Postgres also uses. None here, and each kind of one is named with its owner.
+    const shared = await grantorRead([`create function public.lower(bigint) returns text language sql as $f$ select $1::text $f$`,
+      `create function public.scratch_same(json, json) returns boolean language sql as $f$ select true $f$`, `create operator public.= (leftarg = json, rightarg = json, function = public.scratch_same)`]);
+    E(`0.8.2's grantor read finds no name in public that Postgres also uses (${JSON.stringify(read082.names_shared_with_postgres)}); one of each kind is named, with its owner (${JSON.stringify(shared.names_shared_with_postgres ?? shared)})`,
+      JSON.stringify(read082.names_shared_with_postgres) === '[]' && JSON.stringify(shared.names_shared_with_postgres) === JSON.stringify(['function lower(bigint) | owned by postgres', 'operator =(json, json) | owned by postgres']));
+
+    // The other pasted queries of the 0.8.2 steps and the repair page, as the page has them, over stand-ins made here: step H's
+    // look at the five library rules, the daily job's receipt (I2, and again the next day), and the repair page's two looks.
+    await db.query('savepoint pasted');
+    try {
+      const rules = async (asks: string) => {
+        await db.query('savepoint rules');
+        await db.query('set local role vehiclecomparo_owner');
+        for (const [name, table, clause] of [['settings_insert', 'settings', 'for insert to authenticated with check'], ['settings_update', 'settings', 'for update to authenticated using'],
+          ['settings_delete', 'settings', 'for delete to authenticated using'], ['fields_update', 'fields', 'for update to authenticated using'], ['vehicles_archive', 'vehicles', 'for update to authenticated using']])
+          await db.query(`create policy ${name} on public.${table} ${clause} (${asks})`);
+        await db.query('reset role');
+        const got = await lastOf(pasted("-- Foundation 0.8.2, step H: VehicleComparo's five library rules."));
+        await db.query('rollback to savepoint rules');
+        return got.map((x) => `${x.policyname} ${x.asks_vehiclecomparo} ${x.still_asks_ostiarch}`).join(', ');
+      };
+      const five = (answer: string) => ['fields_update', 'settings_delete', 'settings_insert', 'settings_update', 'vehicles_archive'].map((n) => `${n} ${answer}`).join(', ');
+      const [after21, before21] = [await rules(`public.can('vehiclecomparo', 'manage_library')`), await rules('public.can_administer()')];
+      E(`step H's look at the five rules, as the page has it: true then false once they ask VehicleComparo (${after21}); the other way round before (${before21 === five('false true')})`, after21 === five('true false') && before21 === five('false true'));
+
+      const RECEIPT = '-- Foundation 0.8.2: when the keep-awake job last ran.';
+      const copies = docText.split(RECEIPT).slice(1).map((x) => x.split(/\n *```/)[0]);
+      await db.query(`create table ops.keepalive_receipt (only_row boolean primary key default true, last_ping timestamptz not null, pings bigint not null)`);
+      await db.query(`insert into ops.keepalive_receipt (last_ping, pings) values ('2026-12-23 15:30:00+00', 7)`);
+      await db.query('alter table ops.keepalive_receipt owner to vehiclecomparo_owner');
+      E(`the receipt look, as the page has it, twice and the same (${copies.length} copies)`, copies.length === 2 && copies[0] === copies[1]);
+      const receipt = (await lastOf(pasted(RECEIPT)))[0];
+      E(`the receipt look says the job's time in Pacific time, and how many runs (${JSON.stringify(receipt)})`, receipt?.last_run_pacific === 'Wed 23 Dec 2026 07:30:00' && Number(receipt?.runs_so_far) === 7);
+      await db.query('reset role');
+
+      const doorway = await lastOf(/`(set local search_path = ''; select oidvectortypes[^`]*)`/.exec(docText)?.[1] ?? '');
+      E(`the repair page's look at request_change, as the page has it: one row, the foundation's (${JSON.stringify(doorway)})`,
+        JSON.stringify(doorway) === JSON.stringify([{ args: 'text, text, jsonb', prokind: 'f', owner: 'foundation_owner' }]));
+      const STANDS_IN = '-- Foundation 0.8.2, the repair page: a function that stands in for json_agg.';
+      const noneThere = await lastOf(pasted(STANDS_IN));
+      await db.query(`create function public.json_agg(bigint) returns json language sql as $f$ select null::json $f$`);
+      const oneThere = await lastOf(pasted(STANDS_IN));
+      E(`the repair page's look at json_agg, as the page has it: no row, and one once it is there (${noneThere.length}, then ${JSON.stringify(oneThere)})`,
+        noneThere.length === 0 && oneThere.length === 1 && oneThere[0].args === 'bigint' && oneThere[0].owner === 'postgres');
+    } catch (e) { E(`the pasted queries of the 0.8.2 steps (${describeDbError(e)})`, false); }
+    finally { await db.query('rollback to savepoint pasted'); await db.query('reset role'); }
 
     // ── 0.8.2: foundation 0012 (the server's rights on the guest list), as live will run it: as foundation_deploy, the whole folder ──
     const p082 = await timed('0.8.2: foundation 0012 as foundation_deploy (npm run db:foundation)', () => asLogin('foundation_deploy', async () => {

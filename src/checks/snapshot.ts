@@ -70,11 +70,11 @@ const PROBES_WITHOUT_WORLD: Probe[] = [
     'set local role {role}', 'select email, name, role from public.members order by email']),
   // The rights themselves (a drifted ACL would show in the diff, not just as a refusal somewhere downstream).
   { name: 'the sign-in service may run foundation.hook_before_user_created', visitor: 'server',
-    sql: ['reset role', `select has_function_privilege('supabase_auth_admin', 'foundation.hook_before_user_created(jsonb)', 'execute') as may`] },
+    sql: ['reset role', `select pg_catalog.has_function_privilege('supabase_auth_admin', 'foundation.hook_before_user_created(jsonb)', 'execute') as may`] },
   { name: 'the sign-in service may run public.hook_before_user_created', visitor: 'server',
-    sql: ['reset role', `select has_function_privilege('supabase_auth_admin', 'public.hook_before_user_created(jsonb)', 'execute') as may`] },
+    sql: ['reset role', `select pg_catalog.has_function_privilege('supabase_auth_admin', 'public.hook_before_user_created(jsonb)', 'execute') as may`] },
   { name: 'signed-in visitors may run foundation.may_read_member', visitor: 'server',
-    sql: ['reset role', `select has_function_privilege('authenticated', 'foundation.may_read_member(text)', 'execute') as may`] },
+    sql: ['reset role', `select pg_catalog.has_function_privilege('authenticated', 'foundation.may_read_member(text)', 'execute') as may`] },
   ...eachAsOwner('foundation.add_former_guest()', ['select foundation.add_former_guest() is not null as made',
     'select count(*) filter (where email is null and left_at is not null) as former_guests from foundation.members']),
   ...eachAsOwner('foundation.add_former_guest(id)', `select id = '00000000-0000-4000-8000-00000000f0f0'::uuid as kept from foundation.add_former_guest('00000000-0000-4000-8000-00000000f0f0') as id`),
@@ -208,7 +208,7 @@ export async function snapshot(db: pg.Client, probes: Probe[], people: SnapshotP
   // Which optional functions exist, asked once (not once per probe).
   const optional = [...new Set(probes.flatMap((p) => (p.onlyIfExists ? [p.onlyIfExists] : [])))];
   const exists = new Set<string>(optional.length
-    ? (await db.query('select f, to_regprocedure(f) is not null as e from unnest($1::text[]) as f', [optional])).rows.filter((r: { e: boolean }) => r.e).map((r: { f: string }) => r.f)
+    ? (await db.query('select f, to_regprocedure(f) is not null as e from pg_catalog.unnest($1::text[]) as f', [optional])).rows.filter((r: { e: boolean }) => r.e).map((r: { f: string }) => r.f)
     : []);
   // A literal for the claims (the made-up addresses can't hold a quote, checked above; IDs are UUIDs).
   const literal = (v: string) => `'${v.replace(/'/g, "''")}'`;

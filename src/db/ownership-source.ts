@@ -32,7 +32,7 @@ export function ownershipFromRows(rows: AppRow[]): OwnershipMap {
 // Is the table there, and may this login read it? Looked up by name in the catalog, not by to_regclass, which answers
 // "none" for a schema the login can't enter (the same care the migration-safety check takes with the ledger).
 export async function appsTableState(db: Pick<pg.Client, 'query'>): Promise<'absent' | 'unreadable' | 'readable'> {
-  const r = (await db.query(`select count(*)::int as there, coalesce(bool_or(has_schema_privilege(n.oid, 'usage') and has_table_privilege(c.oid, 'select')), false) as readable
+  const r = (await db.query(`select count(*)::int as there, coalesce(bool_or(pg_catalog.has_schema_privilege(n.oid, 'usage') and pg_catalog.has_table_privilege(c.oid, 'select')), false) as readable
     from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'foundation' and c.relname = 'apps' and c.relkind = 'r'`)).rows[0];
   if (!r || Number(r.there) === 0) return 'absent';
   return r.readable === true ? 'readable' : 'unreadable';

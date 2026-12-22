@@ -2,6 +2,8 @@
 // rolls back; anything a check tries happens in a savepoint and is undone. Visitors are simulated the way the
 // apps already do it: switch to the API role and set made-up sign-in claims. Nothing found is ever an email
 // printed back — only counts and yes/no.
+// These run as master with the database's usual search path. So each of Postgres's own functions that takes any type, or is
+// asked with another type than the one it takes, is written with its schema (test/checks-own-functions.test.ts).
 import type pg from 'pg';
 import { type CheckResult, lineCollector } from './types';
 import { newerVersion } from '../version';
@@ -93,7 +95,7 @@ export async function checkFoundationIdentity(db: pg.Client, member: { userId: s
   // the list: it had that only through the server's rights (service_role), which 0012 takes away, and it no longer owns the
   // list after the handover. Before the handover the master still owns it, and runs these as itself (null: no step).
   // Stepping in gives no role any right.
-  const listOwner = await one(`select quote_ident(pg_get_userbyid(c.relowner)) as o, pg_get_userbyid(c.relowner) = current_user as mine
+  const listOwner = await one(`select pg_catalog.quote_ident(pg_get_userbyid(c.relowner)::pg_catalog.text) as o, pg_get_userbyid(c.relowner) = current_user as mine
     from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'foundation' and c.relname = 'members'`);
   const ownerRole = listOwner.o && !listOwner.mine ? (listOwner.o as string) : null;
 
@@ -113,7 +115,7 @@ export async function checkFoundationIdentity(db: pg.Client, member: { userId: s
   // 1b. Former guests (0.3.0): the member ID is the key, and a former guest has no email.
   if (!hasLeft) c.expect('the guest list knows former guests (none yet: run npm run db:foundation)', false);
   else {
-    const key = (await one(`select string_agg(a.attname, ',') as pk from pg_index i join pg_attribute a on a.attrelid = i.indrelid and a.attnum = any(i.indkey)
+    const key = (await one(`select pg_catalog.string_agg(a.attname, ',') as pk from pg_index i join pg_attribute a on a.attrelid = i.indrelid and a.attnum = any(i.indkey)
       where i.indrelid = 'foundation.members'::regclass and i.indisprimary`)).pk;
     c.expect(`the guest list's key is the member ID (${key ?? 'none'})`, key === 'id');
     // M8 (0.5.0): checked at its source. Counting former guests with an email could never fail while the database
@@ -141,8 +143,8 @@ export async function checkFoundationIdentity(db: pg.Client, member: { userId: s
     c.expect(`a member ID can't be changed (tried, and ${idMsg ? 'refused' : 'NOT refused'})`, /member ID can't be changed/.test(idMsg));
     // The dormant gamer name (0.5.0): nobody may read or write it yet, not even the server.
     const gamer = await one(`select to_regclass('foundation.member_gamer_names') is not null as present,
-      (select count(*) from unnest(array['anon', 'authenticated', 'service_role']) r, unnest(array['select', 'insert', 'update', 'delete']) p
-        where to_regclass('foundation.member_gamer_names') is not null and has_table_privilege(r, 'foundation.member_gamer_names', p)) as open`);
+      (select count(*) from pg_catalog.unnest(array['anon', 'authenticated', 'service_role']) r, pg_catalog.unnest(array['select', 'insert', 'update', 'delete']) p
+        where to_regclass('foundation.member_gamer_names') is not null and pg_catalog.has_table_privilege(r, 'foundation.member_gamer_names', p)) as open`);
     c.expect(`nobody can read or write gamer names yet: visitors, signed-in people and the server hold no rights (${gamer.present ? `${Number(gamer.open)} open` : 'table missing'})`,
       gamer.present === true && Number(gamer.open) === 0);
     // Who invited whom. From 0.4.0 the email stamp is gone and the member ID is the only record. Before that,
@@ -230,7 +232,7 @@ export async function checkFoundationIdentity(db: pg.Client, member: { userId: s
   // 5. Signed-out visitors can't even ask, and can't use schema foundation.
   const amm = await as(db, anon, 'select * from public.my_member()');
   const adir = await as(db, anon, 'select * from public.member_directory()');
-  const anonUsage = (await one("select has_schema_privilege('anon', 'foundation', 'usage') as ok")).ok;
+  const anonUsage = (await one("select pg_catalog.has_schema_privilege('anon', 'foundation', 'usage') as ok")).ok;
   // Refused means "permission denied" (42501). Any other error (a function that broke, say) is not a refusal.
   const refused = (r: Rows) => 'err' in r && r.err === '42501';
   c.expect('a signed-out visitor is refused by my_member() and the directory (permission denied), and has no use of schema foundation', refused(amm) && refused(adir) && anonUsage === false);
@@ -258,24 +260,24 @@ export async function checkFoundationIdentity(db: pg.Client, member: { userId: s
   const ALL = ['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER',
     ...((await one("select current_setting('server_version_num')::int >= 170000 as ok")).ok === true ? ['MAINTAIN'] : [])];
   if (installed && !newerVersion('0.8.2', installed)) {
-    const serverHas = (await db.query(`select p || ' on ' || t as h from unnest(array['foundation.members', 'public.members']) t, unnest($1::text[]) p
-      where has_table_privilege('service_role', t, p) or (p in ('SELECT', 'INSERT', 'UPDATE', 'REFERENCES') and has_any_column_privilege('service_role', t, p)) order by t, p`, [ALL])).rows.map((r) => `service_role ${r.h}`);
+    const serverHas = (await db.query(`select p || ' on ' || t as h from pg_catalog.unnest(array['foundation.members', 'public.members']) t, pg_catalog.unnest($1::text[]) p
+      where pg_catalog.has_table_privilege('service_role', t, p) or (p in ('SELECT', 'INSERT', 'UPDATE', 'REFERENCES') and pg_catalog.has_any_column_privilege('service_role', t, p)) order by t, p`, [ALL])).rows.map((r) => `service_role ${r.h}`);
     c.expect(`the server (service_role) holds no right on the guest list, table or view${serverHas.length ? ` (it holds: ${serverHas.join(', ')})` : ''}`, serverHas.length === 0);
   } else {
     const PRIVS = ['SELECT', 'INSERT', 'UPDATE', 'DELETE'];
-    const server = (await db.query(`select has_table_privilege('service_role', 'public.members', p) as ok from unnest($1::text[]) with ordinality u(p, i) order by i`, [PRIVS])).rows.map((r) => r.ok === true);
+    const server = (await db.query(`select pg_catalog.has_table_privilege('service_role', 'public.members', p) as ok from pg_catalog.unnest($1::text[]) with ordinality u(p, i) order by i`, [PRIVS])).rows.map((r) => r.ok === true);
     c.expect(`the server (service_role) may read and change the guest list through public.members (${PRIVS.filter((_, i) => server[i]).length}/4)`, server.every(Boolean));
   }
-  const anonHas = (await db.query(`select p from unnest($1::text[]) p
-    where has_table_privilege('anon', 'foundation.members', p) or has_table_privilege('anon', 'public.members', p)`, [ALL])).rows.map((r) => r.p);
+  const anonHas = (await db.query(`select p from pg_catalog.unnest($1::text[]) p
+    where pg_catalog.has_table_privilege('anon', 'foundation.members', p) or pg_catalog.has_table_privilege('anon', 'public.members', p)`, [ALL])).rows.map((r) => r.p);
   c.expect(`signed-out visitors hold no privilege on the guest list, table or view${anonHas.length ? `: they hold ${anonHas.join(', ')}` : ''}`, anonHas.length === 0);
   // 7c. From 0.7.0 (0008: the change path exists) the guest list changes only through request_change: signed-in people
   //     and visitors hold no right to add, change or remove a guest, on the table or the view, column rights included.
   //     Before 0008 the apps' own rules still decided, so there is nothing to judge.
   if ((await one("select to_regprocedure('foundation.request_change(text, text, jsonb)') is not null as ok")).ok === true) {
-    const side = (await db.query(`select r || ' ' || p || ' on ' || t as h from unnest(array['public', 'anon', 'authenticated']) r,
-        unnest(array['foundation.members', 'public.members']) t, unnest($1::text[]) p
-      where has_table_privilege(r, t, p) or (p in ('INSERT', 'UPDATE', 'REFERENCES') and has_any_column_privilege(r, t, p)) order by 1`, [ALL.filter((p) => p !== 'SELECT')])).rows.map((r) => r.h as string);
+    const side = (await db.query(`select r || ' ' || p || ' on ' || t as h from pg_catalog.unnest(array['public', 'anon', 'authenticated']) r,
+        pg_catalog.unnest(array['foundation.members', 'public.members']) t, pg_catalog.unnest($1::text[]) p
+      where pg_catalog.has_table_privilege(r, t, p) or (p in ('INSERT', 'UPDATE', 'REFERENCES') and pg_catalog.has_any_column_privilege(r, t, p)) order by 1`, [ALL.filter((p) => p !== 'SELECT')])).rows.map((r) => r.h as string);
     c.expect(`signed-in people and visitors may not add, change or remove guests directly: only request_change does${side.length ? ` (they hold: ${side.join(', ')})` : ''}`, side.length === 0);
   }
 
@@ -285,7 +287,7 @@ export async function checkFoundationIdentity(db: pg.Client, member: { userId: s
     // the function's owner role after (the master that runs the checks no longer owns it, and holds no right to run it).
     // Asking as the owner is faithful only while the function runs with its owner's rights whoever calls it
     // (security definer): so that is asserted on the same line, or "passes as owner, fails as the sign-in service" could hide.
-    const owner = (await one(`select quote_ident(pg_get_userbyid(p.proowner)) as o, pg_get_userbyid(p.proowner) = current_user as mine, p.prosecdef as definer from pg_proc p where p.oid = to_regprocedure($1)`, [`${fn}(jsonb)`]));
+    const owner = (await one(`select pg_catalog.quote_ident(pg_get_userbyid(p.proowner)::pg_catalog.text) as o, pg_get_userbyid(p.proowner) = current_user as mine, p.prosecdef as definer from pg_proc p where p.oid = to_regprocedure($1)`, [`${fn}(jsonb)`]));
     const asOwner: Visitor | null = owner.o && !owner.mine ? { role: owner.o as string, claims: {} } : null;
     const ask = async (e: string) => rowsOf(await as(db, asOwner, `select ${fn}($1::jsonb) as v`, [JSON.stringify({ user: { email: e } })]))?.[0]?.v as Record<string, any> | undefined;
     const guest = await ask(email), out = await ask('stranger@example.com');
@@ -293,21 +295,21 @@ export async function checkFoundationIdentity(db: pg.Client, member: { userId: s
       owner.definer === true && JSON.stringify(guest) === '{}' && out?.error?.http_code === 403 && /guest list/i.test(out?.error?.message ?? ''));
   }
   // SUNSET(leaving-supabase): probes supabase_auth_admin, Supabase's sign-in service account (register entry 7).
-  const auth = await one(`select has_schema_privilege('supabase_auth_admin', 'foundation', 'usage') as u,
-    has_table_privilege('supabase_auth_admin', 'foundation.members', 'select') as s,
-    has_function_privilege('supabase_auth_admin', 'foundation.hook_before_user_created(jsonb)', 'execute') as x,
+  const auth = await one(`select pg_catalog.has_schema_privilege('supabase_auth_admin', 'foundation', 'usage') as u,
+    pg_catalog.has_table_privilege('supabase_auth_admin', 'foundation.members', 'select') as s,
+    pg_catalog.has_function_privilege('supabase_auth_admin', 'foundation.hook_before_user_created(jsonb)', 'execute') as x,
     case when to_regprocedure('public.hook_before_user_created(jsonb)') is null then true
-         else has_function_privilege('supabase_auth_admin', to_regprocedure('public.hook_before_user_created(jsonb)'), 'execute') end as p`);
+         else pg_catalog.has_function_privilege('supabase_auth_admin', to_regprocedure('public.hook_before_user_created(jsonb)'), 'execute') end as p`);
   c.expect(`the sign-in system may run the foundation bouncer and the public one (usage, read the list, execute, public hook's execute: ${auth.p === true ? 'yes' : 'NO'})`, auth.u === true && auth.s === true && auth.x === true && auth.p === true);
 
   // 9. Nothing else in foundation is open to visitors: no privilege of any kind.
   const openTables = dbIsNewer ? [] : (await db.query(`select distinct c.relname from pg_class c join pg_namespace n on n.oid = c.relnamespace
-    cross join unnest($1::text[]) p
+    cross join pg_catalog.unnest($1::text[]) p
     where n.nspname = 'foundation' and c.relkind in ('r', 'v', 'm', 'p') and c.relname <> 'members'
-      and (has_table_privilege('authenticated', c.oid, p) or has_table_privilege('anon', c.oid, p))`, [ALL])).rows.map((r) => r.relname);
+      and (pg_catalog.has_table_privilege('authenticated', c.oid, p) or pg_catalog.has_table_privilege('anon', c.oid, p))`, [ALL])).rows.map((r) => r.relname);
   const openFns = (await db.query(`select p.proname from pg_proc p join pg_namespace n on n.oid = p.pronamespace
     where n.nspname = 'foundation' and p.prosecdef
-      and (has_function_privilege('anon', p.oid, 'execute') or has_function_privilege('authenticated', p.oid, 'execute'))`)).rows.map((r) => r.proname);
+      and (pg_catalog.has_function_privilege('anon', p.oid, 'execute') or pg_catalog.has_function_privilege('authenticated', p.oid, 'execute'))`)).rows.map((r) => r.proname);
   const others = Number((await one(`select count(*) as n from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'foundation' and c.relkind in ('r', 'v', 'm', 'p') and c.relname <> 'members'`)).n);
   c.expect(dbIsNewer
     ? `nothing else in foundation is open to visitors: not judged here (the database's foundation ${installed} is newer than this app's ${opts.appVersion}; the newer app's preflight checks it)`
@@ -315,7 +317,7 @@ export async function checkFoundationIdentity(db: pg.Client, member: { userId: s
   // Only functions that run with their OWNER's rights (security definer) can give a visitor more than they have.
   // One exception, for signed-in people only: may_read_member, the guest list's read rule (a rule on the list
   // can't look the caller up on the list itself). It answers only whether the caller may see a row.
-  const ruleForAnon = (await one(`select coalesce(has_function_privilege('anon', to_regprocedure('foundation.may_read_member(text)'), 'execute'), false) as ok`)).ok === true;
+  const ruleForAnon = (await one(`select coalesce(pg_catalog.has_function_privilege('anon', to_regprocedure('foundation.may_read_member(text)'), 'execute'), false) as ok`)).ok === true;
   const open = openFns.filter((f) => !(f === 'may_read_member' && !ruleForAnon));
   c.expect(`no foundation function with its owner's rights runs for visitors directly, except the guest list's read rule for signed-in people${open.length ? `: open: ${open.join(', ')}` : ''}`, open.length === 0);
 
@@ -349,28 +351,28 @@ export async function checkFoundationIdentity(db: pg.Client, member: { userId: s
 //   rules and views            pg_get_ruledef (a view is its _RETURN rule)
 // Names spelled out in full, schema included, whatever the session's search path (a regprocedure or regclass drops the
 // schema when it is on the path): public.request_change(text, text, text).
-const FUNCTION_NAME = `format('%I.%I(%s)', n.nspname, p.proname, oidvectortypes(p.proargtypes))`;
+const FUNCTION_NAME = `pg_catalog.format('%I.%I(%s)', n.nspname, p.proname, oidvectortypes(p.proargtypes))`;
 const APP_ROLES_SQL = `select a.id, r.oid as role, r.rolname from foundation.apps a
-  cross join lateral unnest(array[a.id || '_owner', a.id || '_deploy']) n(name) join pg_roles r on r.rolname = n.name
+  cross join lateral pg_catalog.unnest(array[a.id || '_owner', a.id || '_deploy']) n(name) join pg_roles r on r.rolname = n.name
   where a.id <> 'foundation'`;
 const APP_CODE_SQL = `with app as (${APP_ROLES_SQL}),
-rel as (select c.oid, c.relkind, format('%I.%I', n.nspname, c.relname) as name from pg_class c join pg_namespace n on n.oid = c.relnamespace
+rel as (select c.oid, c.relkind, pg_catalog.format('%I.%I', n.nspname, c.relname) as name from pg_class c join pg_namespace n on n.oid = c.relnamespace
   where c.relowner in (select role from app))
 select kind, name, text from (
   select case p.prokind when 'p' then 'procedure' else 'function' end as kind, ${FUNCTION_NAME} as name, pg_get_functiondef(p.oid) as text
     from pg_proc p join pg_namespace n on n.oid = p.pronamespace where p.proowner in (select role from app) and p.prokind <> 'a'
-  union all select 'trigger', format('%I on %s', t.tgname, rel.name), pg_get_triggerdef(t.oid) from pg_trigger t join rel on rel.oid = t.tgrelid where not t.tgisinternal
+  union all select 'trigger', pg_catalog.format('%I on %s', t.tgname, rel.name), pg_get_triggerdef(t.oid) from pg_trigger t join rel on rel.oid = t.tgrelid where not t.tgisinternal
   union all select 'partition key', rel.name, pg_get_partkeydef(rel.oid) from rel where rel.relkind = 'p'
-  union all select 'policy', format('%I on %s', pol.polname, rel.name), concat_ws(' ', pg_get_expr(pol.polqual, pol.polrelid), pg_get_expr(pol.polwithcheck, pol.polrelid))
+  union all select 'policy', pg_catalog.format('%I on %s', pol.polname, rel.name), pg_catalog.concat_ws(' ', pg_get_expr(pol.polqual, pol.polrelid), pg_get_expr(pol.polwithcheck, pol.polrelid))
     from pg_policy pol join rel on rel.oid = pol.polrelid
-  union all select case when a.attgenerated <> '' then 'generated column' else 'default' end, format('%s.%I', rel.name, a.attname), pg_get_expr(d.adbin, d.adrelid)
+  union all select case when a.attgenerated <> '' then 'generated column' else 'default' end, pg_catalog.format('%s.%I', rel.name, a.attname), pg_get_expr(d.adbin, d.adrelid)
     from pg_attrdef d join rel on rel.oid = d.adrelid join pg_attribute a on a.attrelid = d.adrelid and a.attnum = d.adnum
-  union all select 'constraint', format('%I on %s', con.conname, rel.name), pg_get_constraintdef(con.oid) from pg_constraint con join rel on rel.oid = con.conrelid
-  union all select 'domain', format('%I.%I', n.nspname, ty.typname), concat_ws(' ', pg_get_expr(ty.typdefaultbin, 0),
-      (select string_agg(pg_get_constraintdef(con.oid), ' ') from pg_constraint con where con.contypid = ty.oid))
+  union all select 'constraint', pg_catalog.format('%I on %s', con.conname, rel.name), pg_get_constraintdef(con.oid) from pg_constraint con join rel on rel.oid = con.conrelid
+  union all select 'domain', pg_catalog.format('%I.%I', n.nspname, ty.typname), pg_catalog.concat_ws(' ', pg_get_expr(ty.typdefaultbin, 0),
+      (select pg_catalog.string_agg(pg_get_constraintdef(con.oid), ' ') from pg_constraint con where con.contypid = ty.oid))
     from pg_type ty join pg_namespace n on n.oid = ty.typnamespace where ty.typtype = 'd' and ty.typowner in (select role from app)
-  union all select 'index', format('%I on %s', ic.relname, rel.name), pg_get_indexdef(i.indexrelid) from pg_index i join rel on rel.oid = i.indrelid join pg_class ic on ic.oid = i.indexrelid
-  union all select case when rw.rulename = '_RETURN' then 'view' else 'rule' end, case when rw.rulename = '_RETURN' then rel.name else format('%I on %s', rw.rulename, rel.name) end,
+  union all select 'index', pg_catalog.format('%I on %s', ic.relname, rel.name), pg_get_indexdef(i.indexrelid) from pg_index i join rel on rel.oid = i.indrelid join pg_class ic on ic.oid = i.indexrelid
+  union all select case when rw.rulename = '_RETURN' then 'view' else 'rule' end, case when rw.rulename = '_RETURN' then rel.name else pg_catalog.format('%I on %s', rw.rulename, rel.name) end,
       pg_get_ruledef(rw.oid) from pg_rewrite rw join rel on rel.oid = rw.ev_class
 ) x where text is not null order by kind, name`;
 

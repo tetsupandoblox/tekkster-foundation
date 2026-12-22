@@ -18,12 +18,12 @@ export type FoundationRead<T> = { ok: true; value: T; via: 'direct' | 'stepped-i
 
 // May this login read these foundation tables and run these foundation functions, as it is?
 async function readable(db: pg.Client, tables: string[], functions: string[]): Promise<boolean> {
-  const t = (await db.query(`select count(*)::int as there, coalesce(bool_and(has_schema_privilege(n.oid, 'usage') and has_table_privilege(c.oid, 'select')), false) as readable
+  const t = (await db.query(`select count(*)::int as there, coalesce(bool_and(pg_catalog.has_schema_privilege(n.oid, 'usage') and pg_catalog.has_table_privilege(c.oid, 'select')), false) as readable
     from pg_class c join pg_namespace n on n.oid = c.relnamespace
     where n.nspname = 'foundation' and c.relname = any($1::text[]) and c.relkind = 'r'`, [tables])).rows[0];
   if (Number(t?.there) !== tables.length || t.readable !== true) return false;
   if (!functions.length) return true;
-  const f = (await db.query(`select count(*)::int as there, coalesce(bool_and(has_function_privilege(p.oid, 'execute')), false) as runnable
+  const f = (await db.query(`select count(*)::int as there, coalesce(bool_and(pg_catalog.has_function_privilege(p.oid, 'execute')), false) as runnable
     from pg_proc p join pg_namespace n on n.oid = p.pronamespace
     where n.nspname = 'foundation' and p.proname = any($1::text[])`, [functions])).rows[0];
   return Number(f?.there) === functions.length && f.runnable === true;

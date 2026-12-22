@@ -31,6 +31,9 @@
 // the look and the write. The real fix is R4.1: run the checks under a login that is not master.
 // Not judged either: what a reached function itself calls. A security definer function runs as its owner, so its
 // callees do too; an ordinary one is refused before its callees matter.
+// Nor a function or operator in public that shares its name with one of Postgres's own, reached by SQL that names it without
+// a schema: no table links to it. This look and the checks write Postgres's own functions with their schema, and the
+// release steps look for such a name first (docs/database.md, 0.8.2, step C). The suites' worlds and probes: R4.1, as above.
 import type pg from 'pg';
 import { OWNERSHIP } from '../../db/roles/ownership';
 import { loadOwnership } from '../db/ownership-source';
@@ -191,7 +194,7 @@ op_name as (
 -- The built-ins refused wherever an app table reaches them ($7, BUILTINS_THAT_RUN_TEXT below). Postgres records no
 -- pg_depend link to its own built-in (pinned) functions, so these are found by their oid in each link's stored tree.
 risky_builtin as (
-  select f.oid from unnest($7::text[]) b(sig)
+  select f.oid from pg_catalog.unnest($7::text[]) b(sig)
   cross join lateral (select pg_catalog.to_regprocedure(b.sig)::pg_catalog.oid as oid) f where f.oid is not null
 ),
 not_extension(classid, objid) as (select e.classid, e.objid from pg_catalog.pg_depend e where e.deptype = 'e'),

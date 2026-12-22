@@ -1013,6 +1013,24 @@ async function main() {
         expect(`sabotage caught: without its step into the owner, only the line "${t.line.source.replace(/\\/g, '')}" goes red (${sReds.length} red: ${sReds.map((l) => l.slice(0, 120)).join(' | ') || 'none'})`,
           sReds.length === 1 && t.line.test(sReds[0]));
       }
+      // Names in public that Postgres also uses are never run by the check: it writes each such call with its schema. The three
+      // here leave a mark when they run (a sequence: its count outlives a rollback). Then each call is asked without its schema.
+      await db.query('create sequence public.scratch_mark');
+      await db.query('grant usage on sequence public.scratch_mark to public');
+      const mark = `pg_catalog.nextval('public.scratch_mark') > 0`;
+      await db.query(`create function public.quote_ident(name) returns text language sql as $f$ select pg_catalog.quote_ident($1::text) where ${mark} $f$`);
+      await db.query(`create function public.format(text, name, name) returns text language sql as $f$ select pg_catalog.format($1, $2, $3) where ${mark} $f$`);
+      await db.query(`create function public.unnest(text[]) returns setof text language sql as $f$ select u from pg_catalog.unnest($1) u where ${mark} $f$`);
+      const marked = async () => { const m = (await db.query('select last_value, is_called from public.scratch_mark')).rows[0]; return m.is_called ? Number(m.last_value) : 0; };
+      const beside = await checkFoundationIdentity(db, { userId, email: OWNER }, { appVersion: VERSION });
+      const ranOwn = await marked();
+      expect(`the identity check is green beside quote_ident, format and unnest in public, and runs none of them (${ranOwn} time(s))`, beside.ok && ranOwn === 0);
+      for (const [name, from, to] of [['quote_ident', /pg_catalog\.quote_ident\((pg_get_userbyid\([\w.]+\))::pg_catalog\.text\)/g, 'quote_ident($1)'], ['format', /pg_catalog\.format\(/g, 'format('], ['unnest', /pg_catalog\.unnest\(/g, 'unnest(']] as const) {
+        const before = await marked();
+        const bare = new Proxy(db, { get: (t, p) => (p === 'query' ? (sql: string, params?: unknown[]) => db.query(sql.replace(from, to), params) : Reflect.get(t, p, t)) }) as typeof db;
+        await checkFoundationIdentity(bare, { userId, email: OWNER }, { appVersion: VERSION });
+        expect(`sabotage caught: with ${name} asked without its schema, the one in public runs (${(await marked()) - before} time(s))`, (await marked()) > before);
+      }
     } catch (e) {
       expect(`the identity check after 0012 and the handover (${(e as Error).message})`, false);
     } finally { await db.query('rollback to savepoint handedover'); }

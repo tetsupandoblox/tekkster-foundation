@@ -75,7 +75,7 @@ export async function checkMigrationSafety(db: pg.Client, map: OwnershipMap, opt
   // to read it must get a red line, never a thrown error that stops the check (a failed query would also poison the
   // surrounding transaction). So the right is asked about first, from the catalog.
   // (looked up by name in the catalog, not by to_regclass, which answers "none" for a schema the login can't enter)
-  const ledgerReadable = (await rows(`select coalesce(bool_or(has_schema_privilege(n.oid, 'usage') and has_table_privilege(c.oid, 'select')), true) as ok
+  const ledgerReadable = (await rows(`select coalesce(bool_or(pg_catalog.has_schema_privilege(n.oid, 'usage') and pg_catalog.has_table_privilege(c.oid, 'select')), true) as ok
     from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = split_part($1, '.', 1) and c.relname = split_part($1, '.', 2)`, [led]))[0].ok === true;
   const ledgerHas = async (file: string) => ledgerReadable && (await rows(`select to_regclass($1) is not null as there`, [led]))[0].there === true
     && (await rows(`select 1 from ${led} where filename = $1`, [file])).length > 0;
@@ -232,7 +232,7 @@ export async function checkMigrationSafety(db: pg.Client, map: OwnershipMap, opt
   const defaultsBad: string[] = [];
   for (const o of owners) {
     const d = await rows(`select d.defaclnamespace = 0 as global, coalesce(n.nspname, '') as schema,
-        (select string_agg(coalesce(g.rolname, 'PUBLIC'), ', ') from aclexplode(d.defaclacl) x left join pg_roles g on g.oid = x.grantee
+        (select pg_catalog.string_agg(coalesce(g.rolname, 'PUBLIC'), ', ') from aclexplode(d.defaclacl) x left join pg_roles g on g.oid = x.grantee
           where x.grantee <> d.defaclrole and (x.grantee = 0 or g.rolname = any($2))) as open_to
       from pg_default_acl d left join pg_namespace n on n.oid = d.defaclnamespace
       where d.defaclrole = (select oid from pg_roles where rolname = $1) and d.defaclobjtype = 'f'`, [`${o}_owner`, PUBLIC_ROLES]);
@@ -245,20 +245,20 @@ export async function checkMigrationSafety(db: pg.Client, map: OwnershipMap, opt
   // SUNSET(leaving-supabase): probes supabase_auth_admin, Supabase's sign-in service account (register entry 7).
   // 6. The sign-up hook's grant to Supabase's sign-in service survived the handover (Postgres keeps grants through
   // an owner change; this confirms it). Same three rights the identity check reads, plus the public hook if it exists.
-  const hook = (await rows(`select has_schema_privilege('supabase_auth_admin', 'foundation', 'usage') as u,
-      has_table_privilege('supabase_auth_admin', 'foundation.members', 'select') as s,
-      has_function_privilege('supabase_auth_admin', to_regprocedure('foundation.hook_before_user_created(jsonb)'), 'execute') as x,
+  const hook = (await rows(`select pg_catalog.has_schema_privilege('supabase_auth_admin', 'foundation', 'usage') as u,
+      pg_catalog.has_table_privilege('supabase_auth_admin', 'foundation.members', 'select') as s,
+      pg_catalog.has_function_privilege('supabase_auth_admin', to_regprocedure('foundation.hook_before_user_created(jsonb)'), 'execute') as x,
       case when to_regprocedure('public.hook_before_user_created(jsonb)') is null then true
-           else has_function_privilege('supabase_auth_admin', to_regprocedure('public.hook_before_user_created(jsonb)'), 'execute') end as p`))[0];
+           else pg_catalog.has_function_privilege('supabase_auth_admin', to_regprocedure('public.hook_before_user_created(jsonb)'), 'execute') end as p`))[0];
   c.expect(`the sign-up hook may still run for Supabase's sign-in service (schema ${hook.u === true ? 'yes' : 'NO'}, guest list ${hook.s === true ? 'yes' : 'NO'}, hook ${hook.x === true ? 'yes' : 'NO'}, public hook ${hook.p === true ? 'yes' : 'NO'})`,
     hook.u === true && hook.s === true && hook.x === true && hook.p === true);
 
   // 7. foundation_signin: master's, and its two functions run only by foundation_owner.
   const sch = await rows(`select pg_get_userbyid(nspowner) as owner from pg_namespace where nspname = 'foundation_signin'`);
   const fns = await rows(`select p.proname, pg_get_userbyid(p.proowner) as owner, p.proacl is not null as has_acl,
-      (select coalesce(string_agg(coalesce(g.rolname, 'PUBLIC'), ', '), '') from aclexplode(coalesce(p.proacl, '{}')) x left join pg_roles g on g.oid = x.grantee
+      (select coalesce(pg_catalog.string_agg(coalesce(g.rolname, 'PUBLIC'), ', '), '') from aclexplode(coalesce(p.proacl, '{}')) x left join pg_roles g on g.oid = x.grantee
         where x.grantee <> p.proowner and g.rolname is distinct from 'foundation_owner') as others,
-      has_function_privilege('foundation_owner', p.oid, 'execute') as foundation_runs
+      pg_catalog.has_function_privilege('foundation_owner', p.oid, 'execute') as foundation_runs
     from pg_proc p where p.pronamespace = to_regnamespace('foundation_signin')`);
   const chokeBad = [
     ...(sch[0]?.owner === 'postgres' ? [] : [`schema owned by ${sch[0]?.owner ?? 'nobody'}`]),
