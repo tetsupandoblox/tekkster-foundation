@@ -1035,8 +1035,8 @@ A `0` means the setting is missing or empty. Any answer but `1`: stop and tell B
 | 0 | Rehearse on scratch | the foundation's 0.8.2 worktree |
 | A | Bring in `main`, then check the release | the foundation's 0.8.2 worktree |
 | B | Find live's Postgres log (your own check) | the Supabase dashboard |
-| C | The grantor read, and a look at `public` (look only) | the Supabase SQL editor |
-| C2 | Two rights are taken back | the Supabase SQL editor |
+| C | The grantor read, a look at `public`, and Supabase's add-on setting (look only) | the Supabase SQL editor |
+| C2 | Two rights are taken back, then one fresh sign-in | the Supabase SQL editor, then the browser |
 | D | Apply 0012, as the foundation's own login | `~/tetsuapps/VehicleComparo` |
 | K1 | One real change in the Ostiarch that is live now, and its Log line. **Never stop between D and K1** | the browser |
 | D2 | VehicleComparo's older deployments are closed to visitors | Vercel, the browser |
@@ -1061,7 +1061,7 @@ A `0` means the setting is missing or empty. Any answer but `1`: stop and tell B
 **If K1 is refused,** go to "If every change in Ostiarch is refused (0.8.2)". The repair for that is ready, and it comes before D2 and E: nothing is published first. Then VehicleComparo is shelved another night, so that one night never carries both.
 
 **Where you may stop:**
-- **After C2, before D,** you can stop for the night. Both sites work as before, and nothing is half done. Only don't run Palimpath's preflight until F: it would be red on its bridges line. Next time, start with step C again. Its `create_on_public` then no longer names `vehiclecomparo_owner`, and its `temporary_objects` has no `PUBLIC` line. Then go on to D.
+- **After C2, before D,** you can stop for the night, once C2's sign-in worked. Both sites work as before, and nothing is half done. Only don't run Palimpath's preflight until F: it would be red on its bridges line. Next time, start with step C again. Its `create_on_public` then no longer names `vehiclecomparo_owner`, and its `temporary_objects` has no `PUBLIC` line. Then go on to D.
 - ⛔ **Never between D and K1.** They are one step in two parts.
 - **After K1, or any step after it up to K,** you can stop for the night. VehicleComparo is still up, and its job still runs.
 - **After L2,** VehicleComparo is up, but new sign-ins there don't work. Go on to L3, or put back the Supabase values you wrote down in L2.
@@ -1128,7 +1128,7 @@ In the Supabase dashboard: your project → **Logs** → **Postgres**. Find any 
 
 ### C. The grantor read (look only)
 
-Paste this into the Supabase SQL editor and run it:
+Two queries, one after the other. Both only read. Paste the first into the Supabase SQL editor and run it:
 
 ```sql
 -- Foundation 0.8.2, the grantor read. Look-only: it reads the catalog and writes nothing.
@@ -1201,6 +1201,18 @@ select jsonb_pretty(jsonb_build_object(
 - **`create_on_extensions`:** only the master account and Supabase's own roles. Scratch shows `dashboard_user`, `postgres` and `postgres (owner)`. A name starting with `supabase_` is Supabase's too. **`PUBLIC`, `anon`, `authenticated`, `service_role`, or any name ending in `_owner` or `_deploy`: stop before step D, and tell Boswell.**
 - **`names_shared_in_extensions`:** `[]` (empty). What belongs to an installed add-on isn't listed. Any line at all: stop, and tell Boswell the line.
 - **`temporary_objects`:** before C2, one line starts with `PUBLIC`, and every line ends `given by postgres`. Scratch shows `PUBLIC`, `postgres` and `dashboard_user`. **If the `PUBLIC` line names another giver, stop before C2 and tell Boswell:** C2 couldn't take that right back.
+
+**Then the second query.** It asks whether Supabase lets one of our apps' logins install add-ons in the live database:
+
+```sql
+-- Foundation 0.8.2, step C's second query: who may install add-ons. Read only.
+select current_setting('supautils.privileged_role', true) as may_install_add_ons,
+       (select bool_or(pg_catalog.pg_has_role(r.oid, to_regrole(nullif(current_setting('supautils.privileged_role', true), '')), 'MEMBER'))
+          from pg_catalog.pg_roles r where r.rolname ~ '_(owner|deploy)$' and r.rolname !~ '^pg_') as our_logins_may;
+```
+
+*What to look for:* one row. `may_install_add_ons` is `supabase_privileged_role`, and `our_logins_may` is `false`. Scratch gives the same answer, and there Supabase refuses our logins.
+*Any other answer, or an empty one:* stop, and tell Boswell.
 *Undo:* none needed. Nothing changes.
 
 ### C2. Take two rights back
@@ -1223,7 +1235,7 @@ select pg_catalog.has_schema_privilege('vehiclecomparo_owner', 'public', 'CREATE
 - **The first right:** everyone's right to make temporary objects (tables, types and functions that last for one connection). No site, migration, backup or daily job makes any.
 - **The second right:** VehicleComparo's owner role's right to make things in the schema `public`. It needed that to move in. Its tables stay its own, and it reads and changes them as before. Its next migration, 0021 (step H), and 0021's undo only change rules on tables that are there already.
 - **Who still can, and why that is right:** in `public`, the foundation (its doorways live there) and the master account. Temporary objects: the master account, and Supabase's own `dashboard_user`, which nobody logs in as.
-- **Add-ons are Supabase's to allow.** On scratch, Supabase refuses an app's login any add-on in `public` (tried with a real login, 22 December 2026). On 10 December it still allowed them. Live's own setting hasn't been read. Either way, the preflight's extensions line goes red and names any add-on that was added.
+- **Add-ons are Supabase's to allow.** On scratch, Supabase refuses an app's login any add-on in `public` (tried with a real login, 22 December 2026). On 10 December it still allowed them. Step C's second query asks live. Either way, the preflight's extensions line goes red and names any add-on that was added.
 
 *What to look for:* one row, and all three columns say `false`.
 *If a column says `true`:* the right is still there, because someone else gave it. **Stop before step D, and tell Boswell which column.**
@@ -1238,8 +1250,13 @@ select count(*) as temporary_types from pg_catalog.pg_type t
 ```
 
 *What to look for:* `0`. (Every temporary table and view has a type of its own, so this counts them too.)
-**And run step C's query once more.** `names_shared_with_postgres` and `names_shared_in_extensions` are still `[]`.
+**And run step C's first query once more.** `names_shared_with_postgres` and `names_shared_in_extensions` are still `[]`.
 *If one of the three is different:* stop before step D, and tell Boswell.
+
+**Then sign in fresh, once.** Close every private window. Open a new one, go to `https://palimpath.tekkster.works` and sign in with Google.
+*Why:* Supabase's own services, sign-in among them, lose the right to make temporary objects too.
+*What to look for:* you are signed in, and Palimpath opens as usual.
+*If it doesn't work:* run C2's undo, just below, and tell Boswell. Don't go on to D.
 
 *Why now, before D:* from 0012 on, the preflight's checks expect both rights to be gone. And nothing is public yet.
 *Undo,* **with your go.** The exact two rights, given back:
@@ -1256,7 +1273,7 @@ With 0012 on, a preflight on `#v0.8.2` is red after this undo, until C2 is done 
 
 ### D. Apply 0012, as the foundation's own login
 
-Only once C2's read-back said `false` three times, and its second look was clean. First see which commit is about to be applied. This only reads:
+Only once C2's read-back said `false` three times, its second look was clean, and the fresh sign-in worked. First see which commit is about to be applied. This only reads:
 
 ```
 ! git -C ~/tetsuapps/tekkster-foundation-0.8.2 log --oneline -1 security-0.8.2
@@ -1387,7 +1404,7 @@ Then Palimpath's own tests, before its preflight. They run on this laptop only a
 
 ### G. Palimpath's preflight, all green
 
-**First, look at `public` once more.** The preflight runs as the master account. So paste step C's query into the SQL editor again, just before it. It only reads.
+**First, look at `public` once more.** The preflight runs as the master account. So paste step C's first query into the SQL editor again, just before it. It only reads.
 *What to look for:*
 - **`names_shared_with_postgres` and `names_shared_in_extensions`** are both `[]`. Anything else: stop, don't run the preflight, and tell Boswell the line.
 - **Three keys are shorter than in step C, and that is right.** `rights_on_guest_list_and_log`: 0012 took the server's rights away. `create_on_public`: `vehiclecomparo_owner` is gone. `temporary_objects`: the `PUBLIC` line is gone. If one of the last two still has that name, C2 wasn't done: do it now, then look again.
