@@ -81,11 +81,11 @@ export async function guestList11b(db: pg.Client, expect: Expect, ctx: { ownerSu
       leftovers === 3 && (await one(`select has_table_privilege('authenticated', 'foundation.members', 'insert,update,delete') as ok`)).ok === true);
     // The server's rights, read from each object's own list: exactly live's four, on the table and the view, each given by that
     // object's owner (whoever owns it at this point of the suite), so the owner's own run of 0012 can take them back.
-    const serverAcl = (await db.query(`select c.oid::regclass::text || ': ' || string_agg(a.privilege_type, ',' order by a.privilege_type)
+    const serverAcl = (await db.query(`select c.relnamespace::regnamespace::text || '.' || c.relname || ': ' || string_agg(a.privilege_type, ',' order by a.privilege_type)
           || case when bool_and(a.grantor = c.relowner) then '' else ' (given by someone else)' end as l
         from pg_class c cross join lateral aclexplode(c.relacl) a
        where c.oid = any (array['foundation.members', 'public.members']::regclass[]) and a.grantee = 'service_role'::regrole
-       group by c.oid order by 1`)).rows.map((r) => r.l as string);
+       group by c.oid, c.relnamespace, c.relname order by 1`)).rows.map((r) => r.l as string);
     const want = ['foundation.members', 'public.members'].map((t) => `${t}: ${LIVE_SERVER_RIGHTS.join(',')}`);
     E(`as live, the server (service_role) holds exactly select, insert, update and delete on the table and the view, each given by its owner (${serverAcl.join('; ') || 'none'})`,
       serverAcl.join('|') === want.join('|'));
