@@ -9,6 +9,9 @@ import { readText } from './files';
 
 // Reserved names (RFC 2606): .invalid and .example can never be a real person's address.
 const ALLOWED_EMAIL_DOMAINS = ['users.noreply.github.com', 'example.com', 'anthropic.com', 'invalid', 'example'];
+// Role addresses that are ours and public on purpose, each named in full (the owner's decision, 21 Dec 2026). The whole address
+// must match, ignoring capitals: any other address on the same domain is still caught. A commit is never signed with one.
+const ROLE_ADDRESSES = ['notices@tekkster.works'];
 const EMAIL = /[A-Za-z0-9._%+-]+@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,})/g;
 // Assembled from parts so this file never matches itself.
 // Supabase secret keys, sign-in tokens (JWTs), private keys, Anthropic API keys, GitHub tokens.
@@ -26,7 +29,7 @@ export function isAllowedEmail(address: string): boolean {
 }
 
 export function personalEmailsIn(line: string): string[] {
-  return [...line.matchAll(EMAIL)].map((m) => m[0]).filter((e) => !isAllowedEmail(e));
+  return [...line.matchAll(EMAIL)].map((m) => m[0]).filter((e) => !isAllowedEmail(e) && !ROLE_ADDRESSES.includes(e.toLowerCase()));
 }
 
 export function hasSecret(line: string): boolean {

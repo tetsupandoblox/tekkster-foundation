@@ -73,6 +73,18 @@ for (const [name, files] of Object.entries(leaks))
     const out = r.lines.join('\n');
     assert.ok(!out.includes(fakeEmail) && !out.includes(fakeJwt) && !/zorblax/i.test(out), out);
   });
+// One named role address is ours and public on purpose; the rest of its domain is still caught (owner's decision, 21 Dec 2026).
+const role = 'notices' + '@' + 'tekkster.works';
+test('personal: the named role address passes, in any capitals', () => {
+  const r = personal({ '.private-words': words, 'a.md': `mail ${role} or ${role.toUpperCase()}, or <${role}>.` });
+  assert.ok(r.ok, r.lines.join('\n'));
+});
+for (const near of ['someone' + '@' + 'tekkster.works', 'x' + role, 'x.' + role, 'x+' + role, role + '.example.net', role + '.zorbmail.test', 'notices' + '@' + 'mail.tekkster.works', 'notices' + '@' + 'zorbmail.test'])
+  test(`personal: an address that only looks like the role address is caught (${near.replace('@', ' at ')})`, () => {
+    const r = personal({ '.private-words': words, 'a.md': `mail ${near} today` });
+    assert.equal(r.lines.filter((l) => l.startsWith('❌')).length, 1, r.lines.join('\n'));
+    assert.ok(!r.lines.join('\n').includes(near));
+  });
 test('personal: a missing .private-words list is itself a ❌', () => {
   const r = personal({ 'a.md': 'hello' });
   assert.ok(!r.ok);

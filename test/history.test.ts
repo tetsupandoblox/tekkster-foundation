@@ -91,3 +91,14 @@ test('history: a no-reply co-author line in a message is fine', () => {
   const r = run(repo([{ files: { 'a.md': 'hi' }, message: 'feat: x\n\nCo-Authored-By: Claude <' + 'noreply' + '@' + 'anthropic.com>' }]));
   assert.equal(r.ok, true, r.lines.join('\n'));
 });
+
+test('history: the named role address passes in a file and a message; another on its domain is caught, and it never signs a commit', () => {
+  const at = '@' + 'tekkster.works';
+  const ok = run(repo([{ files: { 'a.md': 'mail notices' + at }, message: 'ask Notices' + at }]));
+  assert.equal(ok.ok, true, ok.lines.join('\n'));
+  const other = run(repo([{ files: { 'a.md': 'mail someone' + at } }, { files: { 'a.md': 'mail xnotices' + at } }]));
+  assert.equal(fails(other).length, 1, other.lines.join('\n'));
+  assert.match(fails(other)[0], /in commits /);
+  const signed = run(repo([{ files: { 'a.md': 'hi' }, email: 'notices' + at }]));
+  assert.equal(fails(signed).length, 1, signed.lines.join('\n'));
+});
