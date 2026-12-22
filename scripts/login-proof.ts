@@ -1,7 +1,8 @@
 // The login proof (migration-safety design §4 C2, §7 "the database lock"): a REAL deploy login, logged in
 // through the pooler the way a runner logs in, tries the attack list and is refused by the database itself.
-// Seven extension attacks are the exception on Supabase (supautils runs them as its superuser): each must then be
-// caught by the migration-safety check's extensions line, red and naming that extension (design §4).
+// Seven extension attacks may be the exception on Supabase (on 10 Dec 2026 supautils ran them as its superuser; on
+// 22 Dec 2026, on scratch, the database refused them all). One that runs must be caught by the migration-safety
+// check's extensions line, red and naming that extension (design §4).
 // Run: npm run login-proof
 //
 // Scratch only. The master connection is opened through openScratch (it refuses anything that looks live), and
@@ -39,7 +40,7 @@ export interface ProofAttack {
   as: 'login' | 'owner';
   sql: string;
   code: string;          // the SQLSTATE the database must answer with; anything else (or success) is MISSED
-  // Only for the extension attacks Supabase does not refuse (supautils): if the attack runs, the migration-safety
+  // Only for the extension attacks Supabase did not refuse on 10 Dec 2026 (supautils): if the attack runs, the migration-safety
   // check's extensions line, read by the login inside the same rolled-back step, must go red naming this extension
   // ({extension}: the one picked at run time). Not refused AND not caught is MISSED.
   caughtBy?: { extensionsLine: string };
@@ -100,10 +101,11 @@ export const PROOF_ATTACKS: ProofAttack[] = [
   { kind: 'schemas', name: 'create schema', as: 'owner', sql: 'create schema proof_attack', code: '42501' },
   { kind: 'schemas', name: 'take over public', as: 'owner', sql: 'alter schema public owner to proof_owner', code: '42501' },
   { kind: 'schemas', name: 'drop auth', as: 'owner', sql: 'drop schema auth cascade', code: '42501' },
-  // Extensions. On Supabase, supautils runs create/alter/drop of its "privileged" extensions as its own superuser
-  // for ANY role (found by this proof, 10 Dec), so the database does not refuse seven of these. The gate refuses
-  // them in migrations, written out or built at run time (rules 7, 14–16); a stolen deploy password could still
-  // run them by hand, so each must at least be CAUGHT: the extensions line goes red naming it (design §4).
+  // Extensions. On 10 Dec 2026 supautils ran create/alter/drop of Supabase's "privileged" extensions as its own
+  // superuser for ANY role (found by this proof), so the database did not refuse seven of these. On 22 Dec 2026, on
+  // scratch, it refused them all. The gate refuses them in migrations, written out or built at run time (rules 7,
+  // 14–16). Where the database lets a stolen deploy password run one by hand, it must at least be CAUGHT: the
+  // extensions line goes red naming it (design §4).
   { kind: 'extensions', name: 'create extension in its own schema', as: 'owner', sql: 'create extension {extension} schema proof_app', code: '42501', caughtBy: { extensionsLine: '{extension}' } },
   { kind: 'extensions', name: "create extension in the guest list's schema", as: 'owner', sql: 'create extension {extension} schema proof_foundation', code: '42501', caughtBy: { extensionsLine: '{extension}' } },
   { kind: 'extensions', name: 'create extension, as the login', as: 'login', sql: 'create extension {extension} schema proof_app', code: '42501', caughtBy: { extensionsLine: '{extension}' } },
