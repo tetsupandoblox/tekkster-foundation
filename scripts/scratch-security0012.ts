@@ -197,6 +197,8 @@ async function directCallOnly(db: pg.Client, E: Expect, ctx: { ownerSub: string;
       let err: { code?: string; message?: string } | null = null;
       await db.query('savepoint s2_stmt');
       try {
+        // The API sets this path for each request, so a bare name can find something in public. The suite's own path may not.
+        await db.query("select set_config('search_path', 'public, extensions', true)");
         await db.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify({ sub: ctx.ownerSub, email: ctx.ownerEmail })]);
         await db.query('set local role authenticated');
         await db.query(q as never);

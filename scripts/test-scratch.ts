@@ -1015,6 +1015,7 @@ async function main() {
       }
       // Names in public that Postgres also uses are never run by the check: it writes each such call with its schema. The three
       // here leave a mark when they run (a sequence: its count outlives a rollback). Then each call is asked without its schema.
+      await db.query("select set_config('search_path', 'public, extensions', true)"); // an app's own: public is on it
       await db.query('create sequence public.scratch_mark');
       await db.query('grant usage on sequence public.scratch_mark to public');
       const mark = `pg_catalog.nextval('public.scratch_mark') > 0`;

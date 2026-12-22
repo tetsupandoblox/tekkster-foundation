@@ -385,9 +385,10 @@ export async function phase1Rehearsal(db: pg.Client, expect: Expect, ctx: { owne
 
       const RECEIPT = '-- Foundation 0.8.2: when the keep-awake job last ran.';
       const copies = docText.split(RECEIPT).slice(1).map((x) => x.split(/\n *```/)[0]);
+      await db.query('set local role vehiclecomparo_owner');
       await db.query(`create table ops.keepalive_receipt (only_row boolean primary key default true, last_ping timestamptz not null, pings bigint not null)`);
       await db.query(`insert into ops.keepalive_receipt (last_ping, pings) values ('2026-12-23 15:30:00+00', 7)`);
-      await db.query('alter table ops.keepalive_receipt owner to vehiclecomparo_owner');
+      await db.query('reset role');
       E(`the receipt look, as the page has it, twice and the same (${copies.length} copies)`, copies.length === 2 && copies[0] === copies[1]);
       const receipt = (await lastOf(pasted(RECEIPT)))[0];
       E(`the receipt look says the job's time in Pacific time, and how many runs (${JSON.stringify(receipt)})`, receipt?.last_run_pacific === 'Wed 23 Dec 2026 07:30:00' && Number(receipt?.runs_so_far) === 7);
