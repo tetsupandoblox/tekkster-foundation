@@ -14,11 +14,12 @@ const sasl = createRequire(import.meta.url)('pg/lib/crypto/sasl.js') as {
   continueSession(session: ScramSession, password: string, serverData: string): Promise<void>;
 };
 import {
-  CHOKEPOINTS_FILE, confirmLiveProblem, fingerprintRows, handoverSql, LEDGER_OWNER_SQL, newPasswordProblem, onSupabaseProblem, OWNERS, parseRolesArgs, passwordSql, runAsOneTransaction, setupSql, splitSql, undoSql, type OwnershipMap, type RolesArgs,
+  CHOKEPOINTS_FILE, CLOSING_SQL, confirmLiveProblem, fingerprintRows, handoverSql, LEDGER_OWNER_SQL, newPasswordProblem, onSupabaseProblem, OWNERS, parseRolesArgs, passwordSql, runAsOneTransaction, setupSql, splitSql, undoSql, type OwnershipMap, type RolesArgs,
 } from '../src/db/roles.ts';
 import { runRolesCommand } from '../src/db/roles-cli.ts';
 import { FOUNDATION_DIR } from '../src/db/connect.ts';
 import { OWNERSHIP } from '../db/roles/ownership.ts';
+import { TAKEN_BACK } from '../src/db/bridges.ts';
 import { ADOPTED_PUBLIC, PUBLIC_WRAPPERS } from '../src/db/fence.ts';
 
 const SETUP = setupSql();
@@ -84,10 +85,27 @@ test('each owner role starts locked: new functions are not runnable by everyone'
   }
 });
 
-test('create on schema public goes to foundation_owner and vehiclecomparo_owner only', () => {
+test('create on schema public goes to foundation_owner, and to vehiclecomparo_owner only while it owns nothing there', () => {
   const got = [...ALL.matchAll(/grant create on schema public to ([\w, ]+)/g)].flatMap((m) => m[1].split(/\s*,\s*/)).sort();
   assert.deepEqual(got, ['foundation_owner', 'vehiclecomparo_owner']);
+  assert.ok(SETUP.includes('grant create on schema public to foundation_owner'));
+  const vc = SETUP.filter((s) => s.includes('grant create on schema public to vehiclecomparo_owner'));
+  assert.equal(vc.length, 1);
+  // The grant stands behind one question per kind of thing it may own there: tables, functions, types.
+  for (const [cat, ns, owner] of [['pg_class', 'relnamespace', 'relowner'], ['pg_proc', 'pronamespace', 'proowner'], ['pg_type', 'typnamespace', 'typowner']])
+    assert.ok(vc[0].includes(`not exists (select 1 from pg_catalog.${cat} where ${ns} = 'public'::pg_catalog.regnamespace and ${owner} = pg_catalog.to_regrole('vehiclecomparo_owner'))`), cat);
   assert.doesNotMatch(ALL, /grant [\w, ]*create[\w, ]* on schema public to [\w, ]*palimpath/);
+});
+
+test('the closing takes back exactly two rights, and setup takes back the one everyone has', () => {
+  const all = CLOSING_SQL.join('\n');
+  assert.equal(CLOSING_SQL.length, 2);
+  assert.deepEqual([...all.matchAll(/\brevoke\b[^;']*/g)].map((m) => m[0]), ['revoke temporary on database %I from public', 'revoke create on schema public from vehiclecomparo_owner']);
+  assert.doesNotMatch(all, /\bgrant\b/);
+  assert.ok(SETUP.includes(CLOSING_SQL[0]), 'a fresh install takes the temporary right from everyone too');
+  assert.doesNotMatch(ALL, /grant [^;]*\btemp(orary)?\b/i);
+  // The right the check stops expecting is the one the closing takes back.
+  assert.deepEqual(TAKEN_BACK, { grantee: 'vehiclecomparo_owner', kind: 'schema', object: 'public', privilege: 'CREATE' });
 });
 
 test("each owner's ledger exists with fingerprint and applied_by, and the owner may read and add to it (nothing else)", () => {
@@ -167,7 +185,10 @@ test('the chokepoints come after the roles they grant to', () => {
 
 test('setup is idempotent by construction: every statement is guarded, create-or-replace, or idempotent by nature', () => {
   const byNature = /^(grant |revoke |alter default privileges |set role \w+$|reset role$)/;
+  // A do block that only takes a right back, written for whatever this database is called.
+  const takesBack = /^do \$closing\$\s+begin\s+execute pg_catalog\.format\('revoke [^;']*', pg_catalog\.current_database\(\)\);\s+end \$closing\$$/;
   for (const s of SETUP) {
+    if (takesBack.test(s)) continue;
     const guarded = /\bif not (exists\b|has_)/.test(s) || /^create or replace /.test(s) || byNature.test(s);
     assert.ok(guarded, `not idempotent by construction: ${s.slice(0, 120)}`);
     // A bare create (table, schema, role, function) would fail the second time.

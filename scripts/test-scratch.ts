@@ -11,6 +11,7 @@ import { change0008 } from './scratch-change0008';
 import { reads0009 } from './scratch-reads0009';
 import { addresses0010 } from './scratch-addresses0010';
 import { requests0011 } from './scratch-requests0011';
+import { closing } from './scratch-closing';
 import { changeLockWaitsOnScratch, security0012 } from './scratch-security0012';
 import { guestList11b } from './scratch-guestlist11b';
 import { phase1Rehearsal } from './scratch-phase1';
@@ -963,6 +964,10 @@ async function main() {
     // ── security0012: the doors 0012 closes, one section at a time (foundation 0.8.2) ─────────────────────────────
     // In scripts/scratch-security0012.ts. Each section in its own savepoint; everything it does is rolled back inside it.
     await security0012(db, expect, { ownerSub: userId, ownerEmail: OWNER });
+
+    // ── closing: two rights taken back right before 0012 on live (foundation 0.8.2) ──────────────────────────────────
+    // In scripts/scratch-closing.ts. Everything it does is rolled back inside it.
+    await closing(db, expect, { ownerSub: userId, ownerEmail: OWNER });
 
     // ── declareViaRunner: access.ts, sent by the shared runner (Ostiarch phase 1, Task 5) ──────────────────────────
     // In scripts/scratch-declaration.ts, with the Supabase-style defaults still in force. Everything it does is rolled back inside it.

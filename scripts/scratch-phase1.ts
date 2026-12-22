@@ -6,6 +6,8 @@
 //   2b. Since 0.7.1: P2 stops at 0009 (a partial run, no version recorded); after P3, foundation 0010 as foundation_deploy
 //      (--until 0010). Since 0.8.1 that is a partial run too, recording no version; then foundation 0011 as foundation_deploy
 //      (--until 0011), since 0.8.2 a partial run as well; then foundation 0012 as foundation_deploy, which records the version.
+//      Right before 0012 comes step C2 of "Foundation 0.8.2: going live", as docs/database.md has it: two rights are taken back.
+//      Everything after it runs without them, as on live.
 //   3. P3: VehicleComparo's 0020 and its declaration, through the real app runner (applyAppMigrations with access), as
 //      vehiclecomparo_deploy; then Palimpath's declaration the same way, as palimpath_deploy.
 // Then the checks: the handover check run again on the result (it refuses before writing anything: see that line); every made-up person's access identical before and after phase 1; the owner's acceptance test (design §5.1);
@@ -33,12 +35,13 @@ import { join } from 'node:path';
 import type pg from 'pg';
 import type { AppAccess } from '../src/access';
 import {
-  addMadeUpSignIn, applyAppMigrations, applyFoundationAsDeploy, describeDbError, DOORWAYS_0007, DOORWAYS_0008, DOORWAYS_0009, DOORWAYS_0011, FOUNDATION_DIR,
+  addMadeUpSignIn, applyAppMigrations, applyFoundationAsDeploy, CLOSING_SQL, describeDbError, DOORWAYS_0007, DOORWAYS_0008, DOORWAYS_0009, DOORWAYS_0011, FOUNDATION_DIR,
   FOUNDATION_SUITE, fingerprintRows, handoverSql, loadOwnership, OWNERSHIP, verifyHandover, type HandoverSuite, type OwnershipMap, type SuiteTiming,
 } from '../src/db/index';
 import { addSnapshotWorld, checkAccessIntegrity, type Probe } from '../src/checks/index';
 import { standIns } from './scratch-roles';
 import { legacySideDoorSql } from './scratch-guestlist11b';
+import { doorsOpen, GIVE_TEMPORARY, rightsNow } from './scratch-closing';
 
 type Expect = (label: string, pass: boolean) => void;
 type Who = { label: string; sub: string; email: string };
@@ -144,6 +147,8 @@ export async function phase1Rehearsal(db: pg.Client, expect: Expect, ctx: { owne
 
     // ── 1. Live today: the stand-ins, the made-up people, the handover (L3) and the fingerprints (L4) ──────────────────────
     await timed('live today: the stand-ins and the made-up people', async () => {
+      // Live was set up before 0.8.2, when setup left everyone the right to make temporary objects (Postgres's own default).
+      await db.query(GIVE_TEMPORARY);
       await standIns(db);
       for (const s of [...legacySideDoorSql, ...ONE_OWNER_SQL, ...VC_DOOR_TODAY_SQL]) await db.query(s);
       jane = { label: 'Jane Doe (member)', sub: await addMadeUpSignIn(db, JANE), email: JANE };
@@ -358,7 +363,14 @@ export async function phase1Rehearsal(db: pg.Client, expect: Expect, ctx: { owne
       && [...listOf('rights_on_guest_list_and_log'), ...listOf('maintain_on_guest_list_and_log')].every((l) => l.endsWith(' | given by foundation_owner')));
     E(`0.8.2's grantor read finds exactly one public.request_change, the foundation's own doorway (${JSON.stringify(read082.request_change_in_public)})`,
       JSON.stringify(read082.request_change_in_public) === JSON.stringify(['text, text, jsonb | kind f | owned by foundation_owner | the owner of schema foundation']));
-    // Its last key: names in public that Postgres also uses. None here, and each kind of one is named with its owner.
+    E(`0.8.2's grantor read, before step C2: who may create in public (${listOf('create_on_public').join(', ')}) and in extensions (${listOf('create_on_extensions').join(', ')}), and who may make temporary objects (${listOf('temporary_objects').join(', ')})`,
+      JSON.stringify(read082.create_on_public) === JSON.stringify(['foundation_owner', 'pg_database_owner', 'pg_database_owner (owner)', 'vehiclecomparo_owner'])
+      && listOf('create_on_extensions').includes('postgres (owner)') && !listOf('create_on_extensions').some((w) => /^(PUBLIC|anon|authenticated|service_role)$|_(owner|deploy)$/.test(w))
+      && listOf('temporary_objects').includes('PUBLIC | given by postgres') && listOf('temporary_objects').every((l) => l.endsWith(' | given by postgres')));
+    const besideExtensions = await grantorRead([`create function extensions.lower(bigint) returns text language sql as $f$ select $1::text $f$`]);
+    E(`0.8.2's grantor read finds no name in extensions that Postgres also uses, beside the add-ons' own (${JSON.stringify(read082.names_shared_in_extensions)}); one made there by hand is named, with its owner (${JSON.stringify(besideExtensions.names_shared_in_extensions ?? besideExtensions)})`,
+      JSON.stringify(read082.names_shared_in_extensions) === '[]' && JSON.stringify(besideExtensions.names_shared_in_extensions) === JSON.stringify(['function lower(bigint) | owned by postgres']));
+    // One of its keys: names in public that Postgres also uses. None here, and each kind of one is named with its owner.
     const shared = await grantorRead([`create function public.lower(bigint) returns text language sql as $f$ select $1::text $f$`,
       `create function public.scratch_same(json, json) returns boolean language sql as $f$ select true $f$`, `create operator public.= (leftarg = json, rightarg = json, function = public.scratch_same)`]);
     E(`0.8.2's grantor read finds no name in public that Postgres also uses (${JSON.stringify(read082.names_shared_with_postgres)}); one of each kind is named, with its owner (${JSON.stringify(shared.names_shared_with_postgres ?? shared)})`,
@@ -405,6 +417,32 @@ export async function phase1Rehearsal(db: pg.Client, expect: Expect, ctx: { owne
         noneThere.length === 0 && oneThere.length === 1 && oneThere[0].args === 'bigint' && oneThere[0].owner === 'postgres');
     } catch (e) { E(`the pasted queries of the 0.8.2 steps (${describeDbError(e)})`, false); }
     finally { await db.query('rollback to savepoint pasted'); await db.query('reset role'); }
+
+    // ── 0.8.2, step C2: the closing, from the page as it is written there, right before 0012 as live will run it ───────────────
+    // Its begin and commit are left out (the suite's one transaction stands in for them). The page's SQL and CLOSING_SQL must do
+    // the same, the page's undo must put back exactly what was there, and what follows runs with both rights taken back.
+    const asPasted = async (first: string) => lastOf(pasted(first).split('\n').filter((l) => !/^(begin|commit);$/.test(l)).join('\n'));
+    const [C2, C2_UNDO] = ['-- Foundation 0.8.2, step C2: two rights are taken back.', "-- Foundation 0.8.2, step C2's undo: the two rights are given back."];
+    const effectOf = async (fn: () => Promise<unknown>) => {
+      await db.query('savepoint c2');
+      try { await fn(); return await rightsNow(db); } finally { await db.query('rollback to savepoint c2'); }
+    };
+    try {
+      E(`step C2: the page holds it and its undo, each once, in one transaction`, [C2, C2_UNDO].every((x) => docText.split(x).length === 2 && /\nbegin;\n[\s\S]*\ncommit;(\n|$)/.test(pasted(x))));
+      const openRights = await rightsNow(db), was = await doorsOpen(db);
+      const byPage = await effectOf(() => asPasted(C2));
+      const byList = await effectOf(async () => { for (const s of CLOSING_SQL) await db.query(s); });
+      const undone = await effectOf(async () => { await asPasted(C2); await asPasted(C2_UNDO); });
+      E(`step C2: the page's SQL does exactly what CLOSING_SQL does (${byPage === byList}), and it does something (held before: ${was})`, byPage === byList && byPage !== openRights && was === 'create and temporary');
+      E(`step C2: its undo puts back exactly the rights that were there (${undone === openRights ? 'the same' : `was ${openRights}, now ${undone}`})`, undone === openRights);
+      const half = await effectOf(() => db.query('revoke temporary on database postgres from public'));
+      E('step C2: sabotage: only one of the two rights taken back is not the same as CLOSING_SQL', half !== byList);
+      const readBack = (await asPasted(C2))[0];
+      E(`step C2: its read-back says false for all three (${JSON.stringify(readBack)})`, Object.keys(readBack).length === 3 && Object.values(readBack).every((v) => v === false));
+      const again = await grantorRead();
+      E(`after step C2 the grantor read no longer names vehiclecomparo_owner in public (${JSON.stringify(again.create_on_public)}), nor PUBLIC for temporary objects (${JSON.stringify(again.temporary_objects)})`,
+        JSON.stringify(again.create_on_public) === JSON.stringify(['foundation_owner', 'pg_database_owner', 'pg_database_owner (owner)']) && !JSON.stringify(again.temporary_objects).includes('PUBLIC'));
+    } catch (e) { E(`step C2, as the page has it (${describeDbError(e)})`, false); }
 
     // ── 0.8.2: foundation 0012 (the server's rights on the guest list), as live will run it: as foundation_deploy, the whole folder ──
     const p082 = await timed('0.8.2: foundation 0012 as foundation_deploy (npm run db:foundation)', () => asLogin('foundation_deploy', async () => {
@@ -534,6 +572,7 @@ export async function phase1Rehearsal(db: pg.Client, expect: Expect, ctx: { owne
       finally { await db.query('rollback to savepoint two_owners'); await db.query('reset role'); }
     } finally { await db.query('rollback to savepoint changes'); }
 
+    E(`both rights are still taken back at the end (held: ${await doorsOpen(db)})`, (await doorsOpen(db)) === 'none');
     const integrity = await checkAccessIntegrity(db);
     E(`checkAccessIntegrity is green on the result (${integrity.lines.length} lines${integrity.ok ? '' : `: ${integrity.lines.filter((l) => l.startsWith('❌')).join(' | ')}`})`, integrity.ok && integrity.lines.length > 0);
   } catch (e) {

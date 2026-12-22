@@ -1,10 +1,10 @@
 // The migration-safety check (design §5.1, §5.2, §7): the owners, the roles, the bridges, the defaults and the
-// hook's grant are what the design says; so are the extensions, the app list and its overlaps, the master's unmapped
+// hook's grant are what the design says; from 0012 on, so is who may create in public or make temporary objects; so are the extensions, the app list and its overlaps, the master's unmapped
 // objects in public, the sign-in chokepoints and the ledgers' columns. (The printed name lists only the first five.) Catalog SELECTS only: nothing is written, so it can run against live.
 // Positive counts: a line that looked at nothing is red. Never prints anything but names of roles and objects.
 import type pg from 'pg';
 import { type CheckResult, lineCollector } from './types';
-import { appOwners, BRIDGES_0006_FILE, BRIDGES_0007_FILE, BRIDGES_0008_FILE, bridgeStages, type Bridge } from '../db/bridges';
+import { appOwners, BRIDGES_0006_FILE, BRIDGES_0007_FILE, BRIDGES_0008_FILE, bridgeStages, CLOSED_FROM_FILE, TAKEN_BACK, type Bridge } from '../db/bridges';
 import { DOORWAYS_0007, DOORWAYS_0008, DOORWAYS_0009, DOORWAYS_0011, type MigrationPolicy } from '../db/fence';
 import { appsTableState, loadOwnership, seedDrift } from '../db/ownership-source';
 import { ownersOf, type OwnershipMap } from '../db/roles';
@@ -201,8 +201,12 @@ export async function checkMigrationSafety(db: pg.Client, map: OwnershipMap, opt
   const applied0007 = await ledgerHas(BRIDGES_0007_FILE);
   const applied0008 = await ledgerHas(BRIDGES_0008_FILE);
   const st = bridgeStages(map);
+  // From 0012 on, create on public has a line of its own (4b), so VehicleComparo's is no bridge any more. Until the handover it
+  // still is, 0012 or not: the handover needs it, and setup gives it for that. That is why the stage counts too.
+  const closed = (await ledgerHas(CLOSED_FROM_FILE)) && stage !== 'set-up';
+  const judgedHere = (k: string) => !(closed && k === key(TAKEN_BACK));
   const listed = [...(stage === 'set-up' ? [...st.setup, ...(applied0006 ? st.b0006 : [])] : [...st.setup, ...st.b0006, ...st.handover]),
-    ...(applied0007 ? st.b0007 : []), ...(applied0008 ? st.b0008 : [])];
+    ...(applied0007 ? st.b0007 : []), ...(applied0008 ? st.b0008 : [])].filter((b) => judgedHere(key(b)));
   const want = new Set(listed.map(key));
   // Missing means no EXPLICIT entry for the named grantee (or it owns the thing): has_*_privilege would be
   // satisfied through PUBLIC or another membership and hide a missing grant.
@@ -223,9 +227,24 @@ export async function checkMigrationSafety(db: pg.Client, map: OwnershipMap, opt
   // SUNSET(leaving-supabase): the check names the master role postgres, which Supabase calls its master (register entry 4).
   const held = await rows(`${ACL_ROWS} where r.rolname = any($1) and a.owner <> x.grantee and a.schema not in ('pg_catalog', 'information_schema')
     and (r.rolname <> 'postgres' or a.schema = 'foundation')`, [[...appOwners(map), 'postgres']]);
-  const extra = held.map((g) => `${g.grantee} ${String(g.priv).toLowerCase()} on ${g.kind} ${g.obj}`).filter((k) => !want.has(k));
+  const extra = held.map((g) => `${g.grantee} ${String(g.priv).toLowerCase()} on ${g.kind} ${g.obj}`).filter((k) => !want.has(k) && judgedHere(k));
   c.expect(`the bridges are exactly the ${listed.length} listed${stage === 'set-up' ? ` for now (setup's${applied0006 ? ' and 0006\'s' : ', 0006\'s not applied yet'}; the handover adds the rest)` : ''}${applied0007 ? ', 0007\'s included' : ', 0007\'s not applied yet'}${applied0008 ? ', 0008\'s included' : ', 0008\'s not applied yet'} (${held.length} grants to app owners seen; ${missing.length} missing${missing.length ? `: ${missing.slice(0, 3).join('; ')}` : ''}; ${extra.length} extra${extra.length ? `: ${extra.slice(0, 3).join('; ')}` : ''})`,
     listed.length > 0 && held.length > 0 && missing.length === 0 && extra.length === 0);
+
+  // 4b. From 0012 on: who may create in public, and who may make temporary objects. Asked of PUBLIC (everyone) and of every
+  // role of ours or the API's, by what the role can do, so a right that came by another road (PUBLIC, a membership) counts too.
+  if (await ledgerHas(CLOSED_FROM_FILE)) {
+    const asked = [...owners.flatMap((o) => [`${o}_owner`, `${o}_deploy`]), ...PUBLIC_ROLES, 'authenticator'];
+    // ('public' in the role's place is Postgres's word for everyone.)
+    const holders = async (may: (role: string) => string) => {
+      const r = (await rows(`select ${may(`'public'`)} as everyone, array(select r.rolname::text from pg_roles r where r.rolname = any($1) and ${may('r.oid')} order by 1) as roles`, [asked]))[0];
+      return r.everyone === true ? ['everyone (PUBLIC)'] : (r.roles as string[]);
+    };
+    const mayCreate = (await holders((role) => `pg_catalog.has_schema_privilege(${role}, 'public', 'CREATE')`)).filter((r) => r !== 'foundation_owner' && (closed || r !== TAKEN_BACK.grantee));
+    c.expect(`only the foundation and the master account may create in public${closed ? '' : ` (and ${TAKEN_BACK.grantee}, until the handover)`}${mayCreate.length ? `; wrong: ${mayCreate.join(', ')} may too. To do: take that right back, as step C2 of "Foundation 0.8.2: going live" does (docs/database.md)` : ''}`, mayCreate.length === 0);
+    const temporary = await holders((role) => `pg_catalog.has_database_privilege(${role}, (select d.oid from pg_database d where d.datname = current_database()), 'TEMPORARY')`);
+    c.expect(`no app role or visitor may make temporary objects${temporary.length ? `; wrong: ${temporary.join(', ')} may. To do: take that right back, as step C2 of "Foundation 0.8.2: going live" does (docs/database.md)` : ''}`, temporary.length === 0);
+  }
 
   // 5. "New functions start locked" holds for each owner: its default function rights give nothing to everyone
   // (PUBLIC) or to the API roles. Read from the catalog: the default is what makes a function it creates locked.

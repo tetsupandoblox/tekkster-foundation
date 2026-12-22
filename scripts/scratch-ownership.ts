@@ -8,7 +8,7 @@
 //                     drifts; and a FOURTH app, only a row in the table, is set up, bridged and judged like the first three.
 // Made-up names only (a made-up fourth app, filemakerclone).
 import type pg from 'pg';
-import { DOORWAYS_0007, DOORWAYS_0008, DOORWAYS_0009, DOORWAYS_0011, handoverSql, loadOwnership, ownersOf, OWNERS, OWNERSHIP, seedDrift, setupSql, undoSql, type OwnershipMap } from '../src/db/index';
+import { CLOSING_SQL, DOORWAYS_0007, DOORWAYS_0008, DOORWAYS_0009, DOORWAYS_0011, handoverSql, loadOwnership, ownersOf, OWNERS, OWNERSHIP, seedDrift, setupSql, undoSql, type OwnershipMap } from '../src/db/index';
 import { standardBridges } from '../src/db/bridges';
 import { checkMigrationSafety } from '../src/checks/migration-safety';
 import { standIns } from './scratch-roles';
@@ -182,7 +182,7 @@ export async function ownershipFromTable(db: pg.Client, expect: Expect): Promise
     const bridgeLine = green.lines.find((l) => /the bridges are exactly/.test(l)) ?? '';
     expect(`ownershipFromTable: with four apps the check is green before the handover (${green.lines.length} lines, ${reds(green).length} red${green.ok ? '' : `: ${reds(green).map(brief).join(' | ')}`}; "${brief(bridgeLine)}")`,
       green.ok && /app list comes from foundation\.apps \(4 apps\)/.test(green.lines.join('\n')) && /schemas of 4 apps/.test(green.lines.join('\n')));
-    await run(db, handoverSql(four.map));
+    await run(db, [...handoverSql(four.map), ...CLOSING_SQL]);
     const handed = await checkMigrationSafety(db, OWNERSHIP);
     const owner = (await db.query(`select pg_get_userbyid(nspowner) as o from pg_namespace where nspname = 'filemakerclone'`)).rows[0].o as string;
     expect(`ownershipFromTable: the handover moves the fourth app's schema to its owner role (${owner}), and the check is green after it (${handed.lines.length} lines, ${reds(handed).length} red${handed.ok ? '' : `: ${reds(handed).map(brief).join(' | ')}`})`,
@@ -212,7 +212,7 @@ export async function fourthAppAfterHandover(db: pg.Client, expect: Expect): Pro
     await db.query("set local search_path = ''");
     await standIns(db);
     const three = await loadOwnership(db);
-    await run(db, handoverSql(three.map));
+    await run(db, [...handoverSql(three.map), ...CLOSING_SQL]);
     const owned = (await db.query(`select pg_get_userbyid(nspowner) as o from pg_namespace where nspname = 'foundation'`)).rows[0].o as string;
     const before = await checkMigrationSafety(db, OWNERSHIP);
     expect(`fourth app after the handover: the three seed apps are handed over (foundation is ${owned}'s) and the check is green (${before.lines.length} lines, ${reds(before).length} red)`, owned === 'foundation_owner' && before.ok);

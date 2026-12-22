@@ -12,7 +12,8 @@
 //   - ADOPTED and LEDGERS are DERIVED from the same constants the grants are built from (ADOPTED_CALLED in
 //     src/db/roles.ts, the ownership map's ledgers), so they cannot differ.
 //   - The master's read of the guest list (stage handover) and create on public (stage setup) mirror db:roles' handover
-//     and setup by hand (same rehearsal guard).
+//     and setup by hand (same rehearsal guard). VehicleComparo's create on public is TAKEN_BACK by the closing (CLOSING_SQL in
+//     src/db/roles.ts): from foundation 0012 on, on a handed-over database, it is no longer one of the bridges.
 import { OWNERSHIP } from '../../db/roles/ownership';
 import { ADOPTED_CALLED, ownersOf, STANDARD_FUNCTIONS, type OwnershipMap } from './roles';
 
@@ -76,6 +77,10 @@ export function bridgeStages(map: OwnershipMap): BridgeStages {
     ],
   };
 }
+
+// Taken back by the closing (CLOSING_SQL, src/db/roles.ts), which goes on right before this migration.
+export const TAKEN_BACK: Bridge = { grantee: 'vehiclecomparo_owner', kind: 'schema', object: 'public', privilege: 'CREATE' };
+export const CLOSED_FROM_FILE = '0012_close_the_doors.sql';
 
 const SEED = bridgeStages(OWNERSHIP);
 export const BRIDGES: Bridge[] = [...SEED.b0006, ...SEED.b0007, ...SEED.b0008, ...SEED.handover, ...SEED.setup];

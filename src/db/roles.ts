@@ -3,7 +3,9 @@
 // as master, in one transaction.
 //
 //   setupSql()       L1: two roles per app (six for the three seed apps; no passwords), the sign-in chokepoints, the ledgers and their new columns,
-//                    each owner's "start locked" default, and create on public for the two owners that live there.
+//                    each owner's "start locked" default, create on public for the two owners that live there (VehicleComparo's
+//                    only until the handover), and no temporary objects for everyone.
+//   CLOSING_SQL      two rights taken back for good, once every app migration that makes something in public has run.
 //   handoverSql(map) L3: every entry of the ownership map handed to its <owner>_owner.
 //   undoSql(map)     L3's undo: the same entries, back to postgres.
 //   passwordSql()    a deploy login's password, stored as a SCRAM verifier (the password itself never reaches the
@@ -29,8 +31,40 @@ export const ownersOf = (map: OwnershipMap): Owner[] => Object.keys(map.ledgers)
 export const CHOKEPOINTS_FILE = fileURLToPath(new URL('../../db/signin/chokepoints.sql', import.meta.url));
 
 // Only these owners live in public (VehicleComparo's tables, the foundation's wrappers): design §5.2's bridges
-// onto what no owner role owns, granted by master.
-const CREATES_IN_PUBLIC: Owner[] = ['foundation', 'vehiclecomparo'];
+// onto what no owner role owns, granted by master. The foundation's stays: its wrappers live there. VehicleComparo's is for
+// a first install: setup gives it until the handover has moved its objects, and CLOSING_SQL takes it back after.
+const VC_OWNER = 'vehiclecomparo_owner';
+
+// Nobody needs a temporary object here, so everyone's right to make one (Postgres gives it to PUBLIC in every new
+// database) is taken back. The database's owner (master) keeps its own.
+const NO_TEMPORARY = `do $closing$
+begin
+  execute pg_catalog.format('revoke temporary on database %I from public', pg_catalog.current_database());
+end $closing$`;
+
+// The closing (0.8.2): run by master, after the handover and before foundation 0012; safe to run twice. Step C2 of
+// "Foundation 0.8.2: going live" (docs/database.md) holds the same two in plain SQL, and the scratch suite proves they
+// do the same. Each app's rehearsal runs this list at the same place.
+export const CLOSING_SQL: readonly string[] = [
+  NO_TEMPORARY,
+  `do $closing$
+begin
+  if pg_catalog.to_regrole('${VC_OWNER}') is not null then
+    revoke create on schema public from ${VC_OWNER};
+  end if;
+end $closing$`,
+];
+
+// Setup never gives back what the closing took: VehicleComparo's owner gets create on public only while it owns nothing
+// there. That is a first install, or the time after an undo: "alter ... owner to" needs the new owner to hold the right.
+const CREATE_UNTIL_HANDOVER = `do $create$
+begin
+  if not exists (select 1 from pg_catalog.pg_class where relnamespace = 'public'::pg_catalog.regnamespace and relowner = pg_catalog.to_regrole('${VC_OWNER}'))
+     and not exists (select 1 from pg_catalog.pg_proc where pronamespace = 'public'::pg_catalog.regnamespace and proowner = pg_catalog.to_regrole('${VC_OWNER}'))
+     and not exists (select 1 from pg_catalog.pg_type where typnamespace = 'public'::pg_catalog.regnamespace and typowner = pg_catalog.to_regrole('${VC_OWNER}')) then
+    grant create on schema public to ${VC_OWNER};
+  end if;
+end $create$`;
 
 // Splits a SQL file into its statements: on top-level semicolons only (not inside 'strings', "names" or
 // $tag$ bodies $tag$), with -- comments dropped. Enough for the files db:roles runs (no /* */ comments).
@@ -204,8 +238,9 @@ export function setupSql(map: OwnershipMap = OWNERSHIP, opts: { standardBridges?
   // 5. "New functions start locked", for what each owner will create (defaults apply only to objects made by the
   // role that set them).
   for (const p of pairs) sql.push(...p.defaults);
-  // 6. The bridges onto what no owner role owns (design §5.2): create on public.
-  sql.push(`grant create on schema public to ${CREATES_IN_PUBLIC.map((o) => `${o}_owner`).join(', ')}`);
+  // 6. The bridges onto what no owner role owns (design §5.2): create on public, VehicleComparo's only until the handover.
+  // And nobody makes temporary objects.
+  sql.push('grant create on schema public to foundation_owner', CREATE_UNTIL_HANDOVER, NO_TEMPORARY);
   // 7. The standard bridges of every app but the foundation (design §6.1).
   if (opts.standardBridges) for (const o of owners) if (o !== 'foundation') sql.push(standardBridgesSql(o));
   return sql;

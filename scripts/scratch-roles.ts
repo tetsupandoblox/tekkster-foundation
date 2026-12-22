@@ -20,7 +20,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type pg from 'pg';
-import { describeDbError, handoverSql, OWNERS, OWNERSHIP, ownersOf, setupSql, undoSql, type Owner, type OwnershipMap } from '../src/db/index';
+import { CLOSING_SQL, describeDbError, handoverSql, OWNERS, OWNERSHIP, ownersOf, setupSql, undoSql, type Owner, type OwnershipMap } from '../src/db/index';
 import { checkMigrationSafety } from '../src/checks/migration-safety';
 import { recordInstalledVersion } from '../src/db/migrate';
 import { FOUNDATION_LEDGER } from '../src/db/foundation-run';
@@ -183,9 +183,11 @@ const run = async (db: pg.Client, sqls: string[]) => { for (const s of sqls) awa
 
 // Task 5: after setup and handover the migration-safety check is green; then each sabotage, one at a time in a
 // savepoint, turns exactly its own line red (the other lines stay green).
+// After the closing (CLOSING_SQL), as live's order has it; block closing (scratch-closing.ts) tests the closing itself.
 async function safetyCheckRehearsal(db: pg.Client, map: OwnershipMap, expect: Expect): Promise<void> {
+  await run(db, [...CLOSING_SQL]);
   const green = await checkMigrationSafety(db, map);
-  expect(`the migration-safety check is green after setup and the handover (${green.lines.length} lines${green.ok ? '' : `: ${green.lines.filter((l) => l.startsWith('❌')).join(' | ')}`})`, green.ok && green.lines.length === 12);
+  expect(`the migration-safety check is green after setup, the handover and the closing (${green.lines.length} lines${green.ok ? '' : `: ${green.lines.filter((l) => l.startsWith('❌')).join(' | ')}`})`, green.ok && green.lines.length === 14);
   const sabotages: [string, string[], RegExp][] = [
     ['palimpath_owner given bypassrls', ['alter role palimpath_owner bypassrls'], /each owner role/],
     ['select on foundation.members granted to vehiclecomparo_owner', ['set role foundation_owner', 'grant select on foundation.members to vehiclecomparo_owner', 'reset role'], /the bridges are exactly/],
@@ -253,9 +255,9 @@ export async function rolesRehearsal(db: pg.Client, expect: Expect, map: Ownersh
     // The stage between the live steps (spec §8): roles set up, 0006 applied, nothing handed over yet. The check is green
     // (ownership says "not handed over yet"), and each of these turns exactly its own line red.
     const pre = await checkMigrationSafety(db, map);
-    // (Since Ostiarch Task 4 this runs after 0007, today on 0001-0011, so the app-list and overlap lines make it 12 lines, and the bridges line says 0007's and 0008's are included.)
-    expect(`between L2 and L3 (set up, 0006 applied, not handed over) the migration-safety check is green with 12 lines (${pre.lines.length} lines${pre.ok ? '' : `: ${pre.lines.filter((l) => l.startsWith('❌')).join(' | ')}`})`,
-      pre.ok && pre.lines.length === 12 && /extensions are the recorded ones/.test(pre.lines[0]) && /app list comes from foundation\.apps \(3 apps\)/.test(pre.lines[1]) && pre.lines.some((l) => /not handed over yet/.test(l)) && /for now \(setup's and 0006's/.test(pre.lines.find((l) => /the bridges/.test(l)) ?? ''));
+    // (Since Ostiarch Task 4 this runs after 0007, today on 0001-0012, so the app-list and overlap lines and 0012's two about public and temporary objects make it 14 lines, and the bridges line says 0007's and 0008's are included.)
+    expect(`between L2 and L3 (set up, 0006 applied, not handed over) the migration-safety check is green with 14 lines (${pre.lines.length} lines${pre.ok ? '' : `: ${pre.lines.filter((l) => l.startsWith('❌')).join(' | ')}`})`,
+      pre.ok && pre.lines.length === 14 && /extensions are the recorded ones/.test(pre.lines[0]) && /app list comes from foundation\.apps \(3 apps\)/.test(pre.lines[1]) && pre.lines.some((l) => /not handed over yet/.test(l)) && /for now \(setup's and 0006's/.test(pre.lines.find((l) => /the bridges/.test(l)) ?? ''));
     const preSabotages: [string, string[], RegExp, boolean?][] = [
       // A half handover is red on the ownership line, naming that it is half done (the bridges line is red too: the rest of the handover's bridges are missing).
       ['a half handover (one function handed to its owner role, the rest still master\'s)', ['alter function public.keepalive() owner to vehiclecomparo_owner'], /every map entry is owned.*half done/, false],
@@ -305,7 +307,8 @@ export async function rolesRehearsal(db: pg.Client, expect: Expect, map: Ownersh
     await run(db, setupSql(map, { standardBridges: true }));
     expect('setup after the handover changes nothing (roles, memberships, schema owners and rights, objects, defaults, ledgers)', again === await stateOf(db, map));
     // Task 5: the migration-safety check, on the state just rehearsed (setup + handover, stand-ins in place).
-    await safetyCheckRehearsal(db, map, expect);
+    await db.query('savepoint safety');
+    try { await safetyCheckRehearsal(db, map, expect); } finally { await db.query('rollback to savepoint safety'); }
     // A handover that fails part-way (a map entry that names nothing, found after every other entry has moved) stops
     // with the entry named. The CLI runs it in one transaction, so nothing stays half-done: rehearsed with a savepoint.
     await db.query('savepoint failing');
