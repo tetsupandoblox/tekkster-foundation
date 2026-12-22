@@ -25,7 +25,7 @@ async function readFacts(db: pg.Client) {
   const rows = async (sql: string) => (await db.query(sql)).rows as Record<string, unknown>[];
   const log = (await rows('select ok, checked, first_bad from foundation.verify_change_log()'))[0] ?? {};
   // Every active app with its count of App owners (squares, whoever holds them: a former guest's is judged below).
-  const owners = await rows(`select a.id as app, count(r.member_id)::int as n from foundation.apps a
+  const owners = await rows(`select a.id as app, pg_catalog.count(r.member_id)::int as n from foundation.apps a
     left join foundation.role_assignments r on r.app = a.id and r.role = 'app_owner' where a.status = 'active' group by a.id order by a.id`);
   // The platform owner: the App owner of foundation, a current guest.
   const platform = Number((await rows(`select count(*)::int as n from foundation.role_assignments r join foundation.members m on m.id = r.member_id
