@@ -484,13 +484,21 @@ Then:
 *What this does:* for VehicleComparo, applies its migration 0020 and sends its `access.ts`, in **one** transaction: either both land, or neither does. 0020 moves VehicleComparo's 12 read rules from "on the guest list" to "has a square in VehicleComparo". It also makes "edit values" and "set the AI cap" ask the foundation, and lets only the server read this month's AI spend. For Palimpath, there is no migration: it sends its `access.ts` alone (Palimpath adds no names of its own).
 *What to look for:* VehicleComparo: `✅ applied          0020_access_per_app.sql`, then `✅ declared         2 new for vehiclecomparo (2 capabilities, 0 roles in access.ts), in the same transaction as the files`. Palimpath: `✅ declared         nothing new for palimpath (0 capabilities, 0 roles in access.ts), in the same transaction as the files`. Then `Done: …` for each.
 *A first on live:* this is the first time `declare()` runs for real. It checks the login the connection was made with (`session_user`): it must be the app's own deploy login. If it says `Not allowed: only vehiclecomparo_owner declares names for vehiclecomparo.`, then nothing was applied, not even 0020. Check that `MIGRATE_DATABASE_URL` in that worktree's `.env.local` is that app's own deploy line, then run it again. (Rehearsed: the rule itself is asked by name, and a refused declaration leaves nothing behind.)
-*Undo:* for VehicleComparo's 0020, a ready undo exists: `supabase/undo/0020_undo.sql` in VehicleComparo's repository. It puts back the rules exactly as they were before 0020. To use it, copy it into `supabase/migrations` as the next number, commit, and migrate:
+*Undo:* for VehicleComparo's 0020, a ready undo exists: `supabase/undo/0020_undo.sql` in VehicleComparo's repository. It puts back the rules exactly as they were before 0020. **The newest migration is undone first.** Since 0.8.2's step H, that is 0021. So there are two undos, in this order, one at a time. (Before step H has run, the numbers differ: ask Boswell.)
+
+First 0021's undo, as the next number. (Skip this one if step H's undo already did it.) **With your go:**
 
 ```
-! cd ~/tetsuapps/VehicleComparo-ostiarch && cp supabase/undo/0020_undo.sql supabase/migrations/0021_undo_0020.sql && git add supabase/migrations/0021_undo_0020.sql && git commit -m "0021: undo 0020" && npm run db:migrate
+! cd ~/tetsuapps/VehicleComparo-r2 && cp supabase/undo/0021_undo.sql supabase/migrations/0022_undo_0021.sql && git add supabase/migrations/0022_undo_0021.sql && git commit -m "0022: undo 0021" && npm run db:migrate
 ```
 
-It was rehearsed (the gate accepts it as 0021, and the old answers come back). The declarations need no undo: a declared name is only a row, and nothing asks it once 0020 is undone.
+Then 0020's undo, as the number after it. **With your go:**
+
+```
+! cd ~/tetsuapps/VehicleComparo-r2 && cp supabase/undo/0020_undo.sql supabase/migrations/0023_undo_0020.sql && git add supabase/migrations/0023_undo_0020.sql && git commit -m "0023: undo 0020" && npm run db:migrate
+```
+
+Each copies the ready file into `supabase/migrations`, commits it, and applies it to the live database. Both were rehearsed: the old answers come back. They need that folder's settings file, which 0.8.2's step L4 deletes, so ask Boswell first. The declarations need no undo: a declared name is only a row, and nothing asks it once its migration is undone.
 
 ### P4. Both preflights, all green
 
@@ -954,14 +962,18 @@ If anything looks wrong, tell Boswell. Rolling back Ostiarch is step D's undo.
 4. **In Ostiarch itself, only the platform owner gives power.** Only they give someone a role with powers, or tick a power on for a role.
 5. **Someone with no role in an app gets one answer about it,** whether the app exists or not.
 
-Three more things change outside the database:
+Five more things change outside the database:
 - **The gate** refuses three more things in an app's migration.
 - **Each app's preflight** gains four lines (step G lists them).
 - **The handover check looks first.** Before it writes as master, it looks for app code that would run with master's rights, and refuses if it finds any.
+- **The daily job moves to Ostiarch.** Once a day it wakes the shared free database, so it doesn't pause. VehicleComparo ran it until now.
+- **VehicleComparo rests.** Its site shows one page, and its two private keys stop working. Its code and its data stay.
 
 **Done on live before this release:** the legacy API keys are switched off (19 Dec 2026).
 
-**VehicleComparo goes live the same night,** with its own migration 0021. Its release notes give the commands. They slot in at step H.
+**VehicleComparo goes to rest the same night.** First Ostiarch takes over the daily job, and shows that it works (I and I2). Only then does VehicleComparo's site stop (L3), and only after a backup do its keys go (L1, L4). Its own database change, 0021, goes on at step H. What is switched off, what is kept and how to bring it back: `docs/shelved.md` in VehicleComparo's repository.
+
+**Only Palimpath's preflight runs that night.** VehicleComparo's doesn't run on live while it rests. Step H says what proves 0021 instead.
 
 **Both apps move their pin to `#v0.8.2` that night.** On v0.8.1, an app's check expects the server's old rights on the guest list. So once 0012 is on, a v0.8.1 preflight goes red on that one line. Palimpath needs the pin and a preflight, nothing else.
 
@@ -969,14 +981,20 @@ Three more things change outside the database:
 
 **Why 0012 goes on before the tag is published (D before E):** the foundation's repository is public. Step D installs 0.8.2 from this laptop's own copy of the branch, not from GitHub. So the database is already closed when the code that closes it becomes public. The tag then names the very commit that was applied.
 
-**First, check the folder that runs the database step still has its live settings:**
+**VehicleComparo has two folders on this laptop, and each step names the right one:**
+
+| Folder | What it is | Steps |
+|---|---|---|
+| `~/tetsuapps/VehicleComparo` | The usual folder. It holds the login for the foundation's database steps | D, and the repair if it is needed |
+| `~/tetsuapps/VehicleComparo-r2` | The release folder, on the branch `security-r2` | F, H, L3, L1 and L4 |
+
+**First, check that both folders still have their live settings.** This lists the two files by name only. It never shows what is inside:
 
 ```
-! ls ~/tetsuapps/VehicleComparo/.env.local
+! ls ~/tetsuapps/VehicleComparo/.env.local ~/tetsuapps/VehicleComparo-r2/.env.local
 ```
 
-*What this does:* lists the file by name only. It never shows what is inside.
-*What to look for:* the path printed back. It must be the folder that holds `FOUNDATION_MIGRATE_DATABASE_URL`. (0.8.1 ran from the `-ostiarch` worktrees. Their copies were deleted on 15 Dec 2026.) If it says "No such file or directory", stop and tell Boswell. Name the folder you find; don't guess.
+*What to look for:* both paths printed back. The first must be the folder that holds `FOUNDATION_MIGRATE_DATABASE_URL`. (0.8.1 ran from the `-ostiarch` worktrees. Their copies were deleted on 15 Dec 2026.) If either says "No such file or directory", stop and tell Boswell. Name the folder you find; don't guess.
 
 **The order at a glance:**
 
@@ -986,16 +1004,26 @@ Three more things change outside the database:
 | A | Bring in `main`, then check the release | the foundation's 0.8.2 worktree |
 | B | Find live's Postgres log (your own check) | the Supabase dashboard |
 | C | The grantor read (look only) | the Supabase SQL editor |
-| D | Apply 0012, as the foundation's own login | VehicleComparo's folder |
+| D | Apply 0012, as the foundation's own login | `~/tetsuapps/VehicleComparo` |
 | E | Publish the tag `v0.8.2` only | the foundation's 0.8.2 worktree |
-| F | Both apps move their pin to `#v0.8.2` | both apps |
-| G | Both preflights, all green | both apps |
-| H | VehicleComparo's 0021, then its preflight | VehicleComparo |
-| I | Push `main`: Ostiarch redeploys, and you look | the foundation, then the browser |
-| J | The outsider probe | Boswell, with your go |
+| F | Both apps move their pin to `#v0.8.2` | `~/tetsuapps/VehicleComparo-r2`, and Palimpath's folder |
+| G | Palimpath's preflight, all green | `~/tetsuapps/MapsInteractiveFun` |
+| H | VehicleComparo's 0021 | `~/tetsuapps/VehicleComparo-r2`, then the browser |
+| I | Set the daily job's password, **then** push `main`: Ostiarch redeploys, and you look | Vercel, the foundation, the browser |
+| I2 | Run the daily job once, and see that it worked | Vercel, the Supabase SQL editor |
 | K | One real change in Ostiarch, and its Log line | the browser |
+| L2 | Sign-in stops leaning on VehicleComparo's addresses | Supabase, Google, the browser |
+| L3 | VehicleComparo's resting page goes live | `~/tetsuapps/VehicleComparo-r2`, then the browser |
+| L1 | Back up VehicleComparo's data, and read it back | `~/tetsuapps/VehicleComparo-r2` |
+| L4 | ⚠️ Its two keys stop working. **Can't be undone** | Vercel, Supabase, Anthropic |
+| J | The outsider probe | Boswell, with your go |
+| Next day | The daily job's first run by itself | the Supabase SQL editor |
 
-**Why K is last, and what it proves:** K is the only true test of step 2 above through the live API. Everything before it was proven on scratch. If K is refused, go to "If every change in Ostiarch is refused (0.8.2)". The repair for that is ready. You may run K straight after D instead, to know sooner: nothing between them depends on it.
+**Follow the table from top to bottom.** The letters are names, not the order: K comes before the L steps, and L1 comes after L3. (The "L1" to "L4" of "Migration safety (0.6.0)", far above, are other steps.)
+
+**Why K comes right after I2, and what it proves:** K is the only true test, through the live API, of point 2 above (the change path). Everything before it was proven on scratch. If K is refused, go to "If every change in Ostiarch is refused (0.8.2)". The repair for that is ready. Then VehicleComparo is shelved another night, so that one night never carries both.
+
+**Where you may stop.** After any step up to K, you can stop for the night: VehicleComparo is still up, and its job still runs. After L3, finish L1 if you can. L4 can wait for another day.
 
 ### 0. Rehearse
 
@@ -1075,17 +1103,22 @@ select jsonb_pretty(jsonb_build_object(
        select case when x.grantee = 0 then 'PUBLIC' else pg_get_userbyid(x.grantee) end
          from pg_namespace n, aclexplode(n.nspacl) x where n.nspname = 'public' and x.privilege_type = 'CREATE') h),
   'create_on_public_for_api_roles', (select jsonb_object_agg(r, has_schema_privilege(r, 'public', 'CREATE'))
-     from unnest(array['anon', 'authenticated', 'service_role']) r)
+     from unnest(array['anon', 'authenticated', 'service_role']) r),
+  'master_may_step_into', (select jsonb_object_agg(r.rolname, pg_has_role(current_user, r.oid, 'SET'))
+     from pg_roles r
+     where r.rolname = 'vehiclecomparo_owner'
+        or r.oid = (select c.relowner from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'foundation' and c.relname = 'members'))
 )) as look;
 ```
 
-*What this does:* reads who holds which right on the guest list and on the Log, and who gave it. It also reads the functions named `request_change` in `public`, and who may create objects in `public`. It writes nothing.
+*What this does:* reads who holds which right on the guest list and on the Log, and who gave it. It also reads the functions named `request_change` in `public`, and who may create objects in `public`. Last, it asks whether the master account may step into two owner roles. It writes nothing.
 *What to look for,* key by key:
 - **`rights_on_guest_list_and_log`:** every line ends `given by foundation_owner`. The server's four rights on each guest-list object should be there (SELECT, INSERT, UPDATE, DELETE: read on 20 Dec 2026); 0012 takes them away. Other holders may be listed too, such as signed-in people's SELECT (`authenticated`) or `vehiclecomparo_owner`'s REFERENCES: what matters is the giver. **If any line names another giver, stop and tell Boswell.** 0012 would stop too, with nothing applied, naming that right. Whoever gave it takes it back first, as a step of its own.
 - **`maintain_on_guest_list_and_log`:** `[]` (empty), or only lines ending `given by foundation_owner`. MAINTAIN is the right Postgres 17 added; 0012 takes it away from visitors, signed-in people and the server. If a line names another giver, stop and tell Boswell, as above.
 - **`request_change_in_public`:** exactly one line: `text, text, jsonb | kind f | owned by foundation_owner | the owner of schema foundation`. Any other line means a second function by that name. Stop and tell Boswell: once 0012 is on, it would pause every change (the repair page's "A different sentence" says why).
 - **`create_on_public`:** only `foundation_owner`, `vehiclecomparo_owner` and the master account, in any order. The master account may show as `postgres`, or as `pg_database_owner` (Postgres's name for whoever owns the database), once as a holder and once with `(owner)`. Scratch shows `foundation_owner`, `pg_database_owner`, `pg_database_owner (owner)` and `vehiclecomparo_owner`.
 - **`create_on_public_for_api_roles`:** `false` for all three: `anon`, `authenticated` and `service_role`. If any says `true`, stop and talk it through with Boswell before step D.
+- **`master_may_step_into`:** `foundation_owner` and `vehiclecomparo_owner`, both `true`. The first owns the guest list: once 0012 is on, the identity check in step G works by stepping into it. The second owns VehicleComparo's tables: I2 and the backup (L1) read through it. **If either says `false` or is missing, or another name is there, stop before step D and tell Boswell.**
 *Undo:* none needed. Nothing changes.
 
 ### D. Apply 0012, as the foundation's own login
@@ -1121,55 +1154,170 @@ This changes the live database. **With your go:**
 
 ### F. Both apps move their pin to `#v0.8.2`
 
-In each app's `package.json`, the line `"tekkster-foundation": "github:tetsupandoblox/tekkster-foundation#v0.8.1"` ends `#v0.8.2` instead. Then `npm install` in that app.
-- **VehicleComparo:** its release branch already carries the new pin. Its release notes say when it is installed.
-- **Palimpath:** the pin and a preflight, nothing else. PB does it in its own session, with your go.
+A pin is the line in an app's `package.json` that names the foundation version it uses. The lockfile (`package-lock.json`) records the exact copy that was installed.
 
-*What this does:* each app's checks become 0.8.2's, which know the server's new rights. Neither app's site changes.
-*Undo:* the pin goes back to `#v0.8.1`. Its preflight would then be red on the server's rights line, as expected.
-
-### G. Both preflights, all green
+**VehicleComparo, in `~/tetsuapps/VehicleComparo-r2`.** Its `package.json` already names `#v0.8.2`. Until now the folder borrowed the foundation from the folder next door. This installs the published release in its place, then shows which copy is there:
 
 ```
-! cd ~/tetsuapps/VehicleComparo && npm run preflight
+! cd ~/tetsuapps/VehicleComparo-r2 && npm install github:tetsupandoblox/tekkster-foundation#v0.8.2 && npm ls tekkster-foundation
+```
+
+*What to look for:* a line with `tekkster-foundation@0.8.2` and a `github.com` address. It has no `->` and no `invalid`. Those two mean the borrowed copy is still there: stop and tell Boswell.
+
+Then check the app's types (whether its code fits together). This changes nothing outside the folder:
+
+```
+! cd ~/tetsuapps/VehicleComparo-r2 && npx next typegen && npx tsc --noEmit
+```
+
+*What to look for:* `✓ Types generated successfully`, and no line with `error` after it. The errors seen before tonight came from the borrowed copy, so they should be gone. If any are left, copy them to Boswell. Steps G to K don't depend on them, but L3 does: the site would not build.
+
+Then, **with your go**, commit the lockfile. This saves the installed version on the branch, on this laptop only:
+
+```
+! cd ~/tetsuapps/VehicleComparo-r2 && git commit -m "Foundation 0.8.2" package.json package-lock.json
+```
+
+*What to look for:* git names the new commit and says at least `1 file changed`. L3 needs this commit: the site is built from the lockfile.
+
+**Palimpath, in `~/tetsuapps/MapsInteractiveFun`:** the pin and a preflight, nothing else. PB does it in its own session, **with your go**. In `package.json`, the ending `#v0.8.1` becomes `#v0.8.2`, then `npm install`, then a commit of both files.
+
+*What this does:* each app's checks become 0.8.2's, which know the server's new rights. Neither app's site changes.
+*Undo:* nothing was pushed. Boswell takes the pin commit back. On `#v0.8.1`, an app's preflight is then red on the server's rights line, as expected.
+
+### G. Palimpath's preflight, all green
+
+This runs Palimpath's live checks. They save nothing. PB runs it:
+
+```
 ! cd ~/tetsuapps/MapsInteractiveFun && npm run preflight
 ```
 
-*What this does:* each app's read-only live checks. Nothing is saved. PB runs Palimpath's.
-*What to look for:* every line green. The foundation version line says the database (`0.8.2`) is at least the app's (`0.8.2`). The identity check holds four lines new in 0.8.2:
+**VehicleComparo's preflight doesn't run tonight, on purpose.** Step H says what proves its part instead.
+
+*What to look for:* every line green. Any red line means stop and tell Boswell. The foundation version line says the database (`0.8.2`) is at least the app's (`0.8.2`). The identity check holds four lines new in 0.8.2:
 - `the server (service_role) holds no right on the guest list, table or view` (it replaces the old "may read and change the guest list through public.members (4/4)")
 - `no app code names a doorway that writes`
 - `no app function runs SQL from a string`
 - `every public function with a doorway's name belongs to the foundation`
 
 **How Palimpath shows them:** its preflight prints the identity check as one line with a count, `✅ db: identity (member IDs, directory, who am I): N checked, 0 failures`. A line's own words appear only if it goes red. So a green identity line with 0 failures means all four passed. It runs the identity check only when your `OWNER_EMAIL` has a Google sign-in record on live; otherwise that line is red and says `OWNER_EMAIL has no Google sign-in record`. (Not verified on live yet: read from Palimpath's code, and green on scratch.)
+
+**A line about the keep-awake job** may be there too, if Palimpath's preflight has gained one by tonight. Then it is green as well. If there is no such line, nothing is wrong: I2 and the next-day look cover the job.
 *Undo:* none needed.
 
-### H. VehicleComparo's 0021, then its preflight
+### H. VehicleComparo's 0021
 
-VehicleComparo's release notes give the exact commands. In short: `npm run db:migrate` applies 0021 as `vehiclecomparo_deploy`, after 0012 and the pin. 0021 goes on before VehicleComparo's new code is deployed, because the new code needs it. Then its preflight, all green.
+This changes the live database. It applies VehicleComparo's migration 0021, logged in as `vehiclecomparo_deploy`, the app's own login. It also sends the app's list of capability names, in the same transaction: both land, or neither does. **With your go:**
 
-### I. Push `main`: Ostiarch redeploys, and you look
+```
+! cd ~/tetsuapps/VehicleComparo-r2 && npm run db:migrate
+```
 
-**With your go:**
+*What this does:* five rules about VehicleComparo's library now ask for its own capability, "Manage the library". Before, they asked for a person's role in Ostiarch itself.
+*What to look for:* these three lines, after the list of files already applied:
+- `✅ applied          0021_close_the_doors.sql`
+- `✅ declared         1 new for vehiclecomparo (3 capabilities, 0 roles in access.ts), in the same transaction as the files`
+- `Done: 1 applied now, 20 already there (18 from before the gate).`
+
+**What proves it, without VehicleComparo's preflight.** That preflight stays off live while VehicleComparo rests: it waits for work that isn't built yet. Four other things prove 0021:
+1. **The rehearsal.** 0021's behaviour was tested on the scratch database, and the rehearsal goes red if 0021 is missing.
+2. **The output above.** It says 0021 was applied, and by which app's login.
+3. **The live rules.** Paste this into the Supabase SQL editor. It only reads:
+
+   ```sql
+   -- Foundation 0.8.2, step H: VehicleComparo's five library rules. Look-only.
+   select policyname,
+          concat(qual, with_check) like '%manage_library%' as asks_vehiclecomparo,
+          concat(qual, with_check) like '%can_administer%' as still_asks_ostiarch
+   from pg_policies
+   where schemaname = 'public'
+     and policyname in ('settings_insert', 'settings_update', 'settings_delete', 'fields_update', 'vehicles_archive')
+   order by policyname;
+   ```
+
+   *What to look for:* five rows. Each says `true`, then `false`.
+4. **Ostiarch.** Open **App settings → VehicleComparo**. The table has "Manage the library", ticked for Admin. Don't tick or untick anything.
+
+*If it is refused:* nothing was applied. Tell Boswell. The rest of the night doesn't depend on it. Until 0021 is on, make nobody an Admin of Ostiarch itself.
+*Undo:* a ready undo exists. It goes in as the next number, 0022, and puts the five rules back as they were. This changes the live database, so **with your go:**
+
+```
+! cd ~/tetsuapps/VehicleComparo-r2 && cp supabase/undo/0021_undo.sql supabase/migrations/0022_undo_0021.sql && git add supabase/migrations/0022_undo_0021.sql && git commit -m "0022: undo 0021" && npm run db:migrate
+```
+
+It needs that folder's settings file, which L4 deletes. After L4, ask Boswell first.
+
+### I. Set the job's password, then push `main`: Ostiarch redeploys, and you look
+
+**The order matters: the password first, then the push.** A site keeps the settings it was built with. Pushed without the password, the new daily job would be refused every day, quietly.
+
+**1. Make the password.** This prints 64 random letters and numbers on your screen. It saves them nowhere: not in a file, and not in the terminal's history. Run it in your **own terminal window**, not in the Claude Code chat, because the chat keeps what it shows:
+
+```
+openssl rand -hex 32
+```
+
+**2. Paste it into Vercel, and nowhere else, with your go.** Open the project `tekkster-foundation` (that is Ostiarch) → **Settings** → **Environments** → **Production** → **Environment Variables** → **Add Environment Variable**. The exact labels may differ.
+- **Name:** `CRON_SECRET`
+- **Value:** the 64 characters, with no space before or after.
+- **Type:** Secret.
+- **Use this new value,** not the one VehicleComparo has. Never paste it into a chat, a file or `.env.local`.
+
+*What to look for:* the project now lists three names: `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` and `CRON_SECRET`. If `CRON_SECRET` isn't listed, don't push.
+
+Then type `clear` in your terminal, and close that window. You don't need the value again: if it is ever lost, make a new one the same way.
+
+**3. Push.** This moves the foundation's `main` to the release and sends it to GitHub, a public repository. **With your go:**
 
 ```
 cd ~/tetsuapps/tekkster-foundation && git checkout main && git merge --ff-only security-0.8.2 && git push origin main
 ```
 
-*What this does:* moves the foundation's `main` to the release, and sends it to GitHub. Ostiarch's Vercel project, `tekkster-foundation` (Root Directory `ostiarch`), builds from `main`, so this push starts its new build.
+*What this does:* Ostiarch's Vercel project, `tekkster-foundation` (Root Directory `ostiarch`), builds from `main`, so this push starts its new build. The new build brings the daily job with it.
 *What to look for:* the push lists `main`; the Vercel build says "Ready". Then open Ostiarch and look, without changing anything:
 - **People & Roles:** the grid loads, with a column per app. Click a square in Palimpath: its panel opens, lists the roles, and closes with Escape.
 - **+ Whitelist:** the form opens. Pick the app **Ostiarch**: every role but App owner is offered, because you are the platform owner. Close it with Cancel.
 - **App settings → Ostiarch:** the capabilities table's caption reads "Tick a box to give that role the capability. …", and every role's row but the App owner's has tick boxes. Don't tick anything.
+- **The privacy page** (`https://ostiarch.tekkster.works/privacy`): under Keys, it says Ostiarch holds one password, used once a day to wake the database.
 - Nobody else sees the tick-on there, nor a role with powers in Ostiarch's lists. That half can't be seen from your account. It is proven on scratch and in the unit tests.
+
+*If the build fails:* the old Ostiarch keeps serving, and VehicleComparo's job keeps the database awake. Stop and tell Boswell.
 *Undo:* in Vercel, "Promote" the previous deployment. The database keeps 0012, which the old Ostiarch also works with.
+⚠️ **After L3, this undo also removes the only keep-awake job.** The previous Ostiarch has no job, and by then VehicleComparo's is gone too. So after L3, fix forward instead. If you must promote the old one, put a job back the same day. A free database pauses after about a week without use, and every app stops with it.
 
-### J. The outsider probe
+### I2. Run the daily job once, and see that it worked
 
-Boswell shows you the exact list first, then runs it **with your go.** It is the same set of signed-out requests as on 19 Dec 2026, about 25 of them. No sign-in, and no writes.
-*What to look for:* every one refused or empty. Each protected Ostiarch page sends you to sign in. All three sites send their security headers. The database API, with the public key, reads nothing and writes nothing.
-*Undo:* none needed.
+**What this step decides:** whether Ostiarch can take the daily job over. VehicleComparo may only rest after this passes.
+
+**1. Look at the receipt.** Each run of the job writes its time in the database: that is the receipt. This reads it, and writes nothing. Paste it into the Supabase SQL editor, and note both answers:
+
+```sql
+-- Foundation 0.8.2: when the keep-awake job last ran. Look-only.
+set local role vehiclecomparo_owner;
+select to_char(last_ping at time zone 'America/Los_Angeles', 'Dy DD Mon YYYY HH24:MI:SS') as last_run_pacific, pings as runs_so_far
+from ops.keepalive_receipt;
+```
+
+(The first line borrows the role that owns the receipt, for this one look. The master account can't read it directly. If it says `permission denied`, stop and tell Boswell: step C's `master_may_step_into` is about this.)
+
+**2. Run the job, with your go.** In Vercel, open the project `tekkster-foundation` → **Observability** → **Cron Jobs**. ("Cron" is the name for a job run by a clock.) `/api/keepalive` is listed there. In its row, open the **⋯** menu and choose **Run**. Nothing visible happens. The exact labels may differ.
+
+**3. Look at its log straight away.** Same **⋯** menu → **Log**. Vercel keeps these lines for about an hour.
+
+**4. Look at the receipt again,** with the same query as in 1.
+
+*What to look for:* **both** of these. One alone isn't enough.
+- The log line for `/api/keepalive` says **Status 200**.
+- The receipt's time has moved to just now, and `runs_so_far` is one higher.
+
+*If either is missing:* stop, and tell Boswell the status you saw. **Don't go on to L2 or L3: VehicleComparo stays up,** and its own job keeps the database awake.
+- **401:** the password isn't in Vercel, or it was added after the build. Set it, redeploy (Vercel → **Deployments** → the newest one's **⋯** menu → **Redeploy**), and run this step again.
+- **502:** the job was let in, but the database didn't answer as expected.
+- **A status starting with 3:** the request was sent somewhere else, so the job didn't run.
+
+K may still run tonight: it doesn't depend on the job.
+*Undo:* none needed. One extra run is harmless. So is the overlap: both sites have a daily job until L3.
 
 ### K. One real change in Ostiarch, and its Log line
 
@@ -1180,7 +1328,198 @@ Boswell shows you the exact list first, then runs it **with your go.** It is the
 
 *What this does:* two real, logged changes through the live API: one given, one taken back. They leave nothing behind but the two Log lines, as every change does.
 *What to look for:* both changes go through, and both lines are in the Log.
-*If a change says* `Not allowed: a change must be asked for directly, not from inside another statement.`: nothing was changed. Go to "If every change in Ostiarch is refused (0.8.2)", just below. Reading keeps working meanwhile.
+*If a change is refused:* nothing was changed, and reading keeps working. Two things follow:
+- **Go to "If every change in Ostiarch is refused (0.8.2)",** just below these steps. The words there are `Not allowed: a change must be asked for directly, not from inside another statement.`
+- **VehicleComparo is shelved another night.** Don't start L2, L3, L1 or L4. The repair comes first, and it needs your attention whole. Keep both VehicleComparo folders and their settings files.
+
+*Undo:* step 3 is the undo of step 1.
+
+### L2. Sign-in stops leaning on VehicleComparo's addresses
+
+**Why this comes before L3:** Google needs a public homepage and a public privacy page for the sign-in that **every** app uses. Those may still be VehicleComparo's About and Privacy pages. They go dark at L3. So Google must point somewhere else first.
+
+**1. See that the new privacy page is public.** Open `https://tekkster.works/privacy` in a private window, signed out.
+*What to look for:* the page "Privacy, in plain English". If you get a sign-in page or an error instead, stop: change nothing here, and don't go on to L3.
+
+**2. Look, and write the old values down.** Change nothing yet. Write them in a private note outside every project folder. The exact labels may differ.
+- **Supabase** → the shared project → **Authentication** → **URL Configuration:** the **Site URL**, and every line under **Redirect URLs**.
+- **Google Cloud** (`console.cloud.google.com`) → the project made for VehicleComparo → **Google Auth Platform** → **Branding:** the homepage link and the privacy policy link.
+
+*What to look for:* Redirect URLs holds these three. The other apps need them:
+- `https://ostiarch.tekkster.works/**`
+- `https://palimpath.tekkster.works/**`
+- `https://tekkster.works/**`
+
+If one is missing, or a line uses `*` in place of an app's name, tell Boswell before you change anything.
+
+**3. Change them, one at a time, with your go.** Change a value only if it is VehicleComparo's. If it already names something else, leave it and tell Boswell.
+
+| Where | What | New value |
+|---|---|---|
+| Supabase | Site URL (where sign-in sends people when no other address fits) | `https://tekkster.works` |
+| Supabase | Redirect URLs: each line with `vehiclecomparo` in it | remove the line |
+| Google, Branding | Homepage link | `https://tekkster.works` |
+| Google, Branding | Privacy policy link | `https://tekkster.works/privacy` |
+
+- **Leave every `localhost` line.** Those wait for another day.
+- ⛔ **Don't touch anything else in Google.** The project, its sign-in client and the client's redirect address serve every app.
+- Google may say the change needs a review. Sign-in keeps working meanwhile. If Google **refuses** an address, put the old one back, and stop before L3.
+
+**4. Sign in fresh, twice.** Open a new private window, go to `https://ostiarch.tekkster.works` and sign in with Google. Close that window. Open another, go to `https://palimpath.tekkster.works` and sign in again.
+
+*What to look for:* both sign-ins end inside the app you asked for: Ostiarch's Apps page, then Palimpath's map.
+*Undo:* put back the old values you wrote down, then sign in fresh again. If a sign-in fails, do this at once, and stop before L3.
+
+### L3. VehicleComparo's resting page goes live
+
+**Only if I2, K and L2 all passed.** This sends VehicleComparo's branch to GitHub as its new `main`, and Vercel builds it. From then on every page answers "VehicleComparo is resting". **With your go:**
+
+```
+! cd ~/tetsuapps/VehicleComparo-r2 && git push origin security-r2:main
+```
+
+*What this does:* the site stops serving its pages, forms and background jobs. Its own daily job stops too: Ostiarch's runs from now on. The data isn't touched.
+*What to look for:* the push lists `security-r2 -> main`, and VehicleComparo's Vercel build says "Ready". If the push is refused, `main` has something the branch lacks: stop and tell Boswell. If the build fails, the old site stays up: stop here.
+
+**Right after "Ready", look at the live page.** Open `https://vehiclecomparo.tekkster.works`. It says "VehicleComparo is resting" and "This site is switched off for now. Its data is kept.", with a link to Ostiarch.
+
+Then this asks two of its addresses for their status and headers (the notes a site sends along with a page). It only reads:
+
+```
+! curl -sI https://vehiclecomparo.tekkster.works/ https://vehiclecomparo.tekkster.works/about
+```
+
+*What to look for,* twice, once for each address:
+- The first line says `503`. That means "not available for now", and it is right.
+- `content-security-policy: frame-ancestors 'none'`
+- `x-frame-options: DENY`
+- `x-content-type-options: nosniff`
+- `referrer-policy: strict-origin-when-cross-origin`
+- `strict-transport-security: max-age=63072000; includeSubDomains`
+
+If a header is missing, tell Boswell before L4. So far they were only seen on a local run. A longer address that ends in `/`, such as `/about/`, first gets a redirect (`308`). That is normal.
+
+**Then look at the job lists.** In Vercel, VehicleComparo's project → **Observability** → **Cron Jobs** lists no job. `tekkster-foundation` still lists `/api/keepalive`.
+
+*Undo, before L4:* in Vercel, "Promote" VehicleComparo's previous deployment. The old site and its job come back. *After L4,* the old site would come back without its two keys. Follow "How to bring it back, in order" in VehicleComparo's `docs/shelved.md` instead.
+
+### L1. Back up VehicleComparo's data, and read it back
+
+**Why now:** the site can't change the data any more. Wait five minutes after L3 first, so that anything it had already started has ended. (The step is called L1, but it comes after L3.)
+
+This copies VehicleComparo's 12 tables, its two bookkeeping tables and its row rules into a new folder on this laptop. It reads the live database and changes nothing there. Run it in your **own terminal window:**
+
+```
+cd ~/tetsuapps/VehicleComparo-r2 && npm run backup
+```
+
+*What this does:* it writes the files, reads every one back from the disk, and compares each with the database's own count. Only then does it say "complete". The folder is `~/tetsuapps/vehiclecomparo-backup-<date-time>`.
+*What to look for:* 15 lines like `✅ public.vehicles: 6 rows`, then a line that starts `BACKUP COMPLETE`, then the last line about photos:
+- `The photo bucket is empty: no photos to download.` Go on.
+- **A line with ⚠️ and a number of `PHOTOS IN THE BUCKET, AND NOT IN THIS BACKUP`:** stop before L4. The photos must be downloaded first. Tell Boswell.
+
+⛔ **Anything else means stop. Delete no key.**
+- **`❌ BACKUP FAILED: …`,** or any other ❌: tell Boswell the line. Nothing in the database was changed.
+- **Nothing happens for a few minutes:** press Ctrl-C, delete no key, and try again.
+
+Then look at the folder yourself. This lists the files by name, and shows nothing inside them:
+
+```
+! ls ~/tetsuapps/vehiclecomparo-backup-*/
+```
+
+*What to look for:* 15 files ending `.jsonl`, and `manifest.json`. **No `INCOMPLETE.txt`:** a folder that has it didn't finish, so don't rely on it. If you tried more than once there is more than one folder: one of them must be complete.
+
+⚠️ **The folder holds real people's data.** Keep it private. Never put it in a git repository.
+*Undo:* none needed. Keep the folder.
+
+### L4. The two keys stop working
+
+⚠️ ⚠️ ⚠️ **THIS CAN'T BE UNDONE.** A deleted key never works again. A new one can be made, but it is a different key.
+
+**Start only if** I2, K, L2, L3 and L1 all passed: `BACKUP COMPLETE`, and no photos left to download.
+
+**The two keys:** VehicleComparo's secret key for the shared Supabase project, `SUPABASE_SECRET_KEY`, and its AI key from Anthropic, `ANTHROPIC_API_KEY`.
+
+**1. Look for either key in every other Vercel project.** Look at names only. Never show a value. In Vercel, open each project except VehicleComparo's → **Settings** → **Environments** → each environment → **Environment Variables**. The exact labels may differ.
+
+*What to look for:*
+- `tekkster-foundation` has three names: `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` and `CRON_SECRET`.
+- Palimpath's project has two: `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`.
+- No other project has `SUPABASE_SECRET_KEY`, `ANTHROPIC_API_KEY`, or any other name with `SECRET_KEY`, `SERVICE` or `ANTHROPIC` in it.
+
+**If one does, stop. Delete nothing.** Tell Boswell the project and the name.
+
+**2. Check that VehicleComparo's older deployments are covered.** Each older deployment has its own address, and still runs the old site. In Vercel, open VehicleComparo's project → **Settings** → **Deployment Protection**. The exact labels may differ.
+- It should be on, for the deployments' own addresses. The production address stays open: it shows the resting page.
+- If it is off, turn it on, **with your go.** Vercel may call the right choice "Standard Protection".
+- **Then try one.** In **Deployments**, pick one from before tonight, copy its own address, and open it in a private window. *What to look for:* Vercel's own sign-in page, not VehicleComparo. If you see VehicleComparo, stop and tell Boswell.
+
+*Why it matters even without the two keys:* the old site also uses the public key, and that one keeps working. This protection is what closes the old site.
+
+**3. ⚠️ Delete the Supabase secret key, with your go.** In Supabase, open the shared project, not the scratch one → **Project Settings** → **API Keys** → **Secret keys**. Delete the secret key VehicleComparo uses.
+- ⛔ **Leave the publishable key.** Every app signs in with it.
+- If there is more than one secret key, stop and tell Boswell their names, never their values.
+
+**4. Open Ostiarch and Palimpath again.** Reload both, signed in. *What to look for:* Ostiarch's People & Roles loads its grid, and Palimpath's map loads. If either fails, tell Boswell at once.
+
+**5. ⚠️ Delete VehicleComparo's Anthropic key, with your go.** At `platform.claude.com` → **API Keys**, delete the key made for VehicleComparo.
+
+*If only one of the two gets deleted tonight:* nothing breaks. They don't depend on each other. Do the other one later.
+
+**6. ⚠️ Delete one settings file, with your go.** This removes the settings file of the release folder only. It can't be undone:
+
+```
+! rm ~/tetsuapps/VehicleComparo-r2/.env.local
+```
+
+*What to look for:* no output.
+
+⛔ **`~/tetsuapps/VehicleComparo/.env.local` STAYS.** It is a different file, in the usual folder. The foundation's database steps run from there, and so does the repair in the next section. It holds the login they need. It stays until these steps name another home for it.
+
+**Never delete these, tonight or later:**
+- **The Google project, or its sign-in client.** It was made for VehicleComparo, but every app signs in through it.
+- **The shared Supabase project.** It may still carry VehicleComparo's name. It holds every app's data.
+- **VehicleComparo's row in Ostiarch.** Its roles hang from that row.
+
+**And keep `vehiclecomparo.tekkster.works` attached to its Vercel project.** The shared sign-in cookie reaches every tekkster.works address, so each address must stay in our hands. VehicleComparo's `docs/shelved.md` says what to do first if that project is ever deleted.
+
+*What this does:* the site was already resting. Now its two private keys open nothing either, wherever a copy may be.
+*Undo:* **none.** VehicleComparo's `docs/shelved.md` says how to make new keys if it ever comes back.
+
+### J. The outsider probe
+
+Boswell shows you the exact list first, then runs it **with your go.** It is the same set of signed-out requests as on 19 Dec 2026, about 25 of them, with the new ones named below. No sign-in, and no writes.
+
+*What to look for:*
+- **The database API,** with the public key, reads nothing and writes nothing.
+- **Ostiarch:** each protected page sends you to sign in. `/api/keepalive` without the password answers **401**, and an address below it, such as `/api/keepalive/x`, sends you to sign in.
+- **VehicleComparo's address:** pages, `/api/keepalive` and `/api/fill` all answer **503** with the resting page.
+- **One old VehicleComparo deployment address:** Vercel's own sign-in, not the old site.
+- **All three sites** (Ostiarch, Palimpath and VehicleComparo) send the five security headers listed at L3.
+
+*If anything else answers:* tell Boswell before you close the evening.
+*Undo:* none needed.
+
+### Next day. The daily job's first run by itself
+
+**Why:** I2 proved the job works when you press Run. Only the clock can prove the schedule.
+
+**When:** after 9 in the morning, Pacific. The job is set for 15:00 UTC (7 am Pacific in winter, 8 am in summer), and Vercel may start it up to an hour later.
+
+Paste this into the Supabase SQL editor. It is I2's query again, and it only reads:
+
+```sql
+-- Foundation 0.8.2: when the keep-awake job last ran. Look-only.
+set local role vehiclecomparo_owner;
+select to_char(last_ping at time zone 'America/Los_Angeles', 'Dy DD Mon YYYY HH24:MI:SS') as last_run_pacific, pings as runs_so_far
+from ops.keepalive_receipt;
+```
+
+*What to look for:* today's date, at a time after the job was due, and `runs_so_far` higher than at the end of I2.
+*If the time is still last night's:* the clock didn't start the job. It isn't urgent the same hour: a free database pauses only after about a week without use. Run the job by hand as in I2, and tell Boswell the same day.
+*From then on:* if Palimpath's preflight has a line about the keep-awake job, that line watches it. If it doesn't have one yet, nothing watches the job by itself: repeat this look every few days until it does.
+*Undo:* none needed.
 
 ## If every change in Ostiarch is refused (0.8.2)
 

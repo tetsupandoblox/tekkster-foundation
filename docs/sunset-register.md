@@ -226,10 +226,14 @@ The shared Supabase project moves to a paid plan. A free project pauses after ab
 5. Make the wording true again: the password paragraph on the privacy page, `CRON_SECRET` in `ostiarch/settings.example.txt` ("only these three" becomes two) and in the comment above `checkNoKeys` in `ostiarch/scripts/gate-check.ts`, README.md, `docs/ostiarch-design.md` §6.4 and `docs/database.md` step P5.
 6. Remove `CRON_SECRET` from Ostiarch's settings in Vercel.
 7. Retire the function and its receipt table in a new VehicleComparo migration; never edit an applied one. Its register has the steps.
-8. Remove this entry and its condition, then run `npm run release:check`.
+8. Remove this entry and its condition. Three places name them, and go with them:
+   - the intro of this file: "Two conditions today" becomes one;
+   - `leaving-supabase`, entry 1: `app/api/keepalive/route.ts` leaves Ostiarch's list of files;
+   - `test/sunset.test.ts`: the test on the real repository expects the `supabase-paid` entry, and `npm test` is red until that line goes.
+9. Run `npm test`, then `npm run release:check`.
 
 **Foundation files:** `ostiarch/app/api/keepalive/route.ts`, `ostiarch/lib/keepalive.ts`, `ostiarch/lib/door.ts`, `ostiarch/app/privacy/page.tsx`
 
 **Also (cannot carry a tag, or not read for tags):** `ostiarch/vercel.json`, `ostiarch/settings.example.txt`, `ostiarch/scripts/gate-check.ts`.
 
-**App-side files.** VehicleComparo: `app/api/keepalive/route.ts`, `vercel.json`, `proxy.ts`, `scripts/preflight.ts`, and the three migrations above.
+**App-side files.** VehicleComparo: `app/api/keepalive/route.ts`, `proxy.ts`, `scripts/preflight.ts`, and the three migrations above. Its `vercel.json` held only the schedule, and went when VehicleComparo was put to rest (0.8.2).
