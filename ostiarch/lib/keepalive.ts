@@ -8,6 +8,8 @@ export type PingResult = { data: unknown; error: { message: string } | null };
 export async function handleKeepalive(request: Request, secret: string | undefined, ping: () => Promise<PingResult>): Promise<Response> {
   const given = request.headers.get('authorization') ?? '';
   // No password set on the server means nobody gets in, never everybody.
+  // Said in the server's log: the 401 alone looks like a stranger's request.
+  if (!secret) console.error('keepalive: CRON_SECRET is not set');
   if (!secret || !sameText(given, `Bearer ${secret}`)) return Response.json({ ok: false }, { status: 401 });
   try {
     const { data, error } = await ping();

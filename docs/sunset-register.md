@@ -210,7 +210,7 @@ The shared Supabase project moves to a paid plan. A free project pauses after ab
 
 ### 1. The daily keep-awake job
 
-**What it is.** Once a day, at 15:00 UTC, Vercel calls Ostiarch's `/api/keepalive`. The route checks the password `CRON_SECRET`, then calls the database function `public.keepalive()` signed out, with the public key. The door lets that one exact address through without a sign-in, because the route guards itself.
+**What it is.** Once a day, in the hour from 15:00 UTC, Vercel calls Ostiarch's `/api/keepalive`. The route checks the password `CRON_SECRET`, then calls the database function `public.keepalive()` signed out, with the public key. The door lets that one exact address through without a sign-in, because the route guards itself.
 
 **Why it exists.** Nobody may use the apps for a week, and the free project would then pause, for every app at once. VehicleComparo ran this job until 0.8.2; Ostiarch runs it from then on, so the shared database doesn't depend on one app for it.
 

@@ -8,7 +8,8 @@ import { handleKeepalive } from "@/lib/keepalive";
 export const dynamic = "force-dynamic"; // a remembered answer would wake nothing
 
 export async function GET(request: Request) {
-  // The client is made inside the call, so missing settings answer 502 like any other failure.
+  // The client is made inside the call, so in this route missing settings answer 502 like any other failure. (On the
+  // site the door needs the same two settings, and fails first.)
   // Signed out on purpose: the public key and no session. keepalive() is open to signed-out callers.
   return handleKeepalive(request, process.env.CRON_SECRET, async () => {
     const supabase = createClient(

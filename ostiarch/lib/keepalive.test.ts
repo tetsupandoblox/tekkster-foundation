@@ -21,14 +21,20 @@ function serverLog(t: TestContext) {
   return () => log.mock.calls.map((c) => c.arguments.join(' ')).join('\n');
 }
 
-test('keepalive: no password set on the server is 401 for everyone, and the database is not called', async () => {
+test('keepalive: no password set on the server is 401 for everyone, the log says so, and the database is not called', async (t) => {
+  const log = t.mock.method(console, 'error', () => {});
   for (const unset of [undefined, '']) for (const given of [undefined, '', 'Bearer ', 'Bearer undefined', `Bearer ${SECRET}`]) {
     const db = database(awake);
-    assert.equal((await handleKeepalive(ask(given), unset, db.ping)).status, 401, `${unset} / ${given}`);
+    log.mock.resetCalls();
+    const res = await handleKeepalive(ask(given), unset, db.ping);
+    assert.equal(res.status, 401, `${unset} / ${given}`);
+    assert.deepEqual(await res.json(), { ok: false });
     assert.equal(db.calls, 0);
+    assert.deepEqual(log.mock.calls.map((c) => c.arguments), [['keepalive: CRON_SECRET is not set']]);
   }
 });
-test('keepalive: no header, or a wrong password (same length, shorter, longer, no "Bearer"), is 401, and the database is not called', async () => {
+test('keepalive: no header, or a wrong password (same length, shorter, longer, no "Bearer"), is 401, nothing is logged, and the database is not called', async (t) => {
+  const logged = serverLog(t);
   for (const given of [undefined, '', 'Bearer made-up-passworD', 'Bearer made-up', `Bearer ${SECRET}x`, SECRET]) {
     const db = database(awake);
     const res = await handleKeepalive(ask(given), SECRET, db.ping);
@@ -36,6 +42,7 @@ test('keepalive: no header, or a wrong password (same length, shorter, longer, n
     assert.deepEqual(await res.json(), { ok: false });
     assert.equal(db.calls, 0, String(given));
   }
+  assert.equal(logged(), '');
 });
 test('keepalive: the right password and the answer 1 is 200 { ok: true }, with one database call', async () => {
   const db = database(awake);

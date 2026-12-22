@@ -4,7 +4,7 @@
 //
 // Every route the door judges is listed here, so the route check (scripts/gate-check.ts) can prove none is missing:
 //   public (anyone):                       /login  /auth/callback  /privacy
-//   public, this exact address only:     /api/keepalive (the daily job; it guards itself with CRON_SECRET)
+//   public, this exact address only:       /api/keepalive (the daily job; it guards itself with CRON_SECRET)
 //   signed in only, guest or not:          /not-invited (guests are sent home)  /auth/signout
 //   guests only:                           everything else, including / (Apps) and /account
 //   guests who manage an app:              /people and /settings (anyone else is sent to /)
