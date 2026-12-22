@@ -3,7 +3,7 @@
 --      (public.members). It reads and changes guests only through the foundation's own functions.
 --   2. The change path accepts only a direct call: request_change runs only when the statement the caller sent is itself
 --      the call, with nothing in between, and only while public holds no function named request_change but the
---      foundation's own doorway.
+--      foundation's own doorway, and none that stands in for one of Postgres's own that the call uses.
 --   3. The change path's lock is the log's own: every change locks foundation.change_log in EXCLUSIVE mode to the end of
 --      its transaction (take_change_lock), and only the log's owner may lock it so.
 --   4. In Ostiarch itself (the app foundation), only the platform owner gives someone else a role with powers (any
@@ -55,6 +55,9 @@ end $check$;
 -- And one more, with its own words: d. public holds exactly one function named request_change, and it is the
 -- foundation's own doorway: (text, text, jsonb), owned by schema foundation's owner (require_direct_change, below).
 -- While any other exists, every change is refused.
+-- And e, with its own words: public holds no function that would be picked in place of one of Postgres's own that the
+-- API's statement uses without naming its schema. That is one name, json_agg (why only that one: require_direct_change,
+-- below). While one exists, every change is refused; a function of any other name in public changes nothing.
 -- If Supabase's API ever words its call differently, every change is refused: see docs/database.md, "If every change in
 -- Ostiarch is refused". The repair replaces direct_change_text only.
 
@@ -77,10 +80,11 @@ $$;
 -- check. Each test sits on its own line. The stack below is a direct call's, as Postgres 17 words it in English (measured
 -- on scratch, 20 Dec 2026): this check (line 5 is the get diagnostics line, so keep the lines above it as they are),
 -- inside the inner request_change's statement 2, inside the doorway's statement 1. Anything in between adds a line.
+-- Every type it names is written with its schema, as every table and function in it is.
 create or replace function foundation.require_direct_change()
 returns void language plpgsql set search_path = '' as $$
 declare
-  stack text;
+  stack pg_catalog.text;
 begin
   get diagnostics stack = pg_context;
   if pg_trigger_depth() <> 0
@@ -94,12 +98,20 @@ begin
   --    (text, text, jsonb), owned by whoever owns schema foundation (as the identity check's "every public function with
   --    a doorway's name belongs to the foundation" asks). Any other, of any signature or kind, stops every change until
   --    it is removed. Below the get diagnostics line, so the stack above is unchanged.
-  if (select count(*) from pg_catalog.pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = 'request_change') <> 1
+  if (select count(*) from pg_catalog.pg_proc p where p.pronamespace = 'public'::pg_catalog.regnamespace and p.proname = 'request_change') <> 1
      or not exists (select 1 from pg_catalog.pg_proc p
-                     where p.pronamespace = 'public'::regnamespace and p.proname = 'request_change' and p.prokind = 'f'
+                     where p.pronamespace = 'public'::pg_catalog.regnamespace and p.proname = 'request_change' and p.prokind = 'f'
                        and pg_catalog.oidvectortypes(p.proargtypes) = 'text, text, jsonb'
                        and p.proowner = (select n.nspowner from pg_catalog.pg_namespace n where n.nspname = 'foundation')) then
     raise exception using errcode = '42501', message = 'Not allowed: no change is taken while public holds a function named request_change other than the foundation''s own. Once it is removed, changes work again.';
+  end if;
+  -- e. public holds no function that stands in for one of Postgres's own in the API's statement. The statement names
+  --    json_to_record, json_agg, current_setting and two operators (->, and the = of nullif) without a schema. Postgres's
+  --    json_agg takes any type, so one in public that names the type would be picked. The others are asked for with exactly
+  --    the types Postgres's own take, so theirs always win (tried on scratch, 22 Dec 2026). Any signature or kind counts.
+  --    If the API's statement ever names another function that takes any type, its name joins this line.
+  if exists (select 1 from pg_catalog.pg_proc p where p.pronamespace = 'public'::pg_catalog.regnamespace and p.proname = 'json_agg') then
+    raise exception using errcode = '42501', message = 'Not allowed: no change is taken while public holds a function that stands in for one of Postgres''s own. Once it is removed, changes work again.';
   end if;
 end $$;
 

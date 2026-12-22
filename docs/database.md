@@ -1627,17 +1627,39 @@ So if that wording changes, every change is refused. Three things can cause it:
 5. **Try the change again** in Ostiarch: it goes through, and the Log has its line.
 6. **Then release 0.8.3:** the CHANGELOG's 0.8.3 entry gets its date and wording, then `npm run release:check`, then the tag `v0.8.3` (with your go), then both apps' pins move to `#v0.8.3`, then `main` is pushed. The same as 0.8.2's steps A, E, F and I.
 
-If the call stack changed instead, 0013 replaces `foundation.require_direct_change` the same way, with the stack the scratch run printed. It starts from 0012's version, so its fourth test (below) stays.
+If the call stack changed instead, 0013 replaces `foundation.require_direct_change` the same way, with the stack the scratch run printed. It starts from 0012's version, so its last two tests (below) stay.
+
+**One more look at the new wording.** Read what stands after the call, too. Boswell checks each of Postgres's functions named there without a schema. If one takes any type, as `json_agg` does, its name joins the last test in `foundation.require_direct_change`, in the same 0013.
 
 **A different sentence: another function named request_change.** If every change says this instead:
 
 > Not allowed: no change is taken while public holds a function named request_change other than the foundation's own. Once it is removed, changes work again.
 
-then schema `public` holds a second function named `request_change`, beside the foundation's own doorway (`public.request_change(text, text, jsonb)`). This is the change path's fourth test, and it refuses on purpose. Nothing needs repairing in the foundation:
+then schema `public` holds a second function named `request_change`, beside the foundation's own doorway (`public.request_change(text, text, jsonb)`). The change path refuses on purpose while it is there. Nothing needs repairing in the foundation:
 
 1. See every function of that name, whoever owns it. In the SQL editor: `select oidvectortypes(proargtypes) as args, prokind, pg_get_userbyid(proowner) as owner from pg_proc where pronamespace = 'public'::regnamespace and proname = 'request_change';`. There should be exactly one row: `text, text, jsonb`, kind `f`, owned by the foundation's owner. Any other row is the one to remove. (An app's preflight line "every public function with a doorway's name belongs to the foundation" also names it, unless it belongs to the foundation's own owner.)
 2. Its owner removes it (`drop function public.request_change(<its argument types>)`), with your go.
 3. Try the change again in Ostiarch.
+
+**A third sentence: a function that stands in for one of Postgres's own.** If every change says this instead:
+
+> Not allowed: no change is taken while public holds a function that stands in for one of Postgres's own. Once it is removed, changes work again.
+
+then schema `public` holds a function named `json_agg`. Postgres has its own function of that name, and every change through Ostiarch uses it. The change path won't run while there is a second one. It refuses on purpose. Nothing needs repairing in the foundation.
+
+1. **See it, and whose it is.** This only reads. Paste it into the SQL editor:
+
+   ```sql
+   -- Foundation 0.8.2, the repair page: a function that stands in for json_agg. Look-only.
+   set local search_path = '';
+   select oidvectortypes(proargtypes) as args, prokind, pg_get_userbyid(proowner) as owner, prosrc as what_it_does
+   from pg_proc where pronamespace = 'public'::regnamespace and proname = 'json_agg';
+   ```
+
+   There should be no row at all.
+2. **Stop, and tell Boswell the owner.** Remove nothing yet. Nobody should have made this function, so first find out how it got there.
+3. **Only then is it removed, with your go.** Its owner does it: `drop function public.json_agg(<its argument types>)`.
+4. Try the change again in Ostiarch.
 
 **Before 0012 goes live:** check that you can find live's Postgres log in the dashboard (step B of "Foundation 0.8.2: going live"). The diagnosis depends on it.
 

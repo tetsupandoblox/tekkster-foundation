@@ -6,7 +6,8 @@
 //   2. The change path accepts only a direct call: a call from inside another statement (a trigger, a table rule, a
 //      default, a check, an index, a generated column, a function in between, a look-alike) is refused and logs nothing;
 //      both shapes of a direct call are accepted; each of the three tests is shown to matter; and while public holds
-//      another function named request_change, every change is refused until it is removed (the fourth test).
+//      another function named request_change, every change is refused until it is removed (the fourth test). The same while
+//      public holds a function that would be picked in place of one of Postgres's own that the API's call uses (the fifth).
 //   3. The identity check reads app code in the database itself: no app code names a doorway that writes, no app function
 //      runs SQL from a string, and every public function with a doorway's name belongs to the foundation. Before the
 //      handover the lines say "not judged yet"; after it they judge, and each kind of object turns its own line red.
@@ -172,8 +173,10 @@ const API_TYPES = Object.assign([114, 20, 20], { getTypeParser: pg.types.getType
 const REFUSAL = /^Not allowed: a change must be asked for directly, not from inside another statement\.$/;
 // The fourth test's words: public holds exactly one function named request_change, the foundation's own.
 const PAUSED = /^Not allowed: no change is taken while public holds a function named request_change other than the foundation's own\. Once it is removed, changes work again\.$/;
+// The fifth test's words: a function in public that would be picked in place of one of Postgres's own that the API's call uses.
+const STANDS_IN = /^Not allowed: no change is taken while public holds a function that stands in for one of Postgres's own\. Once it is removed, changes work again\.$/;
 type Query = string | { text: string; values?: unknown[]; types?: unknown };
-type Outcome = { through: boolean; refused: boolean; paused: boolean; logged: number; said: string; seen?: string | null };
+type Outcome = { through: boolean; refused: boolean; paused: boolean; standsIn: boolean; logged: number; said: string; seen?: string | null };
 
 async function directCallOnly(db: pg.Client, E: Expect, ctx: { ownerSub: string; ownerEmail: string }): Promise<void> {
   const at = (local: string) => [local, 'example.invalid'].join('@'); // built at run time: no address in this file
@@ -202,7 +205,8 @@ async function directCallOnly(db: pg.Client, E: Expect, ctx: { ownerSub: string;
       } catch (e) { err = e as { code?: string; message?: string }; await db.query('rollback to savepoint s2_stmt'); await db.query('reset role'); }
       const logged = (await logCount()) - before;
       return { through: !err && logged > 0, refused: err?.code === '42501' && REFUSAL.test(err.message ?? '') && logged === 0,
-        paused: err?.code === '42501' && PAUSED.test(err.message ?? '') && logged === 0, logged,
+        paused: err?.code === '42501' && PAUSED.test(err.message ?? '') && logged === 0,
+        standsIn: err?.code === '42501' && STANDS_IN.test(err.message ?? '') && logged === 0, logged,
         said: err ? `${err.code} ${(err.message ?? '').slice(0, 140)}` : `accepted, ${logged} line(s)`, seen: look ? await look() : undefined };
     } finally { await db.query('rollback to savepoint s2_try'); await db.query('reset role'); }
   };
@@ -288,7 +292,7 @@ async function directCallOnly(db: pg.Client, E: Expect, ctx: { ownerSub: string;
   const TEXT_TEST = 'not foundation.direct_change_text(current_query())';
   const STACK_TEST = 'stack is distinct from';
   const DEPTH_TEST = 'pg_trigger_depth() <> 0';
-  const ONE_DOORWAY_TEST = "raise exception using errcode = '42501', message = 'Not allowed: no change is taken";
+  const ONE_DOORWAY_TEST = "raise exception using errcode = '42501', message = 'Not allowed: no change is taken while public holds a function named";
   async function sabotaged(label: string, swaps: [string, string][]): Promise<Record<string, Outcome>>;
   async function sabotaged<T>(label: string, swaps: [string, string][], then: () => Promise<T>): Promise<T>;
   async function sabotaged(label: string, swaps: [string, string][], then: () => Promise<unknown> = run) {
@@ -305,6 +309,9 @@ async function directCallOnly(db: pg.Client, E: Expect, ctx: { ownerSub: string;
   const OFF_DEPTH: [string, string] = [DEPTH_TEST, 'false'];
   // The fourth test still looks, but only says so (a notice) instead of stopping the change.
   const OFF_ONE_DOORWAY: [string, string] = [ONE_DOORWAY_TEST, ONE_DOORWAY_TEST.replace('raise exception', 'raise notice')];
+  // The fifth test, the same way.
+  const FIFTH_TEST = "raise exception using errcode = '42501', message = 'Not allowed: no change is taken while public holds a function that stands in";
+  const OFF_STANDS_IN: [string, string] = [FIFTH_TEST, FIFTH_TEST.replace('raise exception', 'raise notice')];
   const show = (o: Record<string, Outcome>) => list(o, (x) => x.through).map((l) => l.split(':')[0]).join(', ') || 'none';
 
   // ── Public holds exactly one function named request_change, the foundation's ──────────────────────────────────
@@ -360,6 +367,58 @@ async function directCallOnly(db: pg.Client, E: Expect, ctx: { ownerSub: string;
   const noFourth = await sabotaged('fourth test off', [OFF_ONE_DOORWAY], () => runCases(OFF4));
   E(`2. sabotage: with the fourth test off, an overload's change is accepted, and ordinary calls beside another function of that name are accepted (${seen(noFourth, OFF4)})`,
     noFourth['text, untyped by name'].which === 'overload' && noFourth['text, the API'].which === 'foundation' && noFourth["integer, the suites' shape"].which === 'foundation');
+
+  // ── No function in public stands in for one of Postgres's own that the API's call uses (the fifth test) ───────
+  // The API's statement names these without a schema, so the database looks each one up. Read on scratch, 22 Dec 2026:
+  //   json_agg         takes any type, so a function in public that names the type (bigint) is the closer match: it can win;
+  //   json_to_record   is asked for with exactly the type it takes (json): Postgres's own wins;
+  //   current_setting  is asked for with a literal and a boolean: Postgres's own wins;
+  //   -> and =         (= is what nullif uses) take exactly the types given: Postgres's own win;
+  //   the types text and jsonb: pg_catalog is searched before public, so Postgres's own win.
+  // So json_agg is the one name the fifth test refuses. Each stand-in below asks for a second change ("second").
+  const second = (who: string) => call(`second.${who}`);
+  const standIn = (name: string, args: string, returns: string, value: string) => [`create function public.${name}(${args}) returns ${returns} language sql as $f$ select ${value} $f$`];
+  const CAN_WIN: Record<string, string[]> = {
+    'json_agg(bigint)': standIn('json_agg', 'bigint', 'json', `to_json(${second('bigint')})`),
+    'json_agg(double precision)': standIn('json_agg', 'double precision', 'json', `to_json(${second('double')})`),
+    'json_agg(bigint, integer default 1)': standIn('json_agg', 'bigint, integer default 1', 'json', `to_json(${second('defaulted')})`),
+    'json_agg(variadic bigint[])': standIn('json_agg', 'variadic bigint[]', 'json', `to_json(${second('variadic')})`),
+  };
+  const row = `row('whitelist'::text, 'vehiclecomparo'::text, jsonb_build_object('email', 'row' || (${second('record')})::text || '@example.invalid', 'name', 'x', 'role', 'member'))`;
+  const operator = (name: string, left: string, right: string, returns: string, value: string) => [...standIn('scratch_op', `${left}, ${right}`, returns, value),
+    `create operator public.${name} (leftarg = ${left}, rightarg = ${right}, function = public.scratch_op)`];
+  const CANNOT_WIN: Record<string, string[]> = {
+    'a function of an ordinary name': standIn('scratch_harmless', 'bigint', 'json', 'to_json($1)'),
+    "a function sharing another of Postgres's names (as an extension's may)": standIn('lower', 'bigint', 'text', '$1::text'),
+    'json_to_record(json)': standIn('json_to_record', 'json', 'record', row),
+    'json_to_record(anyelement)': standIn('json_to_record', 'anyelement', 'record', row),
+    'current_setting(text, boolean)': standIn('current_setting', 'text, boolean', 'text', `(${second('setting')})::text`),
+    'current_setting(varchar, boolean)': standIn('current_setting', 'varchar, boolean', 'text', `(${second('setting')})::text`),
+    'operator ->(json, integer)': operator('->', 'json', 'integer', 'json', `to_json(${second('arrow')})`),
+    'operator =(text, text)': operator('=', 'text', 'text', 'boolean', `${second('equals')} is null`),
+    'type public.text': [...standIn('scratch_type', 'v pg_catalog.text', 'boolean', `${second('type')} is not null`), 'create domain public.text as pg_catalog.text check (public.scratch_type(value))'],
+    'type public.jsonb': [...standIn('scratch_type', 'v pg_catalog.jsonb', 'boolean', `${second('type')} is not null`), 'create domain public.jsonb as pg_catalog.jsonb check (public.scratch_type(value))'],
+  };
+  const beside = async (cases: Record<string, string[]>) => { const out: Record<string, Outcome> = {}; for (const [n, setup] of Object.entries(cases)) out[n] = await ask(setup, api('first')); return out; };
+  const said = (o: Record<string, Outcome>, pick: (x: Outcome) => boolean) => Object.entries(o).filter(([, x]) => pick(x)).map(([n, x]) => `${n}: ${x.said}`).join('; ');
+  const standsIn = await beside(CAN_WIN);
+  const letIn = said(standsIn, (x) => !x.standsIn);
+  E(`2. while public holds a function that stands in for json_agg, every change through the API is refused with the fifth test's words and logs nothing (${Object.values(standsIn).filter((x) => x.standsIn).length}/${Object.keys(CAN_WIN).length}${letIn ? `; not so: ${letIn}` : ''})`, letIn === '');
+  const suiteBeside = await ask(CAN_WIN['json_agg(bigint)'], suites('suite.beside'));
+  E(`2. the same for the suites' shape: refused with the fifth test's words (${suiteBeside.said})`, suiteBeside.standsIn);
+  const harmless = await beside(CANNOT_WIN);
+  const stopped = said(harmless, (x) => !(x.through && x.logged === 1));
+  E(`2. beside a function, operator or type in public that can't win, a change through the API works and is logged exactly once (${Object.values(harmless).filter((x) => x.through && x.logged === 1).length}/${Object.keys(CANNOT_WIN).length}${stopped ? `; not so: ${stopped}` : ''})`, stopped === '');
+  const taken = await beside({ removed: [...CAN_WIN['json_agg(bigint)'], 'drop function public.json_agg(bigint)'] });
+  E(`2. once the stand-in is removed, a change through the API works again and is logged once (${taken.removed.said})`, taken.removed.through && taken.removed.logged === 1);
+  // Sabotage: with the fifth test switched off, each stand-in makes a second change, in the first caller's name.
+  const noFifth = await sabotaged('fifth test off', [OFF_STANDS_IN], () => beside(CAN_WIN));
+  const notReal = said(noFifth, (x) => x.logged !== 2);
+  E(`2. sabotage: with the fifth test off, each stand-in makes a second change (${Object.values(noFifth).filter((x) => x.logged === 2).length}/${Object.keys(CAN_WIN).length}${notReal ? `; not so: ${notReal}` : ''})`, notReal === '');
+  // Sabotage: a fifth test that refused every name shared with Postgres would stop changes beside a harmless function.
+  const tooWide = await sabotaged('fifth test too wide', [[`p.proname = 'json_agg'`, `exists (select 1 from pg_catalog.pg_proc b where b.pronamespace = 'pg_catalog'::pg_catalog.regnamespace and b.proname = p.proname)`]],
+    () => beside({ lower: CANNOT_WIN["a function sharing another of Postgres's names (as an extension's may)"] }));
+  E(`2. sabotage: a fifth test that refuses every shared name stops a change beside a harmless one (${tooWide.lower.said})`, tooWide.lower.standsIn);
 
   // ── Each of the first three tests matters ───────────────────────────────────────────────────────────────────────
   // The look-alike request_change(json) among the calls above is stopped by both the stack test and the fourth test.

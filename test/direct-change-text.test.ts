@@ -33,3 +33,13 @@ test('direct_change_text: the scratch capture and live\'s pg_stat_statements tex
   const head = (t: string) => t.slice(0, t.indexOf(CALL));
   assert.equal(head(fixture('api-request-change-live.sql')), head(fixture('api-request-change.sql')).replace('LIMIT 1)', 'LIMIT $4)'));
 });
+
+test('require_direct_change (0012): every type it names is written with its schema', () => {
+  const from = readdirSync(dir).filter((f) => /^\d{4}_.*\.sql$/.test(f) && read(f).includes('create or replace function foundation.require_direct_change(')).sort().pop() ?? '';
+  const text = read(from);
+  const start = text.indexOf('create or replace function foundation.require_direct_change(');
+  const body = text.slice(start, text.indexOf('end $$;', start)).replace(/--.*$/gm, '');
+  const named = [body.match(/declare\s+stack ([\w.]+);/)?.[1], ...[...body.matchAll(/::([\w.]+)/g)].map((m) => m[1])];
+  assert.ok(named.length >= 4, `the types were not found (${named.join(', ')})`);
+  assert.deepEqual(named.filter((n) => !n?.startsWith('pg_catalog.')), []);
+});
