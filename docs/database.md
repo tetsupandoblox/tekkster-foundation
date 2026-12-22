@@ -996,6 +996,19 @@ Five more things change outside the database:
 
 *What to look for:* both paths printed back. The first must be the folder that holds `FOUNDATION_MIGRATE_DATABASE_URL`. (0.8.1 ran from the `-ostiarch` worktrees. Their copies were deleted on 15 Dec 2026.) If either says "No such file or directory", stop and tell Boswell. Name the folder you find; don't guess.
 
+**Then check that three settings are filled in.** This counts the lines that have each name and a value after it. It prints only the name and the count, never the value:
+
+```
+! n=FOUNDATION_MIGRATE_DATABASE_URL; echo "VehicleComparo $n: $(grep -cE "^$n=[\"']?[^\"'[:space:]#]" ~/tetsuapps/VehicleComparo/.env.local)"; for n in MIGRATE_DATABASE_URL SUPABASE_DB_URL; do echo "VehicleComparo-r2 $n: $(grep -cE "^$n=[\"']?[^\"'[:space:]#]" ~/tetsuapps/VehicleComparo-r2/.env.local)"; done
+```
+
+*What to look for:* three lines, and each ends in `1`:
+- `VehicleComparo FOUNDATION_MIGRATE_DATABASE_URL: 1` (step D uses it)
+- `VehicleComparo-r2 MIGRATE_DATABASE_URL: 1` (step H uses it)
+- `VehicleComparo-r2 SUPABASE_DB_URL: 1` (the backup, L1, uses it)
+
+A `0` means the setting is missing or empty. Any answer but `1`: stop and tell Boswell the line. Don't open the file in the chat.
+
 **The order at a glance:**
 
 | Step | What happens | Where |
@@ -1005,6 +1018,7 @@ Five more things change outside the database:
 | B | Find live's Postgres log (your own check) | the Supabase dashboard |
 | C | The grantor read (look only) | the Supabase SQL editor |
 | D | Apply 0012, as the foundation's own login | `~/tetsuapps/VehicleComparo` |
+| D2 | VehicleComparo's older deployments are closed to visitors | Vercel, the browser |
 | E | Publish the tag `v0.8.2` only | the foundation's 0.8.2 worktree |
 | F | Both apps move their pin to `#v0.8.2` | `~/tetsuapps/VehicleComparo-r2`, and Palimpath's folder |
 | G | Palimpath's preflight, all green | `~/tetsuapps/MapsInteractiveFun` |
@@ -1023,7 +1037,11 @@ Five more things change outside the database:
 
 **Why K comes right after I2, and what it proves:** K is the only true test, through the live API, of point 2 above (the change path). Everything before it was proven on scratch. If K is refused, go to "If every change in Ostiarch is refused (0.8.2)". The repair for that is ready. Then VehicleComparo is shelved another night, so that one night never carries both.
 
-**Where you may stop.** After any step up to K, you can stop for the night: VehicleComparo is still up, and its job still runs. After L3, finish L1 if you can. L4 can wait for another day.
+**Where you may stop:**
+- **After any step up to K,** you can stop for the night. VehicleComparo is still up, and its job still runs.
+- **After L2,** VehicleComparo is up, but new sign-ins there don't work. Go on to L3, or put back the Supabase values you wrote down in L2.
+- **After L3,** finish L1 if you can. L4 can wait for another day.
+- **Once L3 is done, do the next-day look, even if L4 waits.** Ostiarch's job is then the only one.
 
 ### 0. Rehearse
 
@@ -1139,6 +1157,31 @@ This changes the live database. **With your go:**
 ```
 
 *Undo:* none. **0012 is repaired forward, never undone** (see above).
+
+### D2. VehicleComparo's older deployments are closed to visitors
+
+A deployment is one built copy of a site. Vercel keeps the older ones, and each has its own address. VehicleComparo's older ones still run the old site, and L3's resting page doesn't reach them. This step closes those addresses to visitors. It comes before E, so they are closed before the release is public.
+
+**1. Look at the setting.** In Vercel, open VehicleComparo's project → **Settings** → **Deployment Protection**. Write down what it says now. The exact labels may differ.
+
+**2. If it is off, turn it on, with your go.** Choose the one that covers the deployments' own addresses and leaves the site's real address open. Vercel may call it "Standard Protection". Change it in this one project only, never for the whole account. If it is already on that way, change nothing.
+
+**3. Try an older one.** In **Deployments**, pick one from before tonight and copy its own address. Open it in a private window.
+*What to look for:* Vercel's own sign-in page. If you see VehicleComparo, stop before E and tell Boswell.
+
+**4. See that the real sites still answer.** In the same private window, open these three addresses:
+- `https://vehiclecomparo.tekkster.works`
+- `https://ostiarch.tekkster.works`
+- `https://palimpath.tekkster.works`
+
+*What to look for:* each shows its own sign-in page with the Google button, not Vercel's. Ostiarch and Palimpath are separate Vercel projects, so this setting shouldn't reach them.
+
+**5. Only if you changed the setting: see that VehicleComparo's daily job still gets in.** It still keeps the database awake until L3. In VehicleComparo's project → **Observability** → **Cron Jobs**, open the **⋯** menu of `/api/keepalive` and choose **Run**, **with your go.** Then open ⋯ → **Log** straight away.
+*What to look for:* **Status 200.** (Not tried yet: whether this setting lets the job through.)
+
+*What this does:* a visitor to an older deployment's own address meets Vercel's sign-in first. The database isn't touched.
+*If 4 or 5 goes wrong:* do the undo at once, stop before E, and tell Boswell.
+*Undo:* put the setting back to what you wrote down.
 
 ### E. Publish the tag `v0.8.2` only
 
@@ -1271,7 +1314,7 @@ Then type `clear` in your terminal, and close that window. You don't need the va
 **3. Push.** This moves the foundation's `main` to the release and sends it to GitHub, a public repository. **With your go:**
 
 ```
-cd ~/tetsuapps/tekkster-foundation && git checkout main && git merge --ff-only security-0.8.2 && git push origin main
+! cd ~/tetsuapps/tekkster-foundation && git checkout main && git merge --ff-only security-0.8.2 && git push origin main
 ```
 
 *What this does:* Ostiarch's Vercel project, `tekkster-foundation` (Root Directory `ostiarch`), builds from `main`, so this push starts its new build. The new build brings the daily job with it.
@@ -1338,8 +1381,11 @@ K may still run tonight: it doesn't depend on the job.
 
 **Why this comes before L3:** Google needs a public homepage and a public privacy page for the sign-in that **every** app uses. Those may still be VehicleComparo's About and Privacy pages. They go dark at L3. So Google must point somewhere else first.
 
-**1. See that the new privacy page is public.** Open `https://tekkster.works/privacy` in a private window, signed out.
-*What to look for:* the page "Privacy, in plain English". If you get a sign-in page or an error instead, stop: change nothing here, and don't go on to L3.
+**1. See that the two new pages are public.** Close every private window first. Then open a new one, and open both addresses in it, signed out:
+- `https://tekkster.works/about`
+- `https://tekkster.works/privacy`
+
+*What to look for:* "About Palimpath" at the first, and "Privacy, in plain English" at the second. If either asks for a sign-in or shows an error, stop there: change nothing here, and don't go on to L3.
 
 **2. Look, and write the old values down.** Change nothing yet. Write them in a private note outside every project folder. The exact labels may differ.
 - **Supabase** → the shared project → **Authentication** → **URL Configuration:** the **Site URL**, and every line under **Redirect URLs**.
@@ -1358,17 +1404,20 @@ If one is missing, or a line uses `*` in place of an app's name, tell Boswell be
 |---|---|---|
 | Supabase | Site URL (where sign-in sends people when no other address fits) | `https://tekkster.works` |
 | Supabase | Redirect URLs: each line with `vehiclecomparo` in it | remove the line |
-| Google, Branding | Homepage link | `https://tekkster.works` |
+| Google, Branding | Homepage link | `https://tekkster.works/about` |
 | Google, Branding | Privacy policy link | `https://tekkster.works/privacy` |
 
+- **Why `/about` for the homepage:** `https://tekkster.works` by itself leads to a sign-in page. Google needs one that anyone can open.
 - **Leave every `localhost` line.** Those wait for another day.
 - ⛔ **Don't touch anything else in Google.** The project, its sign-in client and the client's redirect address serve every app.
 - Google may say the change needs a review. Sign-in keeps working meanwhile. If Google **refuses** an address, put the old one back, and stop before L3.
 
-**4. Sign in fresh, twice.** Open a new private window, go to `https://ostiarch.tekkster.works` and sign in with Google. Close that window. Open another, go to `https://palimpath.tekkster.works` and sign in again.
+**4. Sign in fresh, twice.** Private windows share a sign-in while any of them is open, so close them all each time.
+- Close every private window first. Open a new one, go to `https://ostiarch.tekkster.works` and sign in with Google.
+- Close every private window again. Open a new one, go to `https://palimpath.tekkster.works` and sign in with Google.
 
 *What to look for:* both sign-ins end inside the app you asked for: Ostiarch's Apps page, then Palimpath's map.
-*Undo:* put back the old values you wrote down, then sign in fresh again. If a sign-in fails, do this at once, and stop before L3.
+*Undo:* put back the old values you wrote down, then sign in fresh again, as in 4. If a sign-in fails, do this at once, and stop before L3.
 
 ### L3. VehicleComparo's resting page goes live
 
@@ -1379,7 +1428,7 @@ If one is missing, or a line uses `*` in place of an app's name, tell Boswell be
 ```
 
 *What this does:* the site stops serving its pages, forms and background jobs. Its own daily job stops too: Ostiarch's runs from now on. The data isn't touched.
-*What to look for:* the push lists `security-r2 -> main`, and VehicleComparo's Vercel build says "Ready". If the push is refused, `main` has something the branch lacks: stop and tell Boswell. If the build fails, the old site stays up: stop here.
+*What to look for:* the push lists `security-r2 -> main`, and VehicleComparo's Vercel build says "Ready". If the push is refused, `main` has something the branch lacks: stop and tell Boswell. If the build fails, the old site stays up, and so does its job: stop here. To sign in there again, also put back the Supabase values you wrote down in L2.
 
 **Right after "Ready", look at the live page.** Open `https://vehiclecomparo.tekkster.works`. It says "VehicleComparo is resting" and "This site is switched off for now. Its data is kept.", with a link to Ostiarch.
 
@@ -1401,11 +1450,11 @@ If a header is missing, tell Boswell before L4. So far they were only seen on a 
 
 **Then look at the job lists.** In Vercel, VehicleComparo's project → **Observability** → **Cron Jobs** lists no job. `tekkster-foundation` still lists `/api/keepalive`.
 
-*Undo, before L4:* in Vercel, "Promote" VehicleComparo's previous deployment. The old site and its job come back. *After L4,* the old site would come back without its two keys. Follow "How to bring it back, in order" in VehicleComparo's `docs/shelved.md` instead.
+*Undo, before L4:* in Vercel, "Promote" VehicleComparo's previous deployment. The old site and its job come back. To sign in there again, also put back the Supabase values you wrote down in L2. *After L4,* the old site would come back without its two keys. Follow "How to bring it back, in order" in VehicleComparo's `docs/shelved.md` instead.
 
 ### L1. Back up VehicleComparo's data, and read it back
 
-**Why now:** the site can't change the data any more. Wait five minutes after L3 first, so that anything it had already started has ended. (The step is called L1, but it comes after L3.)
+**Why now:** VehicleComparo's site can't change the data any more. It rests since L3, and its older deployments are closed to visitors since D2. Wait five minutes after L3 first, so that anything it had already started has ended. (The step is called L1, but it comes after L3.)
 
 This copies VehicleComparo's 12 tables, its two bookkeeping tables and its row rules into a new folder on this laptop. It reads the live database and changes nothing there. Run it in your **own terminal window:**
 
@@ -1416,7 +1465,7 @@ cd ~/tetsuapps/VehicleComparo-r2 && npm run backup
 *What this does:* it writes the files, reads every one back from the disk, and compares each with the database's own count. Only then does it say "complete". The folder is `~/tetsuapps/vehiclecomparo-backup-<date-time>`.
 *What to look for:* 15 lines like `✅ public.vehicles: 6 rows`, then a line that starts `BACKUP COMPLETE`, then the last line about photos:
 - `The photo bucket is empty: no photos to download.` Go on.
-- **A line with ⚠️ and a number of `PHOTOS IN THE BUCKET, AND NOT IN THIS BACKUP`:** stop before L4. The photos must be downloaded first. Tell Boswell.
+- **A line with ⚠️, a number, and `IN THE BUCKET, AND NOT IN THIS BACKUP`:** stop before L4. The photos must be downloaded first. Tell Boswell.
 
 ⛔ **Anything else means stop. Delete no key.**
 - **`❌ BACKUP FAILED: …`,** or any other ❌: tell Boswell the line. Nothing in the database was changed.
@@ -1450,12 +1499,7 @@ Then look at the folder yourself. This lists the files by name, and shows nothin
 
 **If one does, stop. Delete nothing.** Tell Boswell the project and the name.
 
-**2. Check that VehicleComparo's older deployments are covered.** Each older deployment has its own address, and still runs the old site. In Vercel, open VehicleComparo's project → **Settings** → **Deployment Protection**. The exact labels may differ.
-- It should be on, for the deployments' own addresses. The production address stays open: it shows the resting page.
-- If it is off, turn it on, **with your go.** Vercel may call the right choice "Standard Protection".
-- **Then try one.** In **Deployments**, pick one from before tonight, copy its own address, and open it in a private window. *What to look for:* Vercel's own sign-in page, not VehicleComparo. If you see VehicleComparo, stop and tell Boswell.
-
-*Why it matters even without the two keys:* the old site also uses the public key, and that one keeps working. This protection is what closes the old site.
+**2. Reminder: VehicleComparo's older deployments must still be closed.** Open one again in a private window, as in D2: Vercel's own sign-in page, not VehicleComparo. The old site also uses the public key, which keeps working after tonight. If you see VehicleComparo, stop and tell Boswell.
 
 **3. ⚠️ Delete the Supabase secret key, with your go.** In Supabase, open the shared project, not the scratch one → **Project Settings** → **API Keys** → **Secret keys**. Delete the secret key VehicleComparo uses.
 - ⛔ **Leave the publishable key.** Every app signs in with it.
@@ -1505,6 +1549,8 @@ Boswell shows you the exact list first, then runs it **with your go.** It is the
 
 **Why:** I2 proved the job works when you press Run. Only the clock can prove the schedule.
 
+**This look counts only once L3 is done.** Until then VehicleComparo's job runs in the same hour, and moves the same receipt. So if you stopped after I2 but before L3, look at Ostiarch's own job instead: Vercel → `tekkster-foundation` → **Observability** → **Cron Jobs** → **⋯** → **Log**, for **Status 200**. Vercel keeps those lines for about an hour, so look at 8 am Pacific in winter, 9 am in summer. Then come back to the look below the morning after L3.
+
 **When:** after 9 in the morning, Pacific. The job is set for 15:00 UTC (7 am Pacific in winter, 8 am in summer), and Vercel may start it up to an hour later.
 
 Paste this into the Supabase SQL editor. It is I2's query again, and it only reads:
@@ -1516,7 +1562,7 @@ select to_char(last_ping at time zone 'America/Los_Angeles', 'Dy DD Mon YYYY HH2
 from ops.keepalive_receipt;
 ```
 
-*What to look for:* today's date, at a time after the job was due, and `runs_so_far` higher than at the end of I2.
+*What to look for:* today's date, at a time after the job was due, and `runs_so_far` higher than when you last looked.
 *If the time is still last night's:* the clock didn't start the job. It isn't urgent the same hour: a free database pauses only after about a week without use. Run the job by hand as in I2, and tell Boswell the same day.
 *From then on:* if Palimpath's preflight has a line about the keep-awake job, that line watches it. If it doesn't have one yet, nothing watches the job by itself: repeat this look every few days until it does.
 *Undo:* none needed.
