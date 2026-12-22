@@ -274,7 +274,7 @@ export async function rolesRehearsal(db: pg.Client, expect: Expect, map: Ownersh
         const r = await checkMigrationSafety(db, map);
         const red = r.lines.filter((l) => l.startsWith('❌'));
         expect(`between the steps: ${what} turns ${only ? 'exactly its own line' : 'its line (and the bridges and create lines)'} red (${red.length} red: ${red.map((l) => l.slice(2, 40)).join(' | ') || 'none'})`,
-          !r.ok && (only ? red.length === 1 && line.test(red[0]) : red.length === 3 && line.test(red[0]) && /the bridges are exactly/.test(red[1]) && /may create in public; wrong: vehiclecomparo_owner may too\. To do: finish the handover first, then take/.test(red[2])));
+          !r.ok && (only ? red.length === 1 && line.test(red[0]) : red.length === 3 && line.test(red[0]) && /the bridges are exactly/.test(red[1]) && /may create in public \(the foundation may\); wrong: vehiclecomparo_owner may\. To do: finish the handover first, then take/.test(red[2])));
       } catch (e) {
         expect(`between the steps: ${what} (${(e as Error).message})`, false);
       } finally { await db.query('rollback to savepoint presab'); }

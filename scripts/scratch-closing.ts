@@ -77,7 +77,7 @@ export async function closing(db: pg.Client, expect: Expect, ctx: { ownerSub: st
     // ── 2. The check's two lines ────────────────────────────────────────────────────────────────────────────────────
     const open = await safety();
     E(`2. after the handover, with 0012 on, the check is red on exactly its own line while vehiclecomparo_owner may create in public, and says what to do (${open.red.map((l) => l.slice(0, 260)).join(' | ')})`,
-      open.red.length === 1 && open.red[0] === open.create && /vehiclecomparo_owner may too\. To do: .*step C2/.test(open.create));
+      open.red.length === 1 && open.red[0] === open.create && /vehiclecomparo_owner may\. To do: .*step C2/.test(open.create));
     await run([...CLOSING_SQL]);
     const closed = await rightsNow(db);
     const green = await safety();

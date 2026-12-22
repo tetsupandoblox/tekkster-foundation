@@ -242,7 +242,7 @@ export async function checkMigrationSafety(db: pg.Client, map: OwnershipMap, opt
       return r.everyone === true ? ['everyone (PUBLIC)'] : (r.roles as string[]);
     };
     const mayCreate = (await holders((role) => `pg_catalog.has_schema_privilege(${role}, 'public', 'CREATE')`)).filter((r) => r !== 'foundation_owner' && (closed || r !== TAKEN_BACK.grantee));
-    c.expect(`only the foundation and the master account may create in public${closed ? '' : ` (and ${TAKEN_BACK.grantee}, until the handover)`}${mayCreate.length ? `; wrong: ${mayCreate.join(', ')} may too. To do: ${stage === 'partial' ? 'finish the handover first, then ' : ''}take that right back, as step C2 of "Foundation 0.8.2: going live" does (docs/database.md)` : ''}`, mayCreate.length === 0);
+    c.expect(`no app role or visitor may create in public (the foundation may${closed ? '' : `, and ${TAKEN_BACK.grantee} until the handover`})${mayCreate.length ? `; wrong: ${mayCreate.join(', ')} may. To do: ${stage === 'partial' ? 'finish the handover first, then ' : ''}take that right back, as step C2 of "Foundation 0.8.2: going live" does (docs/database.md)` : ''}`, mayCreate.length === 0);
     const temporary = await holders((role) => `pg_catalog.has_database_privilege(${role}, (select d.oid from pg_database d where d.datname = current_database()), 'TEMPORARY')`);
     c.expect(`no app role or visitor may make temporary objects${temporary.length ? `; wrong: ${temporary.join(', ')} may. To do: take that right back, as step C2 of "Foundation 0.8.2: going live" does (docs/database.md)` : ''}`, temporary.length === 0);
   }
