@@ -978,6 +978,44 @@ async function main() {
       report(r);
       ok &&= r.ok;
     }
+    // The identity check as live runs it: after 0012 AND the handover, by the master. The master no longer owns the guest
+    // list, and since 0012 holds no right to change it through the server's rights. Every line green. (The check above runs
+    // while the master still owns the list, so it could not see this.) Then each of the check's three writes to the guest
+    // list is run once WITHOUT its step into the list's owner, and only that line goes red: the step is what keeps it green.
+    await db.query('savepoint handedover');
+    try {
+      const none = { foundation: [], palimpath: [], vehiclecomparo: [] };
+      for (const s of handoverSql({ schemas: { ...none, foundation: ['foundation'] }, publicObjects: { ...none, foundation: [...PUBLIC_WRAPPERS] }, ledgers: OWNERSHIP.ledgers })) await db.query(s);
+      const owner = (await db.query(`select pg_get_userbyid(relowner) as o, pg_get_userbyid(relowner) = current_user as mine from pg_class where oid = 'foundation.members'::regclass`)).rows[0];
+      const r = await checkFoundationIdentity(db, { userId, email: OWNER }, { appVersion: VERSION });
+      const reds = r.lines.filter((l) => !l.startsWith('✅'));
+      expect(`after 0012 and the handover the identity check, run by the master (the guest list is ${owner.o}'s), is green (${r.lines.length} lines, ${reds.length} red${reds.length ? `: ${reds.map((l) => l.slice(0, 140)).join(' | ')}` : ''})`,
+        owner.o === 'foundation_owner' && owner.mine === false && r.ok && r.lines.length > 20);
+      // A stand-in connection that drops the next step into a role when the statement after it matches `target` (the
+      // claims a visitor carries may come in between). Only the check's own statements pass through it.
+      const withoutStepBefore = (target: RegExp) => {
+        let held: string | null = null;
+        const query = async (sql: string, params?: unknown[]) => {
+          if (/^set local role /.test(sql)) { held = sql; return { rows: [] }; }
+          if (held && !/^select set_config\('request\.jwt\.claims'/.test(sql)) { const h = held; held = null; if (!target.test(sql)) await db.query(h); }
+          return db.query(sql, params);
+        };
+        return new Proxy(db, { get: (t, p) => (p === 'query' ? query : Reflect.get(t, p, t)) }) as typeof db;
+      };
+      const THREE = [
+        { write: /id-fixed-check@example\.com/, line: /a member ID can't be changed/ },
+        { write: /public\.leave_guest_list/, line: /leaving works through public\.leave_guest_list/ },
+        { write: /'id-check@example\.com'/, line: /a guest added through public\.members gets a member ID/ },
+      ];
+      for (const t of THREE) {
+        const s = await checkFoundationIdentity(withoutStepBefore(t.write), { userId, email: OWNER }, { appVersion: VERSION });
+        const sReds = s.lines.filter((l) => !l.startsWith('✅'));
+        expect(`sabotage caught: without its step into the owner, only the line "${t.line.source.replace(/\\/g, '')}" goes red (${sReds.length} red: ${sReds.map((l) => l.slice(0, 120)).join(' | ') || 'none'})`,
+          sReds.length === 1 && t.line.test(sReds[0]));
+      }
+    } catch (e) {
+      expect(`the identity check after 0012 and the handover (${(e as Error).message})`, false);
+    } finally { await db.query('rollback to savepoint handedover'); }
     // The identity check can fail: leaving widened to delete EVERY sign-in record must turn it red.
     await db.query('savepoint widened');
     try {

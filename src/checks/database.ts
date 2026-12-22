@@ -88,6 +88,14 @@ export async function checkFoundationIdentity(db: pg.Client, member: { userId: s
   const installed = (await one("select to_regclass('foundation.installed') is not null as ok")).ok
     ? ((await one('select version from foundation.installed')).version as string | undefined) : undefined;
   const dbIsNewer = !!(opts.appVersion && installed && newerVersion(installed, opts.appVersion));
+  // The check's own writes to the guest list (the made-up guests below, and their leaving) run as the guest list's owner,
+  // the way the snapshot asks it ({tableOwner}). From 0.8.2 (0012) the master that runs the checks holds no right to change
+  // the list: it had that only through the server's rights (service_role), which 0012 takes away, and it no longer owns the
+  // list after the handover. Before the handover the master still owns it, and runs these as itself (null: no step).
+  // Stepping in gives no role any right.
+  const listOwner = await one(`select quote_ident(pg_get_userbyid(c.relowner)) as o, pg_get_userbyid(c.relowner) = current_user as mine
+    from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'foundation' and c.relname = 'members'`);
+  const ownerRole = listOwner.o && !listOwner.mine ? (listOwner.o as string) : null;
 
   // 1. The guest list is a table in foundation, and every guest has a member ID.
   const t = await one(`select c.relkind from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'foundation' and c.relname = 'members'`);
@@ -123,6 +131,8 @@ export async function checkFoundationIdentity(db: pg.Client, member: { userId: s
     // first) refuse with their words whenever another record points at that guest; a former guest would meet
     // the frozen rule first. Either way the line would test something other than this rule.
     try {
+      // As the list's owner (above): as the master, from 0.8.2, the insert itself would be refused, with other words.
+      if (ownerRole) await db.query(`set local role ${ownerRole}`);
       const made = (await db.query(`insert into public.members (email, name) values ('id-fixed-check@example.com', 'x') returning id`)).rows[0].id;
       await db.query('update foundation.members set id = gen_random_uuid() where id = $1', [made]);
     }
@@ -149,12 +159,14 @@ export async function checkFoundationIdentity(db: pg.Client, member: { userId: s
     const signIns = [-1, -1];
     await db.query('savepoint fleave');
     try {
-      const id = (await db.query(`insert into public.members (email, name) values ('leave-check@example.com', 'x') returning id`)).rows[0].id;
+      // The made-up guest is added, and leaves, as the list's owner (above): leave_guest_list runs with its caller's rights.
+      // The sign-in records are counted as the master, which may read them.
+      const id = (await asRole(db, ownerRole, () => db.query(`insert into public.members (email, name) values ('leave-check@example.com', 'x') returning id`))).rows[0].id;
       // This made-up guest has no sign-in record, so leaving must delete none: a count that drops means
       // leaving deletes other people's.
       // Accounts AND logins: since 0.5.0 leaving may delete logins too (auth.identities).
       signIns[0] = Number((await db.query('select (select count(*) from auth.users) + (select count(*) from auth.identities) as n')).rows[0].n);
-      const ok = (await db.query('select public.leave_guest_list($1) as ok', [id])).rows[0].ok;
+      const ok = (await asRole(db, ownerRole, () => db.query('select public.leave_guest_list($1) as ok', [id]))).rows[0].ok;
       signIns[1] = Number((await db.query('select (select count(*) from auth.users) + (select count(*) from auth.identities) as n')).rows[0].n);
       const after = (await db.query(`select (select count(*) from public.members where id = $1)::int as listed,
         (select count(*) from foundation.members where id = $1 and email is null and left_at is not null)::int as former`, [id])).rows[0];
@@ -234,7 +246,7 @@ export async function checkFoundationIdentity(db: pg.Client, member: { userId: s
 
   // 7. A guest added through the view gets a member ID from the table's default. (Run as the table owner, so
   //    outside the row rules: the admin page's own path through RLS and the guard is the app's rules check.)
-  const added = rowsOf(await as(db, null, `insert into public.members (email, name) values ('id-check@example.com', 'x') returning id`));
+  const added = rowsOf(await as(db, ownerRole ? { role: ownerRole, claims: {} } : null, `insert into public.members (email, name) values ('id-check@example.com', 'x') returning id`));
   c.expect('a guest added through public.members gets a member ID from the table default', !!added?.[0]?.id);
 
   // 7b. Who may reach the guest list by privilege. From 0.8.2 (0012) the server (service_role) holds no right on it, table or
