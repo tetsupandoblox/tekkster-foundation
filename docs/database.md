@@ -306,6 +306,7 @@ cd ~/tetsuapps/VehicleComparo && npm run db:roles -- undo
 ```
 
 *What the undo does:* hands everything back to master. It was rehearsed on scratch.
+*Since 0.8.2:* before a second handover, run `npm run db:roles -- setup` again. A handover needs VehicleComparo's owner role to hold its right in `public`, and step C2 of "Foundation 0.8.2: going live" took it back. Setup gives it back only while that role owns nothing there. After the handover, do C2 again.
 
 **What changes for you after L3.** Master no longer owns the guest list or VehicleComparo's tables.
 - **Adding or editing rows** (`npm run seed:admin`, or the Supabase dashboard's table editor) is expected to keep working. Read from live on 10 Dec 2026: master does not hold Supabase's "write everything" role (`pg_write_all_data`), but it inherits the server role (`service_role`), which may add, change and delete rows in the guest list and in all 12 VehicleComparo tables, and master skips row rules. Tried on scratch after a handover (VehicleComparo's rehearsal, 10 Dec 2026): `seed:admin`'s own statement confirmed the owner, and a guest row was added, changed and removed, all as master.
@@ -492,13 +493,25 @@ First 0021's undo, as the next number. (Skip this one if step H's undo already d
 ! cd ~/tetsuapps/VehicleComparo-r2 && cp supabase/undo/0021_undo.sql supabase/migrations/0022_undo_0021.sql && git add supabase/migrations/0022_undo_0021.sql && git commit -m "0022: undo 0021" && npm run db:migrate
 ```
 
-Then 0020's undo, as the number after it. **With your go:**
+Then 0020's undo, as the number after it. It writes two functions in `public` again. Since 0.8.2's step C2, VehicleComparo's owner role may not do that. So give it that one right back first, in the Supabase SQL editor, **with your go:**
+
+```sql
+grant create on schema public to vehiclecomparo_owner;
+```
+
+Then the undo itself. **With your go:**
 
 ```
 ! cd ~/tetsuapps/VehicleComparo-r2 && cp supabase/undo/0020_undo.sql supabase/migrations/0023_undo_0020.sql && git add supabase/migrations/0023_undo_0020.sql && git commit -m "0023: undo 0020" && npm run db:migrate
 ```
 
-Each copies the ready file into `supabase/migrations`, commits it, and applies it to the live database. Both were rehearsed: the old answers come back. They need that folder's settings file, which 0.8.2's step L4 deletes, so ask Boswell first. The declarations need no undo: a declared name is only a row, and nothing asks it once its migration is undone.
+And take the right back again, in the SQL editor, **with your go.** Until then the preflight's line `only the foundation and the master account may create in public` is red:
+
+```sql
+revoke create on schema public from vehiclecomparo_owner;
+```
+
+Each command copies the ready file into `supabase/migrations`, commits it, and applies it to the live database. Both were rehearsed: the old answers come back. They need that folder's settings file, which 0.8.2's step L4 deletes, so ask Boswell first. The declarations need no undo: a declared name is only a row, and nothing asks it once its migration is undone.
 
 ### P4. Both preflights, all green
 
@@ -962,9 +975,13 @@ If anything looks wrong, tell Boswell. Rolling back Ostiarch is step D's undo.
 4. **In Ostiarch itself, only the platform owner gives power.** Only they give someone a role with powers, or tick a power on for a role.
 5. **Someone with no role in an app gets one answer about it,** whether the app exists or not.
 
+Just before 0012, step C2 takes two rights back. Nothing uses either one any more:
+- **VehicleComparo's owner role can no longer make things in the schema `public`.** Only the foundation and the master account can.
+- **Not everyone can make temporary objects any more.** Postgres gives everyone that right in every new database. Now only the master account and Supabase's own dashboard role have it.
+
 Five more things change outside the database:
 - **The gate** refuses three more things in an app's migration.
-- **Each app's preflight** gains four lines (step G lists them).
+- **Each app's preflight** gains six lines (step G lists them).
 - **The handover check looks first.** Before it writes as master, it looks for app code that would run with master's rights, and refuses if it finds any.
 - **The daily job moves to Ostiarch.** Once a day it wakes the shared free database, so it doesn't pause. VehicleComparo ran it until now.
 - **VehicleComparo rests.** Its site shows one page, and its two private keys stop working. Its code and its data stay.
@@ -975,7 +992,7 @@ Five more things change outside the database:
 
 **Only Palimpath's preflight runs that night.** VehicleComparo's doesn't run on live while it rests. Step H says what proves 0021 instead.
 
-**Both apps move their pin to `#v0.8.2` that night.** On v0.8.1, an app's check expects the server's old rights on the guest list. So once 0012 is on, a v0.8.1 preflight goes red on that one line. Palimpath needs the pin, its rehearsal's new step, and a preflight. Its rehearsal lists every foundation migration in live's order, and 0012 is new there. So the pin and that step land together, or its own tests go red. Its own session prepares them beforehand, on a local branch.
+**Both apps move their pin to `#v0.8.2` that night.** On v0.8.1, an app's check expects the server's old rights on the guest list. It also expects VehicleComparo's owner role to hold the right that step C2 takes back. So from C2 on, a v0.8.1 preflight goes red on its bridges line, and once 0012 is on, on the server's line too. Palimpath needs the pin, its rehearsal's new steps, and a preflight. Its rehearsal lists every foundation migration in live's order, and 0012 is new there, with C2's closing right before it. So the pin and those steps land together, or its own tests go red. Its own session prepares them beforehand, on a local branch.
 
 **0012 is repaired forward, never undone.** An undo would give the server its rights on the guest list back. It would also let changes in from inside other statements again. If something goes wrong after 0012, a new migration fixes it on top. The one repair prepared ahead is 0013, on the local branch `security-0.8.3`: see "If every change in Ostiarch is refused (0.8.2)", below.
 
@@ -1018,6 +1035,7 @@ A `0` means the setting is missing or empty. Any answer but `1`: stop and tell B
 | A | Bring in `main`, then check the release | the foundation's 0.8.2 worktree |
 | B | Find live's Postgres log (your own check) | the Supabase dashboard |
 | C | The grantor read, and a look at `public` (look only) | the Supabase SQL editor |
+| C2 | Two rights are taken back | the Supabase SQL editor |
 | D | Apply 0012, as the foundation's own login | `~/tetsuapps/VehicleComparo` |
 | K1 | One real change in the Ostiarch that is live now, and its Log line. **Never stop between D and K1** | the browser |
 | D2 | VehicleComparo's older deployments are closed to visitors | Vercel, the browser |
@@ -1042,6 +1060,7 @@ A `0` means the setting is missing or empty. Any answer but `1`: stop and tell B
 **If K1 is refused,** go to "If every change in Ostiarch is refused (0.8.2)". The repair for that is ready, and it comes before D2 and E: nothing is published first. Then VehicleComparo is shelved another night, so that one night never carries both.
 
 **Where you may stop:**
+- **After C2, before D,** you can stop for the night. Both sites work as before, and nothing is half done. Only don't run Palimpath's preflight until F: it would be red on its bridges line. Next time, start with step C again. Its `create_on_public` then no longer names `vehiclecomparo_owner`, and its `temporary_objects` has no `PUBLIC` line. Then go on to D.
 - ⛔ **Never between D and K1.** They are one step in two parts.
 - **After K1, or any step after it up to K,** you can stop for the night. VehicleComparo is still up, and its job still runs.
 - **After L2,** VehicleComparo is up, but new sign-ins there don't work. Go on to L3, or put back the Supabase values you wrote down in L2.
@@ -1147,11 +1166,29 @@ select jsonb_pretty(jsonb_build_object(
        union all
        select concat_ws(' | ', 'operator ' || o.oprname || '(' || format_type(o.oprleft, null) || ', ' || format_type(o.oprright, null) || ')', 'owned by ' || pg_get_userbyid(o.oprowner))
          from pg_operator o where o.oprnamespace = 'public'::regnamespace
-          and exists (select 1 from pg_operator b where b.oprnamespace = 'pg_catalog'::regnamespace and b.oprname = o.oprname)) s)
+          and exists (select 1 from pg_operator b where b.oprnamespace = 'pg_catalog'::regnamespace and b.oprname = o.oprname)) s),
+  'create_on_extensions', (select jsonb_agg(distinct w) from (
+       select pg_get_userbyid(nspowner) || ' (owner)' as w from pg_namespace where nspname = 'extensions'
+       union all
+       select case when x.grantee = 0 then 'PUBLIC' else pg_get_userbyid(x.grantee) end
+         from pg_namespace n, aclexplode(n.nspacl) x where n.nspname = 'extensions' and x.privilege_type = 'CREATE') h),
+  'names_shared_in_extensions', (select coalesce(jsonb_agg(s.line order by s.line), '[]'::jsonb) from (
+       select concat_ws(' | ', 'function ' || p.proname || '(' || oidvectortypes(p.proargtypes) || ')', 'owned by ' || pg_get_userbyid(p.proowner)) as line
+         from pg_proc p where p.pronamespace = to_regnamespace('extensions')
+          and exists (select 1 from pg_proc b where b.pronamespace = 'pg_catalog'::regnamespace and b.proname = p.proname)
+          and not exists (select 1 from pg_depend d where d.classid = 'pg_proc'::regclass and d.objid = p.oid and d.deptype = 'e')
+       union all
+       select concat_ws(' | ', 'operator ' || o.oprname || '(' || format_type(o.oprleft, null) || ', ' || format_type(o.oprright, null) || ')', 'owned by ' || pg_get_userbyid(o.oprowner))
+         from pg_operator o where o.oprnamespace = to_regnamespace('extensions')
+          and exists (select 1 from pg_operator b where b.oprnamespace = 'pg_catalog'::regnamespace and b.oprname = o.oprname)
+          and not exists (select 1 from pg_depend d where d.classid = 'pg_operator'::regclass and d.objid = o.oid and d.deptype = 'e')) s),
+  'temporary_objects', (select jsonb_agg(concat_ws(' | ', case when x.grantee = 0 then 'PUBLIC' else pg_get_userbyid(x.grantee) end, 'given by ' || pg_get_userbyid(x.grantor)) order by x.grantee)
+     from pg_database d, aclexplode(coalesce(d.datacl, acldefault('d', d.datdba))) x
+     where d.datname = current_database() and x.privilege_type = 'TEMPORARY')
 )) as look;
 ```
 
-*What this does:* reads who holds which right on the guest list and on the Log, and who gave it. It also reads the functions named `request_change` in `public`, and who may create objects in `public`. Then it asks whether the master account may step into two owner roles. Last, it looks for functions and operators in `public` that share a name with one of Postgres's own. The first line makes the query use Postgres's own functions only. It writes nothing.
+*What this does:* reads who holds which right on the guest list and on the Log, and who gave it. It also reads the functions named `request_change` in `public`, and who may create objects in `public`. Then it asks whether the master account may step into two owner roles. Then it looks for functions and operators in `public` that share a name with one of Postgres's own. It asks the same two things about `extensions`, the schema where Supabase keeps the database's add-ons. Last, it reads who may make temporary objects. The first line makes the query use Postgres's own functions only. It writes nothing.
 *What to look for,* key by key:
 - **`rights_on_guest_list_and_log`:** every line ends `given by foundation_owner`. The server's four rights on each guest-list object should be there (SELECT, INSERT, UPDATE, DELETE: read on 20 Dec 2026); 0012 takes them away. Other holders may be listed too, such as signed-in people's SELECT (`authenticated`) or `vehiclecomparo_owner`'s REFERENCES: what matters is the giver. **If any line names another giver, stop and tell Boswell.** 0012 would stop too, with nothing applied, naming that right. Whoever gave it takes it back first, as a step of its own.
 - **`maintain_on_guest_list_and_log`:** `[]` (empty), or only lines ending `given by foundation_owner`. MAINTAIN is the right Postgres 17 added; 0012 takes it away from visitors, signed-in people and the server. If a line names another giver, stop and tell Boswell, as above.
@@ -1160,11 +1197,51 @@ select jsonb_pretty(jsonb_build_object(
 - **`create_on_public_for_api_roles`:** `false` for all three: `anon`, `authenticated` and `service_role`. If any says `true`, stop and talk it through with Boswell before step D.
 - **`master_may_step_into`:** `foundation_owner` and `vehiclecomparo_owner`, both `true`. The first owns the guest list: once 0012 is on, the identity check in step G works by stepping into it. The second owns VehicleComparo's tables: I2 and the backup (L1) read through it. **If either says `false` or is missing, or another name is there, stop before step D and tell Boswell.**
 - **`names_shared_with_postgres`:** `[]` (empty). Any line at all: stop, and tell Boswell the line. It names the function or operator and its owner. Nothing after this step runs until you both know whose it is.
+- **`create_on_extensions`:** only the master account and Supabase's own roles. Scratch shows `dashboard_user`, `postgres` and `postgres (owner)`. A name starting with `supabase_` is Supabase's too. **`PUBLIC`, `anon`, `authenticated`, `service_role`, or any name ending in `_owner` or `_deploy`: stop before step D, and tell Boswell.**
+- **`names_shared_in_extensions`:** `[]` (empty). What belongs to an installed add-on isn't listed. Any line at all: stop, and tell Boswell the line.
+- **`temporary_objects`:** before C2, one line starts with `PUBLIC`, and every line ends `given by postgres`. Scratch shows `PUBLIC`, `postgres` and `dashboard_user`. **If the `PUBLIC` line names another giver, stop before C2 and tell Boswell:** C2 couldn't take that right back.
 *Undo:* none needed. Nothing changes.
+
+### C2. Take two rights back
+
+This changes the live database: who may make things in it. No data is touched, and no site stops. Paste this into the Supabase SQL editor and run it, **with your go:**
+
+```sql
+-- Foundation 0.8.2, step C2: two rights are taken back. This changes the database.
+begin;
+revoke temporary on database postgres from public;
+revoke create on schema public from vehiclecomparo_owner;
+commit;
+-- The read-back. It only reads.
+select pg_catalog.has_schema_privilege('vehiclecomparo_owner', 'public', 'CREATE') as vehiclecomparo_makes_things_in_public,
+       pg_catalog.has_database_privilege('public', 'postgres', 'TEMPORARY') as everyone_makes_temporary_objects,
+       pg_catalog.has_database_privilege('vehiclecomparo_owner', 'postgres', 'TEMPORARY') as vehiclecomparo_makes_temporary_objects;
+```
+
+*What this does:* both rights go in one transaction: both, or neither. Then the last part asks the database whether they are really gone.
+- **The first right:** everyone's right to make temporary objects (tables, types and functions that last for one connection). No site, migration, backup or daily job makes any.
+- **The second right:** VehicleComparo's owner role's right to make things in the schema `public`. It needed that to move in. Its tables stay its own, and it reads and changes them as before. Its next migration, 0021 (step H), and 0021's undo only change rules on tables that are there already.
+- **Who still can, and why that is right:** in `public`, the foundation (its doorways live there) and the master account. Temporary objects: the master account, and Supabase's own `dashboard_user`, which nobody logs in as.
+
+*What to look for:* one row, and all three columns say `false`.
+*If a column says `true`:* the right is still there, because someone else gave it. **Stop before step D, and tell Boswell which column.**
+*If it stops with an error:* nothing was changed. Copy the words to Boswell.
+*Why now, before D:* from 0012 on, the preflight's checks expect both rights to be gone. And nothing is public yet.
+*Undo,* **with your go.** The exact two rights, given back:
+
+```sql
+-- Foundation 0.8.2, step C2's undo: the two rights are given back. This changes the database.
+begin;
+grant temporary on database postgres to public;
+grant create on schema public to vehiclecomparo_owner;
+commit;
+```
+
+With 0012 on, a preflight on `#v0.8.2` is red after this undo, until C2 is done again.
 
 ### D. Apply 0012, as the foundation's own login
 
-First see which commit is about to be applied. This only reads:
+Only once C2's read-back said `false` three times. First see which commit is about to be applied. This only reads:
 
 ```
 ! git -C ~/tetsuapps/tekkster-foundation-0.8.2 log --oneline -1 security-0.8.2
@@ -1204,6 +1281,7 @@ This runs on the Ostiarch that is live now, the old one (0.8.1). It already uses
 *What to look for:* both changes go through, and both lines are in the Log.
 *If a change is refused:* nothing was changed, and reading keeps working. Two things follow:
 - **Go to "If every change in Ostiarch is refused (0.8.2)",** just below these steps. The words there are `Not allowed: a change must be asked for directly, not from inside another statement.`, or one of the two other sentences on that page. **Don't start D2 or E:** the repair comes before anything is published.
+- **C2 stays as it is.** It has no part in this, and the repair doesn't need either right.
 - **VehicleComparo is shelved another night.** Don't start L2, L3, L1 or L4. The repair needs your attention whole. Keep both VehicleComparo folders and their settings files.
 
 *Undo:* step 3 is the undo of step 1.
@@ -1279,7 +1357,7 @@ Then, **with your go**, commit the lockfile. This saves the installed version on
 
 *What to look for:* git names the new commit and says at least `1 file changed`. L3 needs this commit: the site is built from the lockfile.
 
-**Palimpath, in `~/tetsuapps/MapsInteractiveFun`:** the pin and its rehearsal's new step, together. Palimpath's own session does it, **with your go**. In `package.json`, the ending `#v0.8.1` becomes `#v0.8.2`, then `npm install`. In the same commit goes the step for 0012 in its rehearsal, prepared beforehand on a local branch. (That session says which branch, and that its rehearsal passed on scratch.)
+**Palimpath, in `~/tetsuapps/MapsInteractiveFun`:** the pin and its rehearsal's new steps, together. Palimpath's own session does it, **with your go**. In `package.json`, the ending `#v0.8.1` becomes `#v0.8.2`, then `npm install`. In the same commit go two steps in its rehearsal, C2's closing and then 0012, prepared beforehand on a local branch. (That session says which branch, and that its rehearsal passed on scratch.)
 
 Then Palimpath's own tests, before its preflight. They run on this laptop only and reach no database:
 
@@ -1287,15 +1365,17 @@ Then Palimpath's own tests, before its preflight. They run on this laptop only a
 ! cd ~/tetsuapps/MapsInteractiveFun && npm test
 ```
 
-*What to look for:* the last lines say `fail 0`. If a test about `LIVE_ORDER` is red, the pin landed without the rehearsal's new step: stop, and tell Boswell. The preflight wouldn't show this.
+*What to look for:* the last lines say `fail 0`. If a test about `LIVE_ORDER` is red, the pin landed without the rehearsal's new steps: stop, and tell Boswell. The preflight wouldn't show this.
 
 *What this does:* each app's checks become 0.8.2's, which know the server's new rights. Neither app's site changes.
 *Undo:* nothing was pushed. Boswell takes the pin commit back. On `#v0.8.1`, an app's preflight is then red on the server's rights line, as expected.
 
 ### G. Palimpath's preflight, all green
 
-**First, look at `public` once more.** The preflight runs as the master account. So paste step C's query into the SQL editor again, just before it. It only reads. This time only the last key matters. (The first key has fewer lines than in step C. That is right: 0012 took the server's rights away.)
-*What to look for:* `names_shared_with_postgres` is `[]`. Anything else: stop, don't run the preflight, and tell Boswell the line.
+**First, look at `public` once more.** The preflight runs as the master account. So paste step C's query into the SQL editor again, just before it. It only reads.
+*What to look for:*
+- **`names_shared_with_postgres` and `names_shared_in_extensions`** are both `[]`. Anything else: stop, don't run the preflight, and tell Boswell the line.
+- **Three keys are shorter than in step C, and that is right.** `rights_on_guest_list_and_log`: 0012 took the server's rights away. `create_on_public`: `vehiclecomparo_owner` is gone. `temporary_objects`: the `PUBLIC` line is gone. If one of the last two still has that name, C2 wasn't done: do it now, then look again.
 
 This runs Palimpath's live checks. They save nothing. Palimpath's own session runs it:
 
@@ -1310,6 +1390,12 @@ This runs Palimpath's live checks. They save nothing. Palimpath's own session ru
 - `no app code names a doorway that writes`
 - `no app function runs SQL from a string`
 - `every public function with a doorway's name belongs to the foundation`
+
+The migration-safety check holds two more. They show that step C2 is in place:
+- `only the foundation and the master account may create in public`
+- `no app role or visitor may make temporary objects`
+
+If one of those two is red, it names who still may, and what to do: step C2.
 
 **How Palimpath shows them:** its preflight prints the identity check as one line with a count, `✅ db: identity (member IDs, directory, who am I): N checked, 0 failures`. A line's own words appear only if it goes red. So a green identity line with 0 failures means none of the four found anything wrong. Two of them, and part of the fourth, judge an app only once its objects were handed over to its own database owner. Before that they are green too, and say "not judged yet", which the count doesn't show. Live was handed over in December 2026, so tonight they do judge. It runs the identity check only when your `OWNER_EMAIL` has a Google sign-in record on live; otherwise that line is red and says `OWNER_EMAIL has no Google sign-in record`. (Not verified on live yet: read from Palimpath's code, and green on scratch.)
 
@@ -1411,7 +1497,7 @@ select to_char(last_ping at time zone 'America/Los_Angeles', 'Dy DD Mon YYYY HH2
 from ops.keepalive_receipt;
 ```
 
-(The second line borrows the role that owns the receipt, for this one look. The master account can't read it directly. If it says `permission denied`, stop and tell Boswell: step C's `master_may_step_into` is about this.)
+(The third line borrows the role that owns the receipt, for this one look. The master account can't read it directly. If it says `permission denied`, stop and tell Boswell: step C's `master_may_step_into` is about this.)
 
 **2. Run the job, with your go.** In Vercel, open the project `tekkster-foundation` → **Observability** → **Cron Jobs**. ("Cron" is the name for a job run by a clock.) `/api/keepalive` is listed there. In its row, open the **⋯** menu and choose **Run**. Nothing visible happens. The exact labels may differ.
 
@@ -1703,7 +1789,7 @@ So if that wording changes, every change is refused. Three things can cause it:
    - The CHANGELOG's 0.8.3 entry gets its date and wording. Then `npm run release:check` says `RELEASE CHECK PASS — ready to tag v0.8.3`.
    - The tag: `git tag v0.8.3 security-0.8.3 && git push origin v0.8.3`. **If `v0.8.2` isn't public yet** (K1 was refused), publish `v0.8.3` only, and never `v0.8.2`.
    - Both apps' pins move to `#v0.8.3`. For VehicleComparo that means its `package.json` too, which says `#v0.8.2`.
-   - Palimpath's rehearsal needs a step for 0013 as well as the one for 0012. Its own session adds both with the pin. Then `npm test` there, `fail 0`, and then its preflight (step G, with `0.8.3` where it says `0.8.2`).
+   - Palimpath's rehearsal needs a step for 0013 as well as the ones for C2 and 0012. Its own session adds both with the pin. Then `npm test` there, `fail 0`, and then its preflight (step G, with `0.8.3` where it says `0.8.2`).
    - `main` moves to the release: `git merge --ff-only security-0.8.3` in place of step I's `security-0.8.2`. Set the job's password first, as step I says.
    - Whatever was left of the night goes on from there: D2 before the tag if it wasn't done yet, H, I2, K. VehicleComparo's own steps, L2 to L4, wait for another night.
 
@@ -1737,7 +1823,7 @@ then schema `public` holds a function named `json_agg`. Postgres has its own fun
    ```
 
    There should be no row at all.
-2. **Stop, and tell Boswell the owner.** Remove nothing yet. Nobody should have made this function, so first find out how it got there.
+2. **Stop, and tell Boswell the owner.** Remove nothing yet. Since step C2, only the foundation and the master account can make a function there. So first find out how it got there.
 3. **Only then is it removed, with your go.** Its owner does it: `drop function public.json_agg(<its argument types>)`.
 4. Try the change again in Ostiarch.
 
