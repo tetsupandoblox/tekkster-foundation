@@ -351,7 +351,7 @@ The full design is [the 0.8.1 spec](superpowers/specs/2026-12-13-ostiarch-0.8.1-
 | **4. Labels, then foundation 1.0** | Classification labels; an app-data audit log; the full S1–S18 security baseline; `docs/company-ready.md`. |
 | **5. Phase 3: groups** | Groups, app parts, grants, the square's panel. |
 | **6. Microsoft, then email** | The Microsoft button, its phrasebook, and the privacy pages; then general email sign-in. |
-| **7. Later** | The Rules tab (ABAC); admin and user page layout work (including person-first and app-first views, §9); the four roadmap additions in §7.1 (account request, create account, domain whitelist, guests). |
+| **7. Later** | The Rules tab (ABAC); admin and user page layout work (including person-first and app-first views, §9); the four roadmap additions in §7.1 (account request, create account, domain whitelist, guests); **a visual redesign across Ostiarch** (owner, 20 Dec 2026): the layouts stay, and the look becomes beautiful and modern. The direction is still open: the Claude app's minimalism, Palimpath's academic style, Palingaea's modern style, or a clean corporate look. Design only: nothing about how Ostiarch works changes. |
 
 **Security events (phase 2; the owner asked, 11 Dec 2026).** The Log records *changes*. Failed and refused attempts are a separate record, shown as a **Security events** view beside the Log:
 - what it records: a stranger refused by the sign-up hook; a signed-in person refused at an app's door ("no access"); a refused Ostiarch change (42501); a failed two-step code;
