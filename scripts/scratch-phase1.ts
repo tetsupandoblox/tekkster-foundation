@@ -442,6 +442,18 @@ export async function phase1Rehearsal(db: pg.Client, expect: Expect, ctx: { owne
       const again = await grantorRead();
       E(`after step C2 the grantor read no longer names vehiclecomparo_owner in public (${JSON.stringify(again.create_on_public)}), nor PUBLIC for temporary objects (${JSON.stringify(again.temporary_objects)})`,
         JSON.stringify(again.create_on_public) === JSON.stringify(['foundation_owner', 'pg_database_owner', 'pg_database_owner (owner)']) && !JSON.stringify(again.temporary_objects).includes('PUBLIC'));
+      // The page's second look, asked as it is written there: how many temporary types there are now, and one more table is two more
+      // (its row type and that type's array). On live the page expects 0; here the count is only that this run made none before.
+      const C2_LOOK = "-- Foundation 0.8.2, step C2's second look: temporary objects that are there already.";
+      const temporaryTypes = async () => Number((await lastOf(pasted(C2_LOOK)))[0].temporary_types);
+      const noneYet = await temporaryTypes();
+      await db.query('savepoint c2_look');
+      await db.query('create temporary table scratch_c2_look (id int)'); // master, who still may
+      const oneMade = await temporaryTypes();
+      await db.query('rollback to savepoint c2_look');
+      E(`step C2: its second look counts the temporary types that are there (${noneYet}, and ${oneMade} with one temporary table made)`, docText.split(C2_LOOK).length === 2 && noneYet === 0 && oneMade === 2);
+      E(`step C2: step C's query, run once more, still finds no shared name (${JSON.stringify([again.names_shared_with_postgres, again.names_shared_in_extensions])})`,
+        [again.names_shared_with_postgres, again.names_shared_in_extensions].every((v) => JSON.stringify(v) === '[]'));
     } catch (e) { E(`step C2, as the page has it (${describeDbError(e)})`, false); }
 
     // ── 0.8.2: foundation 0012 (the server's rights on the guest list), as live will run it: as foundation_deploy, the whole folder ──

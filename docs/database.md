@@ -243,6 +243,7 @@ cd ~/tetsuapps/VehicleComparo && npm run db:roles -- setup
 ```
 
 *What this does:* creates the six roles, the two sign-in chokepoints, the ledgers' new fingerprint columns, and each owner's "new functions start locked" defaults. Nothing changes hands yet, and nothing uses the chokepoints yet. Running it twice changes nothing.
+*Since 0.8.2:* run setup only from a folder on `#v0.8.2` or newer. An older copy gives VehicleComparo's owner role its right in `public` back. If you did run an older one, do step C2 of "Foundation 0.8.2: going live" again.
 *What to look for:* type `go` when asked, then `✅ setup: <n> statement(s), committed.`
 *Undo:* nothing depends on these yet, so leaving them in place is harmless. There is no one-line undo; ask Boswell to write and rehearse a drop script if you ever need one.
 
@@ -306,7 +307,7 @@ cd ~/tetsuapps/VehicleComparo && npm run db:roles -- undo
 ```
 
 *What the undo does:* hands everything back to master. It was rehearsed on scratch.
-*Since 0.8.2:* before a second handover, run `npm run db:roles -- setup` again. A handover needs VehicleComparo's owner role to hold its right in `public`, and step C2 of "Foundation 0.8.2: going live" took it back. Setup gives it back only while that role owns nothing there. After the handover, do C2 again.
+*Since 0.8.2:* before a second handover, run `npm run db:roles -- setup` again. A handover needs VehicleComparo's owner role to hold its right in `public`, and step C2 of "Foundation 0.8.2: going live" took it back. Setup gives it back only while that role owns nothing there. After the handover, do C2 again. Run setup only from a folder on `#v0.8.2` or newer: an older copy gives that right back every time.
 
 **What changes for you after L3.** Master no longer owns the guest list or VehicleComparo's tables.
 - **Adding or editing rows** (`npm run seed:admin`, or the Supabase dashboard's table editor) is expected to keep working. Read from live on 10 Dec 2026: master does not hold Supabase's "write everything" role (`pg_write_all_data`), but it inherits the server role (`service_role`), which may add, change and delete rows in the guest list and in all 12 VehicleComparo tables, and master skips row rules. Tried on scratch after a handover (VehicleComparo's rehearsal, 10 Dec 2026): `seed:admin`'s own statement confirmed the owner, and a guest row was added, changed and removed, all as master.
@@ -505,7 +506,7 @@ Then the undo itself. **With your go:**
 ! cd ~/tetsuapps/VehicleComparo-r2 && cp supabase/undo/0020_undo.sql supabase/migrations/0023_undo_0020.sql && git add supabase/migrations/0023_undo_0020.sql && git commit -m "0023: undo 0020" && npm run db:migrate
 ```
 
-And take the right back again, in the SQL editor, **with your go.** Until then the preflight's line `only the foundation and the master account may create in public` is red:
+And take the right back again, in the SQL editor, **with your go.** Do this also if the undo stopped with an error. Until then the preflight's line `no app role or visitor may create in public (the foundation may)` is red:
 
 ```sql
 revoke create on schema public from vehiclecomparo_owner;
@@ -1222,10 +1223,24 @@ select pg_catalog.has_schema_privilege('vehiclecomparo_owner', 'public', 'CREATE
 - **The first right:** everyone's right to make temporary objects (tables, types and functions that last for one connection). No site, migration, backup or daily job makes any.
 - **The second right:** VehicleComparo's owner role's right to make things in the schema `public`. It needed that to move in. Its tables stay its own, and it reads and changes them as before. Its next migration, 0021 (step H), and 0021's undo only change rules on tables that are there already.
 - **Who still can, and why that is right:** in `public`, the foundation (its doorways live there) and the master account. Temporary objects: the master account, and Supabase's own `dashboard_user`, which nobody logs in as.
+- **Add-ons are Supabase's to allow.** On scratch, Supabase refuses an app's login any add-on in `public` (tried with a real login, 22 December 2026). On 10 December it still allowed them. Live's own setting hasn't been read. Either way, the preflight's extensions line goes red and names any add-on that was added.
 
 *What to look for:* one row, and all three columns say `false`.
 *If a column says `true`:* the right is still there, because someone else gave it. **Stop before step D, and tell Boswell which column.**
 *If it stops with an error:* nothing was changed. Copy the words to Boswell.
+
+**Then look once more.** C2 stops new things from being made. It doesn't remove what is there already. A connection that was open before C2 keeps its temporary objects until it ends. This only reads:
+
+```sql
+-- Foundation 0.8.2, step C2's second look: temporary objects that are there already. Read only.
+select count(*) as temporary_types from pg_catalog.pg_type t
+  join pg_catalog.pg_namespace n on n.oid = t.typnamespace where n.nspname like 'pg\_temp\_%';
+```
+
+*What to look for:* `0`. (Every temporary table and view has a type of its own, so this counts them too.)
+**And run step C's query once more.** `names_shared_with_postgres` and `names_shared_in_extensions` are still `[]`.
+*If one of the three is different:* stop before step D, and tell Boswell.
+
 *Why now, before D:* from 0012 on, the preflight's checks expect both rights to be gone. And nothing is public yet.
 *Undo,* **with your go.** The exact two rights, given back:
 
@@ -1241,7 +1256,7 @@ With 0012 on, a preflight on `#v0.8.2` is red after this undo, until C2 is done 
 
 ### D. Apply 0012, as the foundation's own login
 
-Only once C2's read-back said `false` three times. First see which commit is about to be applied. This only reads:
+Only once C2's read-back said `false` three times, and its second look was clean. First see which commit is about to be applied. This only reads:
 
 ```
 ! git -C ~/tetsuapps/tekkster-foundation-0.8.2 log --oneline -1 security-0.8.2
@@ -1392,10 +1407,10 @@ This runs Palimpath's live checks. They save nothing. Palimpath's own session ru
 - `every public function with a doorway's name belongs to the foundation`
 
 The migration-safety check holds two more. They show that step C2 is in place:
-- `only the foundation and the master account may create in public`
+- `no app role or visitor may create in public (the foundation may)`
 - `no app role or visitor may make temporary objects`
 
-If one of those two is red, it names who still may, and what to do: step C2.
+If one of those two is red, it names who still may, and what to do: step C2. If it names anyone but `vehiclecomparo_owner` (first line) or everyone (second line), C2 won't change it: stop, and tell Boswell.
 
 **How Palimpath shows them:** its preflight prints the identity check as one line with a count, `✅ db: identity (member IDs, directory, who am I): N checked, 0 failures`. A line's own words appear only if it goes red. So a green identity line with 0 failures means none of the four found anything wrong. Two of them, and part of the fourth, judge an app only once its objects were handed over to its own database owner. Before that they are green too, and say "not judged yet", which the count doesn't show. Live was handed over in December 2026, so tonight they do judge. It runs the identity check only when your `OWNER_EMAIL` has a Google sign-in record on live; otherwise that line is red and says `OWNER_EMAIL has no Google sign-in record`. (Not verified on live yet: read from Palimpath's code, and green on scratch.)
 
