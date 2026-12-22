@@ -79,12 +79,18 @@ test('personal: the named role address passes, in any capitals', () => {
   const r = personal({ '.private-words': words, 'a.md': `mail ${role} or ${role.toUpperCase()}, or <${role}>.` });
   assert.ok(r.ok, r.lines.join('\n'));
 });
-for (const near of ['someone' + '@' + 'tekkster.works', 'x' + role, 'x.' + role, 'x+' + role, role + '.example.net', role + '.zorbmail.test', 'notices' + '@' + 'mail.tekkster.works', 'notices' + '@' + 'zorbmail.test'])
+for (const near of ['someone' + '@' + 'tekkster.works', 'x' + role, 'x.' + role, 'x+' + role, role + '.example.net', role + '.zorbmail.test', 'notices' + '@' + 'mail.tekkster.works', 'notices' + '@' + 'zorbmail.test',
+  // One more character straight before it makes it another address, whatever that character is.
+  "o'" + role, 'zorb/' + role, 'zo\u00eb' + role, 'zorb\u0663' + role, 'zoe\u0308' + role, "zorb!'" + role])
   test(`personal: an address that only looks like the role address is caught (${near.replace('@', ' at ')})`, () => {
     const r = personal({ '.private-words': words, 'a.md': `mail ${near} today` });
     assert.equal(r.lines.filter((l) => l.startsWith('❌')).length, 1, r.lines.join('\n'));
     assert.ok(!r.lines.join('\n').includes(near));
   });
+test('personal: the named role address passes in quotes, in code and after a setting\'s name', () => {
+  const r = personal({ '.private-words': words, 'a.md': [`'${role}'`, `"${role}"`, `\`${role}\``, `(${role})`, `mailto:${role}`, `FROM=${role}`, `from='${role}'`, `**${role}**`].join('\n') });
+  assert.ok(r.ok, r.lines.join('\n'));
+});
 test('personal: a missing .private-words list is itself a ❌', () => {
   const r = personal({ 'a.md': 'hello' });
   assert.ok(!r.ok);

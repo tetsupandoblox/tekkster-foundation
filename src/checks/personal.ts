@@ -12,6 +12,9 @@ const ALLOWED_EMAIL_DOMAINS = ['users.noreply.github.com', 'example.com', 'anthr
 // Role addresses that are ours and public on purpose, each named in full (the owner's decision, 21 Dec 2026). The whole address
 // must match, ignoring capitals: any other address on the same domain is still caught. A commit is never signed with one.
 const ROLE_ADDRESSES = ['notices@tekkster.works'];
+// A longer address can end in a role address: EMAIL knows only plain letters, so it may start reading in the middle of one.
+// A letter or number (of any alphabet) straight before it, or before the signs an address may hold, means it is longer.
+const LONGER_BEFORE = /[\p{L}\p{N}\p{M}][!#$&'*/?^`{|}~]*$/u;
 const EMAIL = /[A-Za-z0-9._%+-]+@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,})/g;
 // Assembled from parts so this file never matches itself.
 // Supabase secret keys, sign-in tokens (JWTs), private keys, Anthropic API keys, GitHub tokens.
@@ -29,7 +32,9 @@ export function isAllowedEmail(address: string): boolean {
 }
 
 export function personalEmailsIn(line: string): string[] {
-  return [...line.matchAll(EMAIL)].map((m) => m[0]).filter((e) => !isAllowedEmail(e) && !ROLE_ADDRESSES.includes(e.toLowerCase()));
+  return [...line.matchAll(EMAIL)]
+    .filter((m) => !isAllowedEmail(m[0]) && !(ROLE_ADDRESSES.includes(m[0].toLowerCase()) && !LONGER_BEFORE.test(line.slice(0, m.index))))
+    .map((m) => m[0]);
 }
 
 export function hasSecret(line: string): boolean {
