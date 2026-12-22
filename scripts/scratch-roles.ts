@@ -259,7 +259,7 @@ export async function rolesRehearsal(db: pg.Client, expect: Expect, map: Ownersh
     expect(`between L2 and L3 (set up, 0006 applied, not handed over) the migration-safety check is green with 14 lines (${pre.lines.length} lines${pre.ok ? '' : `: ${pre.lines.filter((l) => l.startsWith('❌')).join(' | ')}`})`,
       pre.ok && pre.lines.length === 14 && /extensions are the recorded ones/.test(pre.lines[0]) && /app list comes from foundation\.apps \(3 apps\)/.test(pre.lines[1]) && pre.lines.some((l) => /not handed over yet/.test(l)) && /for now \(setup's and 0006's/.test(pre.lines.find((l) => /the bridges/.test(l)) ?? ''));
     const preSabotages: [string, string[], RegExp, boolean?][] = [
-      // A half handover is red on the ownership line, naming that it is half done (the bridges line is red too: the rest of the handover's bridges are missing).
+      // A half handover is red on the ownership line, naming that it is half done (two more are red too: the rest of the handover's bridges are missing, and vehiclecomparo_owner may still create in public, which 4b says with what to do first).
       ['a half handover (one function handed to its owner role, the rest still master\'s)', ['alter function public.keepalive() owner to vehiclecomparo_owner'], /every map entry is owned.*half done/, false],
       ['an object owned by neither master nor its owner role', ['alter table public.settings owner to foundation_owner'], /ownership is not handed over yet.*wrong: public\.settings: foundation_owner, not postgres/, true],
       ['a setup bridge missing (vehiclecomparo_owner loses insert on its ledger)', ['revoke insert on ops.applied_migrations from vehiclecomparo_owner'], /the bridges are exactly/],
@@ -273,8 +273,8 @@ export async function rolesRehearsal(db: pg.Client, expect: Expect, map: Ownersh
         for (const q of sqls) await db.query(q);
         const r = await checkMigrationSafety(db, map);
         const red = r.lines.filter((l) => l.startsWith('❌'));
-        expect(`between the steps: ${what} turns ${only ? 'exactly its own line' : 'its line (and the bridges line)'} red (${red.length} red: ${red.map((l) => l.slice(2, 40)).join(' | ') || 'none'})`,
-          !r.ok && (only ? red.length === 1 && line.test(red[0]) : red.length === 2 && line.test(red[0]) && /the bridges are exactly/.test(red[1])));
+        expect(`between the steps: ${what} turns ${only ? 'exactly its own line' : 'its line (and the bridges and create lines)'} red (${red.length} red: ${red.map((l) => l.slice(2, 40)).join(' | ') || 'none'})`,
+          !r.ok && (only ? red.length === 1 && line.test(red[0]) : red.length === 3 && line.test(red[0]) && /the bridges are exactly/.test(red[1]) && /may create in public; wrong: vehiclecomparo_owner may too\. To do: finish the handover first, then take/.test(red[2])));
       } catch (e) {
         expect(`between the steps: ${what} (${(e as Error).message})`, false);
       } finally { await db.query('rollback to savepoint presab'); }

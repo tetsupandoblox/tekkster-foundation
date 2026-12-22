@@ -203,6 +203,7 @@ export async function checkMigrationSafety(db: pg.Client, map: OwnershipMap, opt
   const st = bridgeStages(map);
   // From 0012 on, create on public has a line of its own (4b), so VehicleComparo's is no bridge any more. Until the handover it
   // still is, 0012 or not: the handover needs it, and setup gives it for that. That is why the stage counts too.
+  // Half done counts as handed over: a right that is open is always said, and the line says to finish the handover first.
   const closed = (await ledgerHas(CLOSED_FROM_FILE)) && stage !== 'set-up';
   const judgedHere = (k: string) => !(closed && k === key(TAKEN_BACK));
   const listed = [...(stage === 'set-up' ? [...st.setup, ...(applied0006 ? st.b0006 : [])] : [...st.setup, ...st.b0006, ...st.handover]),
@@ -241,7 +242,7 @@ export async function checkMigrationSafety(db: pg.Client, map: OwnershipMap, opt
       return r.everyone === true ? ['everyone (PUBLIC)'] : (r.roles as string[]);
     };
     const mayCreate = (await holders((role) => `pg_catalog.has_schema_privilege(${role}, 'public', 'CREATE')`)).filter((r) => r !== 'foundation_owner' && (closed || r !== TAKEN_BACK.grantee));
-    c.expect(`only the foundation and the master account may create in public${closed ? '' : ` (and ${TAKEN_BACK.grantee}, until the handover)`}${mayCreate.length ? `; wrong: ${mayCreate.join(', ')} may too. To do: take that right back, as step C2 of "Foundation 0.8.2: going live" does (docs/database.md)` : ''}`, mayCreate.length === 0);
+    c.expect(`only the foundation and the master account may create in public${closed ? '' : ` (and ${TAKEN_BACK.grantee}, until the handover)`}${mayCreate.length ? `; wrong: ${mayCreate.join(', ')} may too. To do: ${stage === 'partial' ? 'finish the handover first, then ' : ''}take that right back, as step C2 of "Foundation 0.8.2: going live" does (docs/database.md)` : ''}`, mayCreate.length === 0);
     const temporary = await holders((role) => `pg_catalog.has_database_privilege(${role}, (select d.oid from pg_database d where d.datname = current_database()), 'TEMPORARY')`);
     c.expect(`no app role or visitor may make temporary objects${temporary.length ? `; wrong: ${temporary.join(', ')} may. To do: take that right back, as step C2 of "Foundation 0.8.2: going live" does (docs/database.md)` : ''}`, temporary.length === 0);
   }
