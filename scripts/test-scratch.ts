@@ -64,7 +64,7 @@ async function main() {
     }
     await db.query('rollback to savepoint upto');
     try {
-      await db.query("set local search_path = 'public, extensions'");
+      await db.query('set local search_path = public, extensions'); // the API's own path: two names, so a bare name can find something in public
       const before = (await db.query('show search_path')).rows[0].search_path;
       // 0001–0002 first, then 0003's precondition: it refuses while an app's guest-list guard compares emails
       // null-unsafely (leaving empties the email, and "<>" with an empty side lets every rule pass).
