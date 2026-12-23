@@ -1,6 +1,6 @@
 # Ostiarch notification bell: design
 
-**Status:** design, written 20 December 2026 from a design conversation with the owner (Tetsu) and four rounds of clickable mockups. Not yet planned or built.
+**Status:** design, written 20 December 2026 from a design conversation with the owner and four rounds of clickable mockups. Not yet planned or built.
 **Where it sits:** new phase 2 of the Ostiarch roadmap, built **together with Security events** (`docs/ostiarch-design.md`, "Security events"), so the bell launches with real content and security events have a home. **It builds after foundation 0.8.2** (the security fix release), because it adds new database doors.
 **Builds on:** 0.8.1's requests record (`foundation.role_requests`, `foundation.request_abstentions`, `foundation.ostiarch_requests`), the single change path (`foundation.request_change`) and the fingerprinted Log (`foundation.change_log`, `foundation.verify_change_log`). Design for those: `docs/superpowers/specs/2026-12-13-ostiarch-0.8.1-leave-requests-handover-design.md`.
 
