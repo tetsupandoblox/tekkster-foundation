@@ -971,7 +971,7 @@ If anything looks wrong, tell Boswell. Rolling back Ostiarch is step D's undo.
 
 ## Foundation 0.8.2: going live
 
-**Not yet run.** Each step marked **with your go** waits for it. Release day is a sitting: Boswell narrates each step before you run it.
+**Live since 24 December 2026.** Step L4 is left, for a calm day. Each step marked **with your go** waits for it. Release day is a sitting: Boswell narrates each step before you run it.
 
 **What this is:** a security release of the shared database layer and of Ostiarch. Migration 0012 makes five things true:
 1. **The server holds no right on the guest list.** The server's key (`service_role`) reads and changes guests only through the foundation's own functions.
