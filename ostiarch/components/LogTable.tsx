@@ -22,7 +22,7 @@ export default function LogTable({ lines }: { lines: LogLine[] }) {
   return (
     <>
       <p className="muted" aria-live="polite">{shown.length} of {lines.length} lines</p>
-      <div className="gridwrap">
+      <div className="glass gridwrap">
         <table className="people">
           <thead>
             <tr>{COLS.map((c) => <th key={c.id} aria-sort={ariaSort(c.id)}><button className="link" onClick={() => sortBy(c.id)}>{c.label}{arrow(c.id)}</button></th>)}</tr>

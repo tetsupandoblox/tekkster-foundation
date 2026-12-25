@@ -3,6 +3,7 @@ import { memberFor } from "tekkster-foundation/member";
 import { apps, log, requests } from "@/lib/ostiarch";
 import { toDecide } from "@/lib/requests";
 import { visibleTabs } from "@/lib/tabs";
+import AppMark from "./AppMark";
 import NavLinks from "./NavLinks";
 
 // One header. Only for someone on the guest list; everyone else sees just the name.
@@ -21,7 +22,7 @@ export default async function SiteHeader() {
   }
   return (
     <header className="site">
-      <strong>Ostiarch</strong>
+      <strong><AppMark appId="foundation" />Ostiarch</strong>
       {member && (
         <>
           <NavLinks tabs={tabs} />

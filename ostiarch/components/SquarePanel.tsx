@@ -37,7 +37,7 @@ export default function SquarePanel(props: {
   };
   const { offered, canRemove, note } = squareChoices(roles, current, mine, ranks, appId, isPlatformOwner);
   return (
-    <aside ref={panel} className="panel" role="dialog" aria-modal="true" aria-labelledby={titleId} onKeyDown={onKeyDown}>
+    <aside ref={panel} className="glass panel" role="dialog" aria-modal="true" aria-labelledby={titleId} onKeyDown={onKeyDown}>
       <h2 id={titleId}>{person.name} in {appName}</h2>
       <p className="muted">{current ? squareTitle(current) : "No role yet."}</p>
       {note && <p>{note}</p>}

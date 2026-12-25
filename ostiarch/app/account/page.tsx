@@ -5,6 +5,8 @@ import StepDownForm from "@/components/StepDownForm";
 import LeaveAppForm from "@/components/LeaveAppForm";
 import RequestAdminForm from "@/components/RequestAdminForm";
 import CancelRequestForm from "@/components/CancelRequestForm";
+import AppMark from "@/components/AppMark";
+import { toneFor } from "@/lib/look";
 import When from "@/components/When";
 import YourAppsRedirect from "@/components/YourAppsRedirect";
 import LeaveForm from "./LeaveForm";
@@ -21,7 +23,7 @@ function PlaceActionView({ action, app }: { action: PlaceAction; app: MyAccount[
     case "hand_over_first": {
       // The one sentence (HAND_OVER_FIRST), with its "App settings" as the link to that app's settings.
       const [before, after] = HAND_OVER_FIRST.split("App settings");
-      return <>{before}<Link href={action.href}>App settings</Link>{after}</>;
+      return <span>{before}<Link href={action.href}>App settings</Link>{after}</span>;
     }
     case "platform_owner_row":
       return <>{action.text}</>;
@@ -55,15 +57,15 @@ export default async function AccountPage() {
     <main>
       <YourAppsRedirect />
       <h1>My account</h1>
-      <p><strong>{me.name}</strong><br /><span className="muted">{me.email}</span></p>
+      <p className="me"><strong>{me.name}</strong><br /><span className="muted">{me.email}</span></p>
       <h2>Your place in each app</h2>
       {me.apps.length === 0 ? <p className="muted">You&apos;re not in any app now.</p> : (
-        <table>
+        <div className="glass places"><table>
           <thead><tr><th>App</th><th>Your role</th><th></th></tr></thead>
           <tbody>{me.apps.map((a) => (
-            <tr key={a.id}><td>{a.name}</td><td>{a.role_label ?? "Platform owner"}</td><td><PlaceActionsCell app={a} isPlatformOwner={me.is_platform_owner} now={now} /></td></tr>
+            <tr key={a.id}><td><span className="withmark"><AppMark appId={a.id} />{a.name}</span></td><td><span className={`bar tone-${toneFor(a.role)}`} aria-hidden="true" />{a.role_label ?? "Platform owner"}</td><td><PlaceActionsCell app={a} isPlatformOwner={me.is_platform_owner} now={now} /></td></tr>
           ))}</tbody>
-        </table>
+        </table></div>
       )}
       <h2>Leave</h2>
       <LeaveForm />

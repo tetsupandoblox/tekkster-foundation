@@ -13,6 +13,7 @@ const SHAPES: Record<string, Shape> = { vehiclecomparo: 'triangle', palimpath: '
 const TAGLINES: Record<string, string> = {
   vehiclecomparo: 'Your perfect vehicle may not be what you think',
   palimpath: 'Human history in the fourth dimension',
+  palingaea: 'The autobiography of Earth',
   [PLATFORM_ID]: 'Manage people and roles for every app',
 };
 

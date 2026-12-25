@@ -19,9 +19,10 @@ test('shapeFor: one shape per known app, a diamond for any other', () => {
   assert.equal(shapeFor('someotherapp'), 'diamond');
 });
 
-test('taglineFor: the three taglines, verbatim, and none for any other app', () => {
+test('taglineFor: the four taglines, verbatim, and none for any other app', () => {
   assert.equal(taglineFor('vehiclecomparo'), 'Your perfect vehicle may not be what you think');
   assert.equal(taglineFor('palimpath'), 'Human history in the fourth dimension');
+  assert.equal(taglineFor('palingaea'), 'The autobiography of Earth');
   assert.equal(taglineFor('foundation'), 'Manage people and roles for every app');
   assert.equal(taglineFor('someotherapp'), null);
 });

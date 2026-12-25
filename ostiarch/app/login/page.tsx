@@ -1,4 +1,5 @@
 import Link from "next/link";
+import Door from "@/components/Door";
 import LoginButton from "./LoginButton";
 
 // What we say for each reason code. Fixed wording only: text from the address bar is never shown,
@@ -13,7 +14,8 @@ const REASONS: Record<string, string> = {
 export default async function LoginPage({ searchParams }: { searchParams: Promise<{ reason?: string | string[] }> }) {
   const { reason } = await searchParams;
   return (
-    <main>
+    <main className="welcome">
+      <Door tone="none" />
       <h1>Ostiarch</h1>
       <p>The guest list and roles for the apps on this site. Invited people only.</p>
       {typeof reason === "string" && Object.hasOwn(REASONS, reason) && <p className="error">{REASONS[reason]}</p>}

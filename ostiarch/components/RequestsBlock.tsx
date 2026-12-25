@@ -46,7 +46,7 @@ function RequestItem({ row, onAnswered }: { row: RequestRow; onAnswered: (refusa
     { error: null },
   );
   return (
-    <li>
+    <li className="glass">
       <div>
         <p><strong>{v.who}</strong> asked to be Admin of <strong>{v.app}</strong></p>
         {v.note !== null && <p className="note">{v.note}</p>}

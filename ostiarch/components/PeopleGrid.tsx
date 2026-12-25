@@ -1,7 +1,10 @@
 "use client";
 import { useMemo, useRef, useState } from "react";
 import { isMe, squareTitle, viaAdminLabel, viewRows, type GridRow, type GridView, type RoleRanks } from "@/lib/grid";
+import { toneFor } from "@/lib/look";
 import ColumnFilter from "./ColumnFilter";
+import Lens from "./Lens";
+import PeopleDoors from "./PeopleDoors";
 import SquarePanel from "./SquarePanel";
 import WhitelistForm from "./WhitelistForm";
 
@@ -18,6 +21,9 @@ const PLATFORM_ID = "foundation";
 export default function PeopleGrid(props: { rows: GridRow[]; apps: AppCol[]; rolesByApp: Record<string, Role[]>; ranks: RoleRanks; myEmail: string | null; isPlatformOwner: boolean }) {
   const { rows, apps, rolesByApp, ranks, myEmail, isPlatformOwner } = props;
   const [view, setView] = useState<GridView>({ sort: { column: "name", dir: "asc" }, filters: {} });
+  // Two ways to look at the same people: one person's doors, or everyone in a table.
+  const [show, setShow] = useState<"doors" | "table">("doors");
+  const [chosen, setChosen] = useState<string | null>(null);
   const [picked, setPicked] = useState<{ memberId: string; appId: string } | null>(null);
   const shown = useMemo(() => viewRows(rows, view, ranks), [rows, view, ranks]);
   const setFilters = (f: Partial<GridView["filters"]>) => setView((v) => ({ ...v, filters: { ...v.filters, ...f } }));
@@ -38,6 +44,8 @@ export default function PeopleGrid(props: { rows: GridRow[]; apps: AppCol[]; rol
     if (el?.isConnected) requestAnimationFrame(() => el.focus());
   };
 
+  const openPanel = (memberId: string, appId: string, from: HTMLElement) => { opener.current = from; setPicked({ memberId, appId }); };
+
   const panelPerson = picked && rows.find((r) => r.memberId === picked.memberId);
   const panelApp = picked && apps.find((a) => a.id === picked.appId);
 
@@ -45,9 +53,18 @@ export default function PeopleGrid(props: { rows: GridRow[]; apps: AppCol[]; rol
     <>
       <div className="row toolbar">
         <WhitelistForm apps={apps} rolesByApp={rolesByApp} isPlatformOwner={isPlatformOwner} />
-        <span className="muted" aria-live="polite">{shown.length} of {rows.length} people</span>
+        <div className="glass switch" role="group" aria-label="How to show people">
+          <Lens>
+            <button type="button" aria-pressed={show === "doors"} onClick={() => setShow("doors")}>One person</button>
+            <button type="button" aria-pressed={show === "table"} onClick={() => setShow("table")}>Everyone</button>
+          </Lens>
+        </div>
+        <span className="muted" aria-live="polite">{show === "table" ? `${shown.length} of ${rows.length} people` : `${rows.length} ${rows.length === 1 ? "person" : "people"}`}</span>
       </div>
-      <div className="gridwrap">
+      {show === "doors" ? (
+        <PeopleDoors rows={rows} apps={apps} ranks={ranks} platformId={PLATFORM_ID} chosen={chosen} onChoose={setChosen} onOpen={openPanel} />
+      ) : (
+      <div className="glass gridwrap">
         <table className="people">
           <thead>
             <tr>
@@ -95,7 +112,8 @@ export default function PeopleGrid(props: { rows: GridRow[]; apps: AppCol[]; rol
                       <button className="square" title={s ? squareTitle(s) : via ? `${via} (shown, not a role of their own here)` : undefined}
                         aria-label={s ? `${r.name}, ${a.name}: ${squareTitle(s)}` : via ? `${r.name}, ${a.name}: no role of their own; ${via}, derived from their role there. Give a role`
                           : `${r.name}, ${a.name}: no role. Give a role`}
-                        onClick={(e) => { opener.current = e.currentTarget; setPicked({ memberId: r.memberId, appId: a.id }); }}>
+                        onClick={(e) => openPanel(r.memberId, a.id, e.currentTarget)}>
+                        {s && <span className={`bar tone-${toneFor(s.role, ranks[a.id]?.[s.role])}`} aria-hidden="true" />}
                         {s ? s.label : via ? <span className="via">{via}<span className="sr-only"> (derived, not a role of their own)</span></span> : "·"}
                       </button>
                     </td>
@@ -108,6 +126,7 @@ export default function PeopleGrid(props: { rows: GridRow[]; apps: AppCol[]; rol
           </tbody>
         </table>
       </div>
+      )}
       {panelPerson && panelApp && (
         <SquarePanel key={`${picked.memberId}:${picked.appId}`} person={panelPerson} appId={panelApp.id} appName={panelApp.name}
           roles={rolesByApp[panelApp.id] ?? []} ranks={ranks[panelApp.id] ?? {}} mine={isMe(panelPerson.email, myEmail)} isPlatformOwner={isPlatformOwner} onClose={closePanel} />

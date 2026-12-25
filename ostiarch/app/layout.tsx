@@ -1,6 +1,8 @@
 import type { Metadata } from "next";
 import type { ReactNode } from "react";
 import "./globals.css";
+import { Hanken_Grotesk } from "next/font/google";
+import GlassLight from "@/components/GlassLight";
 import SiteHeader from "@/components/SiteHeader";
 
 export const metadata: Metadata = {
@@ -10,10 +12,14 @@ export const metadata: Metadata = {
   robots: { index: false, follow: false },
 };
 
+// The letters come from this site itself: Next downloads the font when it builds, so no visitor's browser asks Google.
+const letters = Hanken_Grotesk({ subsets: ["latin", "latin-ext"], variable: "--letters" });
+
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
-    <html lang="en">
+    <html lang="en" className={letters.variable}>
       <body>
+        <GlassLight />
         <SiteHeader />
         {children}
       </body>

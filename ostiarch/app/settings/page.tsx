@@ -2,6 +2,8 @@
 // Which app is chosen is the ?app= id in the address (an app id, never a person). The database decides what is shown.
 import { OstiarchError, appRoles, apps, grid, myAccount } from "@/lib/ostiarch";
 import { mayEditAddress, safeLink } from "@/lib/links";
+import AppMark from "@/components/AppMark";
+import Lens from "@/components/Lens";
 import CapabilityTable from "@/components/CapabilityTable";
 import NewRoleForm from "@/components/NewRoleForm";
 import AddAppForm from "@/components/AddAppForm";
@@ -35,11 +37,13 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
       <main className="wide">
         <h1>App settings</h1>
         <div className="appsplit">
-          <div className="applist-column">
+          <div className="glass applist-column">
             <nav aria-label="Apps" className="applist">
+              <Lens bend>
               {list.map((a) => (
-                <Link key={a.id} href={`/settings?app=${encodeURIComponent(a.id)}`} aria-current={chosen?.id === a.id ? "true" : undefined}>{a.name}</Link>
+                <Link key={a.id} href={`/settings?app=${encodeURIComponent(a.id)}`} aria-current={chosen?.id === a.id ? "true" : undefined}><AppMark appId={a.id} />{a.name}</Link>
               ))}
+              </Lens>
               {list.length === 0 && <p className="muted">No apps to manage.</p>}
             </nav>
             {owner && <AddAppForm />}
@@ -47,7 +51,7 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
           <section aria-label="Roles and capabilities">
             {chosen ? (
               <>
-                <h2>{chosen.name}</h2>
+                <h2 className="name">{chosen.name}</h2>
                 <p>
                   Address: {chosen.address ? (link ? <a href={link}>{chosen.address}</a> : <span>{chosen.address}</span>) : <span className="muted">none</span>}<br />
                   App owner: {chosen.app_owner_name ?? <span className="muted">none</span>}
