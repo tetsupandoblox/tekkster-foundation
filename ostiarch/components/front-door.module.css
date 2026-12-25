@@ -21,11 +21,11 @@
 .bloom { position: absolute; inset: -22% -60% 0; }
 .bloom::before, .bloom::after, .spill::before, .spill::after { content: ""; position: absolute; inset: 0; }
 .bloom::before, .bloom::after { background: radial-gradient(closest-side, var(--tint), transparent); }
-.spill { position: relative; height: 4rem; margin: 9px -26% 0; -webkit-mask: linear-gradient(#000, #0000); mask: linear-gradient(#000, #0000); }
+.spill { position: relative; height: 4rem; margin: 9px -26% 0; }
 .spill::before { background: radial-gradient(22% 90% at 50% 0, var(--tint), transparent); }
 .spill::after { background: radial-gradient(50% 100% at 50% 0, var(--tint), transparent); }
-.bloom::before { animation: glow 12s cubic-bezier(.37, 0, .63, 1) infinite; --lo: .07; --hi: .2; }
-.spill::before { animation: glow 12s cubic-bezier(.37, 0, .63, 1) infinite; --lo: .3; --hi: .8; }
+.bloom::before { animation: glow 12s steps(20) infinite; --lo: .07; --hi: .2; }
+.spill::before { animation: glow 12s steps(20) infinite; --lo: .3; --hi: .8; }
 .bloom::after, .spill::after { opacity: calc(var(--open) * .36); transition: opacity 1.3s var(--out); }
 .spill::after { opacity: calc(var(--open) * .75); }
 
@@ -39,20 +39,22 @@
 .pane { position: absolute; top: 0; bottom: 0; width: 50%; overflow: hidden; transition: transform 1.5s var(--out); }
 .left { left: 0; background: linear-gradient(100deg, #2b2a2d, #151517 38%, #222124 62%, #101012); transform: translateX(calc(var(--open) * -101%)); }
 .right { right: 0; background: linear-gradient(-100deg, #2b2a2d, #151517 38%, #222124 62%, #101012); transform: translateX(calc(var(--open) * 101%)); }
-.etched { position: absolute; top: 50%; width: 68%; color: color-mix(in srgb, var(--tint) 80%, #fff); transform: translate(-50%, -50%); animation: wake 3.4s cubic-bezier(.16, 1, .3, 1) backwards; }
+.etched { position: absolute; top: 50%; width: 68%; color: color-mix(in srgb, var(--tint) 80%, #fff); transform: translate(-50%, -50%); animation: glow 12s steps(20) infinite; --lo: .16; --hi: .5; }
 .left .etched { left: 100%; }
 .right .etched { left: 0; }
-.etched svg { filter: drop-shadow(0 0 7px color-mix(in srgb, var(--tint) 53%, transparent)); animation: glow 12s cubic-bezier(.37, 0, .63, 1) infinite; --lo: .16; --hi: .5; }
+.etched svg { filter: drop-shadow(0 0 7px color-mix(in srgb, var(--tint) 53%, transparent)); }
 
 /* The seam: a hair of light between the halves, wider as it breathes in. */
 .seam { position: absolute; inset: 0; opacity: calc(1 - var(--open)); transition: opacity .5s; animation: wake 2.2s cubic-bezier(.16, 1, .3, 1) backwards; }
-.seam::before, .seam::after { content: ""; position: absolute; top: 0; bottom: 0; left: 50%; animation: seam 12s cubic-bezier(.37, 0, .63, 1) infinite; }
+.seam::before, .seam::after { content: ""; position: absolute; top: 0; bottom: 0; left: 50%; animation: seam 12s steps(20) infinite; }
 .seam::before { width: 7rem; margin-left: -3.5rem; background: radial-gradient(50% 60% at 50% 58%, color-mix(in srgb, var(--tint) 50%, transparent), color-mix(in srgb, var(--tint) 22%, transparent) 28%, color-mix(in srgb, var(--tint) 7%, transparent) 60%, transparent); --lo: .25; --hi: .95; --from: .7; }
 .seam::after { width: 2px; margin-left: -1px; background: linear-gradient(transparent, color-mix(in srgb, var(--tint) 22%, #fff) 22% 84%, color-mix(in srgb, var(--tint) 35%, transparent)); --lo: .55; --hi: 1; --from: .6; }
 
-/* One breath, 12 seconds: 4 in, hold 2, 4 out, hold 2 (the owner's rhythm). */
-@keyframes glow { 0%, 83.33%, 100% { opacity: var(--lo); } 33.33%, 50% { opacity: var(--hi); } }
-@keyframes seam { 0%, 83.33%, 100% { opacity: var(--lo); transform: scaleX(var(--from)); } 33.33%, 50% { opacity: var(--hi); transform: scaleX(1.25); } }
+/* One breath, 12 seconds: 4 in, hold 2, 4 out, hold 2 (the owner's rhythm). The curve is drawn by its points, and between two
+   points it moves in 20 small steps, not at every frame: nobody sees the difference, and a phone or laptop has far less to
+   draw. For the same reason nothing that moves carries a filter or a mask of its own. */
+@keyframes glow { 0%, 83.33%, 100% { opacity: calc(var(--lo) + (var(--hi) - var(--lo)) * 0); } 8.33%, 75% { opacity: calc(var(--lo) + (var(--hi) - var(--lo)) * 0.146); } 16.67%, 66.67% { opacity: calc(var(--lo) + (var(--hi) - var(--lo)) * 0.5); } 25%, 58.33% { opacity: calc(var(--lo) + (var(--hi) - var(--lo)) * 0.854); } 33.33%, 50% { opacity: calc(var(--lo) + (var(--hi) - var(--lo)) * 1); } }
+@keyframes seam { 0%, 83.33%, 100% { opacity: calc(var(--lo) + (var(--hi) - var(--lo)) * 0); transform: scaleX(calc(var(--from) + (1.25 - var(--from)) * 0)); } 8.33%, 75% { opacity: calc(var(--lo) + (var(--hi) - var(--lo)) * 0.146); transform: scaleX(calc(var(--from) + (1.25 - var(--from)) * 0.146)); } 16.67%, 66.67% { opacity: calc(var(--lo) + (var(--hi) - var(--lo)) * 0.5); transform: scaleX(calc(var(--from) + (1.25 - var(--from)) * 0.5)); } 25%, 58.33% { opacity: calc(var(--lo) + (var(--hi) - var(--lo)) * 0.854); transform: scaleX(calc(var(--from) + (1.25 - var(--from)) * 0.854)); } 33.33%, 50% { opacity: calc(var(--lo) + (var(--hi) - var(--lo)) * 1); transform: scaleX(calc(var(--from) + (1.25 - var(--from)) * 1)); } }
 @keyframes wake { from { opacity: 0; } }
 
 .name { position: relative; margin: -2rem 0 0; font-weight: 300; font-size: clamp(2.1rem, 5vw, 2.7rem); line-height: 1.1; letter-spacing: -.02em; }
@@ -70,5 +72,5 @@
 .hall :focus-visible { outline: 2px solid #ffe6c7; outline-offset: 3px; }
 @media (max-height: 30rem) { .opening { height: 7rem; } }
 @media (prefers-reduced-motion: reduce) { .hall *, .hall *::before, .hall *::after { transition: none !important; animation: none !important; }
-  .bloom::before { opacity: .14; } .spill::before { opacity: .6; } .etched svg { opacity: .4; } }
+  .bloom::before { opacity: .14; } .spill::before { opacity: .6; } .etched { opacity: .4; } }
 @media (forced-colors: active) { .door { display: none; } .name { margin-top: 0; } .actions button { border: 1px solid; } }
