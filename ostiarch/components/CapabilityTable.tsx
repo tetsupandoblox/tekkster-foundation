@@ -36,7 +36,7 @@ export default function CapabilityTable(props: { appId: string; rows: AppRoleRow
         <tbody>
           {caps.map((c) => (
             <tr key={c.capability}>
-              <th scope="row">{c.label}<br /><span className="muted">{c.capability}</span></th>
+              <th scope="row">{c.label} <span className="muted code">{c.capability}</span></th>
               {roles.map((r) => {
                 const on = granted.has(`${r.role}:${c.capability}`);
                 const fixed = r.role === "app_owner";

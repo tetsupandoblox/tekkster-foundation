@@ -45,8 +45,10 @@ export default function PeopleDoors(props: {
       </section>
       {!person ? <section className="stage"><p className="muted" role="status">Choose a person from the list.</p></section> : (
       <section className="stage" aria-labelledby="chosen-person">
-        <h2 id="chosen-person" className="name">{person.name}</h2>
-        {person.email && <p className="muted">{person.email}</p>}
+        <div className="row nameline">
+          <h2 id="chosen-person" className="name">{person.name}</h2>
+          {person.email && <p className="muted">{person.email}</p>}
+        </div>
         <ul className="doors">
           {apps.map((a) => {
             const s = person.squares[a.id];

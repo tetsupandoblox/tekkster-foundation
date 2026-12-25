@@ -27,7 +27,7 @@ export default async function PeoplePage() {
       rolesByApp[a.id] = roleLists[i].flatMap((r) => (seen.has(r.role) ? [] : (seen.add(r.role), [{ role: r.role, label: r.label, powers: powers.has(r.role) }])));
     });
     return (
-      <main className="wide">
+      <main className="wide fit">
         <h1>People &amp; Roles</h1>
         {waiting === null ? <p className="error">Could not load the requests.</p> : <RequestsBlock rows={waiting} />}
         <PeopleGrid rows={toGridRows(raw)} apps={appList.map((a) => ({ id: a.id, name: a.name }))} rolesByApp={rolesByApp} ranks={ranks} myEmail={me?.email ?? null} isPlatformOwner={me?.is_platform_owner === true} />

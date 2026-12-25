@@ -51,15 +51,19 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
           <section aria-label="Roles and capabilities">
             {chosen ? (
               <>
-                <h2 className="name">{chosen.name}</h2>
-                <p>
-                  Address: {chosen.address ? (link ? <a href={link}>{chosen.address}</a> : <span>{chosen.address}</span>) : <span className="muted">none</span>}<br />
-                  App owner: {chosen.app_owner_name ?? <span className="muted">none</span>}
-                </p>
-                {editAddress && <AppAddressForm key={`${chosen.id}:${chosen.address ?? ""}`} appId={chosen.id} current={chosen.address} />}
-                {handOver && (people ? <HandOverForm key={`${chosen.id}:${currentOwnerName ?? ""}`} appId={chosen.id} appName={chosen.name}
-                  candidates={handOverCandidates(people, chosen.id)} currentOwnerName={currentOwnerName} callerIsOwner={myRole === "app_owner"} />
-                  : <p className="error">Could not load who is in {chosen.name}, so Hand over is not shown.</p>)}
+                <div className="row apphead">
+                  <h2 className="name">{chosen.name}</h2>
+                  <p>Address: {chosen.address ? (link ? <a href={link}>{chosen.address}</a> : <span>{chosen.address}</span>) : <span className="muted">none</span>}</p>
+                  <p>App owner: {chosen.app_owner_name ?? <span className="muted">none</span>}</p>
+                </div>
+                {(editAddress || handOver) && (
+                  <div className="row apptools">
+                    {editAddress && <AppAddressForm key={`${chosen.id}:${chosen.address ?? ""}`} appId={chosen.id} current={chosen.address} />}
+                    {handOver && (people ? <HandOverForm key={`${chosen.id}:${currentOwnerName ?? ""}`} appId={chosen.id} appName={chosen.name}
+                      candidates={handOverCandidates(people, chosen.id)} currentOwnerName={currentOwnerName} callerIsOwner={myRole === "app_owner"} />
+                      : <p className="error">Could not load who is in {chosen.name}, so Hand over is not shown.</p>)}
+                  </div>
+                )}
                 <CapabilityTable key={chosen.id} appId={chosen.id} rows={rows} canEdit={chosen.may_manage_roles} isPlatformOwner={owner} />
                 {chosen.may_manage_roles && <div className="toolbar"><NewRoleForm key={chosen.id} appId={chosen.id} /></div>}
               </>

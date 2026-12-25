@@ -21,7 +21,7 @@ test('shapeFor: one shape per known app, a diamond for any other', () => {
 
 test('taglineFor: the four taglines, verbatim, and none for any other app', () => {
   assert.equal(taglineFor('vehiclecomparo'), 'Your perfect vehicle may not be what you think');
-  assert.equal(taglineFor('palimpath'), 'Human history in the fourth dimension');
+  assert.equal(taglineFor('palimpath'), 'Every path leaves its trace');
   assert.equal(taglineFor('palingaea'), 'The autobiography of Earth');
   assert.equal(taglineFor('foundation'), 'Manage people and roles for every app');
   assert.equal(taglineFor('someotherapp'), null);
@@ -30,7 +30,7 @@ test('taglineFor: the four taglines, verbatim, and none for any other app', () =
 test('launchCards: a manager gets the Ostiarch card first, then each other app in order', () => {
   assert.deepEqual(launchCards(three, true), [
     { id: 'foundation', name: 'Ostiarch', shape: 'square', tagline: 'Manage people and roles for every app', href: '/people' },
-    { id: 'palimpath', name: 'Palimpath', shape: 'circle', tagline: 'Human history in the fourth dimension', href: 'https://palimpath.tekkster.works/' },
+    { id: 'palimpath', name: 'Palimpath', shape: 'circle', tagline: 'Every path leaves its trace', href: 'https://palimpath.tekkster.works/' },
     { id: 'vehiclecomparo', name: 'VehicleComparo', shape: 'triangle', tagline: 'Your perfect vehicle may not be what you think', href: null },
   ]);
 });

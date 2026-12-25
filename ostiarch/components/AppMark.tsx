@@ -2,13 +2,17 @@ import { useId } from "react";
 import { shapeFor } from "@/lib/launchpad";
 import AppShape from "./AppShape";
 
-// An app's mark. FIRST SKETCHES (24 Dec 2026): each app gets a designed logo later, and only this file changes then.
-// Ostiarch: two doors parting. Palimpath: a path, with older paths showing through. Palingaea: a supercontinent cracking.
+// An app's mark, for now (chosen by the owner, 25 Dec 2026). When an app gets its final logo, only this file and
+// app/favicon.ico change.
+// Ostiarch: arches within arches. Palimpath: a path, with older paths showing through. Palingaea: a globe of rock layers.
 // Any other app keeps its plain shape. Decoration only: the app's name is always written beside it.
 export default function AppMark({ appId }: { appId: string }) {
   const cut = `cut${useId().replace(/\W/g, "")}`;
   const drawn = appId === "foundation" ? (
-    <path d="M9 7 33 18v44L9 73zM71 7 47 18v44l24 11z" fill="currentColor" />
+    <g transform="scale(.8)">
+      <g fill="none" stroke="currentColor" strokeWidth="6"><path d="M12 92V46a38 38 0 0 1 76 0v46" /><path d="M27 92V48a23 23 0 0 1 46 0v44" /></g>
+      <path d="M42 92V50a8 8 0 0 1 16 0v42z" fill="currentColor" />
+    </g>
   ) : appId === "palimpath" ? (
     <>
       <g fill="none" stroke="currentColor" strokeWidth="7" strokeLinecap="round">
@@ -17,11 +21,14 @@ export default function AppMark({ appId }: { appId: string }) {
       <circle cx="70" cy="11" r="6" fill="currentColor" />
     </>
   ) : appId === "palingaea" ? (
-    <>
-      <defs><mask id={cut}><rect width="80" height="80" fill="#fff" /><path d="M10 46c12-8 18 2 32-6M34 40c4 10-2 16 4 32" fill="none" stroke="#000" strokeWidth="4" /></mask></defs>
-      <circle cx="40" cy="40" r="34" fill="none" stroke="currentColor" strokeWidth="5" />
-      <path d="M46 14C26 13 15 27 17 43c2 15 15 25 30 22 9-2 13-8 10-14-3-6-12-2-15-8-3-7 4-10 11-10 8 0 11-6 8-11-3-5-8-8-15-8Z" fill="currentColor" mask={`url(#${cut})`} />
-    </>
+    <g transform="scale(.8)">
+      <clipPath id={cut}><circle cx="50" cy="50" r="43" /></clipPath>
+      <g clipPath={`url(#${cut})`} fill="none" stroke="currentColor" strokeWidth="9">
+        <path d="M8 16C22 11 34 21 48 16S78 11 92 16" opacity=".35" /><path d="M8 33C22 25 34 41 48 33S78 25 92 33" opacity=".55" />
+        <path d="M8 50C22 39 34 61 48 50S78 39 92 50" opacity=".75" /><path d="M8 67C22 59 34 75 48 67S78 59 92 67" opacity=".9" />
+        <path d="M8 84C22 79 34 89 48 84S78 79 92 84" />
+      </g>
+    </g>
   ) : null;
   if (!drawn) return <span className="mark"><AppShape shape={shapeFor(appId)} /></span>;
   return <span className="mark"><svg viewBox="0 0 80 80" aria-hidden="true" focusable="false">{drawn}</svg></span>;

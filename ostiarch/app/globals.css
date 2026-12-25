@@ -52,10 +52,10 @@ header.site nav a { display: flex; align-items: center; min-height: 2.75rem; pad
 header.site nav a:hover, header.site nav a[aria-current="page"] { color: var(--ink); }
 main { max-width: 46rem; margin: 0 auto; padding: 1.2rem clamp(1rem, 2.6vw, 2.5rem) 3rem; }
 main.wide { max-width: 90rem; }
-h1 { margin: .2rem 0 1.4rem; font-weight: 300; font-size: clamp(2.2rem, 4vw, 3.4rem); line-height: 1.05; letter-spacing: -.02em; }
-h2 { margin: 2rem 0 .7rem; font-weight: 400; font-size: 1.35rem; }
+h1 { margin: .2rem 0 1rem; font-weight: 300; font-size: 2.1rem; line-height: 1.05; letter-spacing: -.02em; }
+h2 { margin: 1.5rem 0 .6rem; font-weight: 400; font-size: 1.25rem; }
 h3 { margin: 1.4rem 0 .5rem; font-weight: 500; font-size: 1.05rem; }
-h2.name { margin: 0; font-weight: 300; font-size: clamp(2rem, 4vw, 3.4rem); line-height: 1.05; letter-spacing: -.02em; overflow-wrap: anywhere; }
+h2.name { margin: 0; font-weight: 300; font-size: 2.1rem; line-height: 1.05; letter-spacing: -.02em; overflow-wrap: anywhere; }
 a { color: var(--cream); text-underline-offset: 4px; }
 .muted { color: var(--muted); }
 .error { color: var(--danger); border-left: 3px solid var(--danger); padding-left: .75rem; }
@@ -123,7 +123,8 @@ table.people thead tr.filters th:has(details[open]) { z-index: 5; }
 .item:focus-visible { outline-offset: -3px; }
 .item .who { font-size: 1.05rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .item .muted { font-size: .9rem; }
-.stage > p { margin: .5rem 0 0; }
+.nameline { gap: .2rem 1.2rem; align-items: baseline; }
+.nameline p { margin: 0; }
 ul.doors { list-style: none; margin: 0; padding: 2.4rem 0 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(11rem, 13.75rem)); justify-content: space-evenly; gap: 2.4rem clamp(1.4rem, 4vw, 4rem); }
 .doorway { display: block; width: 100%; height: auto; padding: 0; background: none; box-shadow: none; border-radius: 8px; text-align: center; }
 .doorway:hover:not(:disabled) { background: none; }
@@ -146,9 +147,10 @@ a.appcard:hover .mark, a.appcard:focus-visible .mark { transform: translate(-50%
 .flood { position: fixed; inset: 0; z-index: 20; pointer-events: none; opacity: 0; background: var(--a); }
 
 /* Requests, the role panel and the small forms. */
-ul.requests { list-style: none; margin: 0 0 1.6rem; padding: 0; display: grid; gap: .75rem; }
-ul.requests > li { display: flex; justify-content: space-between; align-items: center; gap: .75rem 1.5rem; flex-wrap: wrap; padding: 1rem 1.2rem 1rem 1.6rem; }
-ul.requests > li p { margin: .15rem 0; }
+ul.requests { list-style: none; margin: 0 0 1.1rem; padding: 0; display: grid; gap: .75rem; }
+ul.requests > li { display: flex; justify-content: space-between; align-items: center; gap: .75rem 1.5rem; flex-wrap: wrap; padding: .6rem .7rem .6rem 1.4rem; }
+ul.requests > li p { margin: 0; }
+ul.requests > li > div:first-child { display: flex; flex-wrap: wrap; align-items: baseline; gap: .1rem 1.4rem; }
 ul.requests strong { font-weight: 500; }
 ul.requests .note { white-space: pre-wrap; overflow-wrap: anywhere; }
 aside.panel { position: fixed; right: 1.5rem; bottom: 1.5rem; z-index: 10; width: 24rem; max-width: calc(100vw - 2rem); padding: 1.4rem 1.5rem 1.5rem; background: #2a292dee; box-shadow: 0 30px 80px #000, inset 0 0 24px #ffffff0d; }
@@ -162,12 +164,19 @@ form.whitelist label { display: grid; gap: .3rem; }
 .appsplit { display: grid; grid-template-columns: 18rem minmax(0, 1fr); gap: 1.6rem clamp(1.4rem, 3vw, 3.2rem); align-items: start; }
 .applist-column { display: grid; gap: .8rem; padding: .9rem; }
 nav.applist a { display: flex; align-items: center; gap: 1rem; min-height: 4rem; padding: 0 1.3rem; color: #dcd7cf; font-size: 1.05rem; text-decoration: none; border-radius: 22px; }
-.capsbox { margin: 1.6rem 0 1.2rem; padding: .8rem clamp(1rem, 2.4vw, 2rem) 1rem; overflow-x: auto; }
-table.caps caption { text-align: left; padding: .6rem 0; }
+.capsbox { margin: 1rem 0; padding: .6rem clamp(1rem, 2.4vw, 2rem) .6rem; overflow-x: auto; }
+table.caps caption { text-align: left; padding: .3rem 0; }
+table.caps th, table.caps td { padding-block: .5rem; }
+table.caps .code { margin-inline-start: .6rem; font-size: .85rem; }
+.apphead { gap: .2rem 1.8rem; align-items: baseline; }
+.apphead p { margin: 0; }
+.apptools { gap: .7rem 2.2rem; margin-top: .8rem; }
+.handover, .handover form { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem 1rem; }
+.handover h3, .handover p { margin: 0; }
 table.caps thead th { color: var(--ink); }
 table.caps thead th:not(:first-child), table.caps td.tick { text-align: center; padding-inline: .6rem; }
 table.caps tbody tr:last-child > * { border: 0; }
-table.caps input[type="checkbox"], table.caps .fixed { --on: 0; appearance: none; position: relative; display: inline-block; vertical-align: middle; width: 3.25rem; height: 2.9rem; margin: 0; padding: 0; overflow: hidden; border-radius: 4px; cursor: pointer; background: linear-gradient(var(--a), var(--b)); box-shadow: 0 0 0 1px #ffffff5c, 0 0 0 4px #17171a, 0 0 0 5px #ffffff17, 0 0 calc(var(--on) * 26px) 2px color-mix(in srgb, var(--g) calc(var(--on) * 60%), transparent); transition: box-shadow .9s var(--out); }
+table.caps input[type="checkbox"], table.caps .fixed { --on: 0; appearance: none; position: relative; display: inline-block; vertical-align: middle; width: 2.7rem; height: 1.9rem; margin: 0; padding: 0; overflow: hidden; border-radius: 4px; cursor: pointer; background: linear-gradient(var(--a), var(--b)); box-shadow: 0 0 0 1px #ffffff5c, 0 0 0 4px #17171a, 0 0 0 5px #ffffff17, 0 0 calc(var(--on) * 26px) 2px color-mix(in srgb, var(--g) calc(var(--on) * 60%), transparent); transition: box-shadow .9s var(--out); }
 table.caps input:checked, table.caps .fixed.on { --on: 1; }
 table.caps .fixed { cursor: default; opacity: .8; }
 table.caps input:disabled { cursor: progress; }
@@ -183,7 +192,8 @@ table.caps input::after, table.caps .fixed::after { right: 0; transform: transla
 .welcome p { margin: .3rem 0 1rem; }
 
 /* My account. */
-.me strong { font-weight: 300; font-size: clamp(1.7rem, 3vw, 2.5rem); }
+.me { margin: 0; }
+.me strong { font-weight: 300; font-size: 1.7rem; }
 main:has(> .places) { max-width: 68rem; }
 .places td:nth-child(2) { white-space: nowrap; padding-inline-end: 2rem; }
 .places .row:has(> button) { justify-content: flex-end; }
@@ -192,6 +202,35 @@ main:has(> .places) { max-width: 68rem; }
 .places p { max-width: 34rem; }
 .places td form:has(> input) { display: grid; gap: .6rem; flex: 1 1 100%; max-width: 27rem; margin-inline-start: auto; }
 .withmark { display: inline-flex; align-items: center; gap: 1rem; font-size: 1.15rem; }
+
+/* On a computer everything is a little smaller, and a page with doors is as tall as the window: the doors take the height
+   that is left, so nothing needs scrolling until there is really more to show (the owner, 25 Dec 2026). A phone keeps the
+   larger sizes, for fingers. */
+@media (min-width: 861px) {
+  html { font-size: 93.75%; }
+  header.site { height: 4.4rem; padding-block: .7rem 0; }
+  header.site nav { padding: 4px; }
+  header.site nav a { min-height: 2.4rem; }
+  button, input, select { min-height: 2.5rem; }
+  main { padding-block: .8rem 1.6rem; }
+  h2.first, .fit section > h2 { margin-top: 0; font-size: 1.1rem; }
+  .toolbar { margin-bottom: .9rem; }
+  main.fit { display: flex; flex-direction: column; height: calc(100dvh - 4.4rem); min-height: 34rem; }
+  main.fit > * { flex: none; }
+  main.fit > .hall { flex: 1 1 0; min-height: 21rem; grid-template-rows: minmax(0, 1fr); align-items: stretch; }
+  main.fit > .gridwrap { flex: 0 1 auto; max-height: none; }
+  .people-list { display: flex; flex-direction: column; align-self: start; max-height: 100%; }
+  .people-list input { flex: none; min-height: 2.6rem; }
+  .scroller { min-height: 0; max-height: none; }
+  .item { height: 3.3rem; }
+  .stage { display: flex; flex-direction: column; min-height: 0; }
+  .stage ul.doors { flex: 1; container-type: size; align-content: start; padding-top: 1.6rem; grid-template-columns: repeat(auto-fit, minmax(9rem, 12rem)); }
+  .doorway { --tall: clamp(9rem, 100cqh - 7rem, 22rem); }
+  ul.shelf { grid-template-columns: repeat(auto-fit, minmax(11rem, 15rem)); }
+  .appcard { --tall: clamp(11rem, 100dvh - 22rem, 24rem); }
+  nav.applist a { min-height: 3.2rem; }
+  .places td { padding-block: .5rem; }
+}
 
 @media (max-width: 860px) {
   .hall, .appsplit { grid-template-columns: minmax(0, 1fr); }

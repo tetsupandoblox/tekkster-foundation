@@ -784,7 +784,7 @@ No test or gate could run these: they need a real browser, a real sign-in and th
 - **The tabs, as a plain member:** only **Apps** and **My account**.
 - **The tabs, as a manager:** **Apps**, **People & Roles**, **App settings**, **Log**, **My account**, in that order.
 - **The Apps cards:**
-  - each app has its shape: VehicleComparo a triangle, Palimpath a circle, Ostiarch a square;
+  - each app has its mark (since 25 December 2026): Ostiarch arches within arches, Palimpath a path with older paths behind it, Palingaea a globe of rock layers; VehicleComparo keeps its triangle;
   - each has its tagline, word for word;
   - the **Ostiarch card** shows, first, only for someone who manages an app. A plain member never sees it;
   - an app with no address shows a **greyed card** saying "No address yet", and it is not a link. (To see one, clear a test app's address on App settings, then set it back.)
