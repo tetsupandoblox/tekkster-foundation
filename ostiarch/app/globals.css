@@ -1,5 +1,6 @@
 /* The Hall of light (24 Dec 2026). Every app is a doorway; a person's role decides how far it opens and what light it gives.
-   Colour means role and nothing else (lib/look.ts). Motion answers a person's action, never runs by itself. */
+   Colour means role and nothing else (lib/look.ts). Motion answers a person's action and never runs by itself,
+   except the light at the front door (components/FrontDoor.tsx). */
 @property --a { syntax: "<color>"; inherits: true; initial-value: #f4efe8; }
 @property --b { syntax: "<color>"; inherits: true; initial-value: #d8d0c4; }
 @property --c { syntax: "<color>"; inherits: true; initial-value: #d9d2c8; }
@@ -185,8 +186,9 @@ table.caps input::before, table.caps input::after, table.caps .fixed::before, ta
 table.caps input::before, table.caps .fixed::before { left: 0; transform: translateX(calc(var(--on) * -72%)); }
 table.caps input::after, table.caps .fixed::after { right: 0; transform: translateX(calc(var(--on) * 72%)) scaleX(-1); }
 
-/* The sign-in page is components/FrontDoor.tsx. It says the name itself, so the header steps aside there. */
-body:has(> main[data-front-door]) > header.site { display: none; }
+/* The sign-in page is components/FrontDoor.tsx. It says the name itself, so the header steps aside there,
+   except for someone signed in, who keeps the tabs and Sign out. */
+body:has(> main[data-front-door]) > header.site:not(:has(nav)) { display: none; }
 
 /* My account. */
 .me { margin: 0; }
