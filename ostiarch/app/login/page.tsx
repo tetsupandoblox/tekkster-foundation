@@ -1,4 +1,5 @@
 import Link from "next/link";
+import AppMark from "@/components/AppMark";
 import Door from "@/components/Door";
 import LoginButton from "./LoginButton";
 
@@ -15,7 +16,7 @@ export default async function LoginPage({ searchParams }: { searchParams: Promis
   const { reason } = await searchParams;
   return (
     <main className="welcome">
-      <Door tone="none" />
+      <Door tone="none"><AppMark appId="foundation" /></Door>
       <h1>Ostiarch</h1>
       <p>The guest list and roles for the apps on this site. Invited people only.</p>
       {typeof reason === "string" && Object.hasOwn(REASONS, reason) && <p className="error">{REASONS[reason]}</p>}
