@@ -238,6 +238,9 @@ test('"+ Whitelist" offers the same roles as a square (rolesToGive), told whethe
   const grid = screen('../components/PeopleGrid.tsx');
   assert.match(grid, /<WhitelistForm apps=\{apps\} rolesByApp=\{rolesByApp\} isPlatformOwner=\{isPlatformOwner\} \/>/);
   assert.match(grid, /isPlatformOwner=\{isPlatformOwner\} onClose=\{closePanel\}/);
+  // Choosing another person closes the role panel, so it is never about somebody other than the person shown.
+  assert.match(grid, /const choose = [^\n]*setPicked\(null\)[^\n]*setChosen\(memberId\)/);
+  assert.match(grid, /onChoose=\{choose\}/);
   assert.match(screen('../components/SquarePanel.tsx'), /squareChoices\(roles, current, mine, ranks, appId, isPlatformOwner\)/);
 });
 

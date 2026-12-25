@@ -46,6 +46,9 @@ export default function PeopleGrid(props: { rows: GridRow[]; apps: AppCol[]; rol
 
   const openPanel = (memberId: string, appId: string, from: HTMLElement) => { opener.current = from; setPicked({ memberId, appId }); };
 
+  // Another person on the stage closes the panel: it must never be about somebody other than the person shown.
+  const choose = (memberId: string) => { opener.current = null; setPicked(null); setChosen(memberId); };
+
   const panelPerson = picked && rows.find((r) => r.memberId === picked.memberId);
   const panelApp = picked && apps.find((a) => a.id === picked.appId);
 
@@ -62,7 +65,7 @@ export default function PeopleGrid(props: { rows: GridRow[]; apps: AppCol[]; rol
         <span className="muted" aria-live="polite">{show === "table" ? `${shown.length} of ${rows.length} people` : `${rows.length} ${rows.length === 1 ? "person" : "people"}`}</span>
       </div>
       {show === "doors" ? (
-        <PeopleDoors rows={rows} apps={apps} ranks={ranks} platformId={PLATFORM_ID} chosen={chosen} onChoose={setChosen} onOpen={openPanel} />
+        <PeopleDoors rows={rows} apps={apps} ranks={ranks} platformId={PLATFORM_ID} chosen={chosen} onChoose={choose} onOpen={openPanel} />
       ) : (
       <div className="glass gridwrap">
         <table className="people">

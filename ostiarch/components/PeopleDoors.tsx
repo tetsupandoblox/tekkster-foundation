@@ -1,5 +1,5 @@
 "use client";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { squareTitle, viaAdminLabel, type GridRow, type RoleRanks } from "@/lib/grid";
 import { toneFor } from "@/lib/look";
 import type { AppCol } from "./PeopleGrid";
@@ -22,12 +22,16 @@ export default function PeopleDoors(props: {
   const [first] = useState<string | null>(() => sorted[0]?.memberId ?? null);
   const wanted = chosen ?? first;
   const person = wanted ? rows.find((r) => r.memberId === wanted) : sorted[0];
+  // Their doors went with them, and the keyboard's place too: put it in the search box, unless it is somewhere already.
+  const search = useRef<HTMLInputElement>(null);
+  const gone = !person;
+  useEffect(() => { if (gone && document.activeElement === document.body) search.current?.focus(); }, [gone]);
   if (rows.length === 0) return <p className="muted">No one is on the guest list yet.</p>;
   const count = (r: GridRow) => { const n = apps.filter((a) => r.squares[a.id]).length; return n === 0 ? "No roles yet" : `${n} of ${apps.length} apps`; };
   return (
     <div className="hall">
       <section className="glass people-list" aria-label="People">
-        <input type="search" aria-label="Find a person" placeholder="Find a person" value={find} onChange={(e) => setFind(e.target.value)} />
+        <input ref={search} type="search" aria-label="Find a person" placeholder="Find a person" value={find} onChange={(e) => setFind(e.target.value)} />
         <div className="scroller">
           <Lens bend>
             {listed.map((r) => (
