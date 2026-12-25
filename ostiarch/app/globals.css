@@ -193,7 +193,7 @@ table.caps input::after, table.caps .fixed::after { right: 0; transform: transla
 .welcome:has(button:hover, button:focus-visible) .mark { transform: translate(-50%, -50%) scale(1.18); }
 .welcome:has(button:hover, button:focus-visible) .door { --w: 78; --l: .95; }
 .welcome h1 { position: relative; margin: -2rem 0 .8rem; }
-.welcome p { margin: .3rem 0 1rem; }
+.welcome p { margin: .3rem 0 1rem; text-wrap: balance; }
 
 /* My account. */
 .me { margin: 0; }

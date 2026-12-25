@@ -38,6 +38,7 @@ export default function Lens({ children, bend = false, follow = false }: { child
   const box = useRef<HTMLDivElement>(null);
   const glass = useRef<HTMLSpanElement>(null);
   const map = useRef<SVGFEImageElement>(null);
+  const bending = useRef<SVGFEDisplacementMapElement>(null);
   const move = useRef<{ to: (el: Element | null, jump?: boolean) => void } | null>(null);
 
   useLayoutEffect(() => {
@@ -75,6 +76,8 @@ export default function Lens({ children, bend = false, follow = false }: { child
         el.style.setProperty("backdrop-filter", `url(#${id}) brightness(1.12)`);
         mapped = size;
       }
+      // A low row has its letters close to the rim: bend less there, or the rim would show a second copy of them.
+      bending.current?.setAttribute("scale", String(Math.min(30, Math.max(8, b.height - 38))));
       lead = next.map((x, i) => (i > 1) === (x > goal[i]));
       goal = next;
       if (jump || still.matches || now === null) {
@@ -108,7 +111,7 @@ export default function Lens({ children, bend = false, follow = false }: { child
         <svg className="lensfilter" width="0" height="0" aria-hidden="true" focusable="false">
           <filter id={id} x="0" y="0" width="100%" height="100%" colorInterpolationFilters="sRGB">
             <feImage ref={map} x="0" y="0" width="1" height="1" preserveAspectRatio="none" result="m" />
-            <feDisplacementMap in="SourceGraphic" in2="m" scale="30" xChannelSelector="R" yChannelSelector="G" />
+            <feDisplacementMap ref={bending} in="SourceGraphic" in2="m" scale="30" xChannelSelector="R" yChannelSelector="G" />
           </filter>
         </svg>
       )}
