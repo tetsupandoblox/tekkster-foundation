@@ -1,14 +1,15 @@
 // The front door every tekkster.works app shares (Ostiarch's Hall of light, 25 Dec 2026). It only draws: the sign-in button
 // and everything it does stay the app's own (children). Decoration is hidden from screen readers; the words say it all.
+// light: the app's own tint. Ostiarch has none (white), Palimpath candle, Palingaea sea.
 // SUNSET(front-door-in-foundation): copied into each app for now. When the foundation carries it, this copy goes.
 import type { ReactNode } from 'react';
 import styles from './front-door.module.css';
 
-export default function FrontDoor({ mark, name, line, about, small, links, children }: {
-  mark: ReactNode; name: string; line?: string; about: ReactNode; small?: ReactNode; links?: ReactNode; children: ReactNode;
+export default function FrontDoor({ mark, light, name, line, about, small, links, children }: {
+  mark: ReactNode; light?: 'candle' | 'sea'; name: string; line?: string; about: ReactNode; small?: ReactNode; links?: ReactNode; children: ReactNode;
 }) {
   return (
-    <main className={styles.hall} data-front-door>
+    <main className={light ? `${styles.hall} ${styles[light]}` : styles.hall} data-front-door>
       <div className={styles.door} aria-hidden="true">
         <div className={styles.bloom} />
         <div className={styles.opening}>
