@@ -22,8 +22,8 @@
 .bloom::before, .bloom::after, .spill::before, .spill::after { content: ""; position: absolute; inset: 0; }
 .bloom::before, .bloom::after { background: radial-gradient(closest-side, var(--tint), transparent); }
 .spill { position: relative; height: 4rem; margin: 9px -26% 0; }
-.spill::before { background: radial-gradient(22% 90% at 50% 0, var(--tint), transparent); }
-.spill::after { background: radial-gradient(50% 100% at 50% 0, var(--tint), transparent); }
+.spill::before { background: radial-gradient(22% 90% at 50% 0, var(--tint), color-mix(in srgb, var(--tint) 48%, transparent) 32%, color-mix(in srgb, var(--tint) 14%, transparent) 64%, transparent); }
+.spill::after { background: radial-gradient(50% 100% at 50% 0, var(--tint), color-mix(in srgb, var(--tint) 48%, transparent) 32%, color-mix(in srgb, var(--tint) 14%, transparent) 64%, transparent); }
 .bloom::before { animation: glow 12s steps(20) infinite; --lo: .07; --hi: .2; }
 .spill::before { animation: glow 12s steps(20) infinite; --lo: .3; --hi: .8; }
 .bloom::after, .spill::after { opacity: calc(var(--open) * .36); transition: opacity 1.3s var(--out); }
