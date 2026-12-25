@@ -65,7 +65,7 @@ export default function Lens({ children, bend = false, follow = false }: { child
       run = requestAnimationFrame(step);
     };
     const to = (item: Element | null, jump = false) => {
-      if (!(item instanceof HTMLElement) || item.offsetWidth === 0) { el.hidden = true; now = null; return; }
+      if (!(item instanceof HTMLElement) || item.offsetWidth === 0) { cancelAnimationFrame(run); run = 0; last = 0; el.hidden = true; now = null; return; }
       el.hidden = false;
       const w = wrap.getBoundingClientRect(), b = item.getBoundingClientRect();
       const next: Edges = [b.left - w.left, b.top - w.top, b.right - w.left, b.bottom - w.top];

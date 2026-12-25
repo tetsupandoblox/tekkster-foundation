@@ -17,8 +17,12 @@ export default function PeopleDoors(props: {
   const sorted = useMemo(() => [...rows].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" })), [rows]);
   const needle = find.trim().toLowerCase();
   const listed = sorted.filter((r) => r.name.toLowerCase().includes(needle));
-  const person = rows.find((r) => r.memberId === chosen) ?? sorted[0];
-  if (!person) return <p className="muted">No one is on the guest list yet.</p>;
+  // The first person stays the first person: someone new who sorts earlier must not take the stage unasked, and when the
+  // chosen person is gone, nobody else steps in (their doors would look like the ones just clicked).
+  const [first] = useState<string | null>(() => sorted[0]?.memberId ?? null);
+  const wanted = chosen ?? first;
+  const person = wanted ? rows.find((r) => r.memberId === wanted) : sorted[0];
+  if (rows.length === 0) return <p className="muted">No one is on the guest list yet.</p>;
   const count = (r: GridRow) => { const n = apps.filter((a) => r.squares[a.id]).length; return n === 0 ? "No roles yet" : `${n} of ${apps.length} apps`; };
   return (
     <div className="hall">
@@ -27,7 +31,7 @@ export default function PeopleDoors(props: {
         <div className="scroller">
           <Lens bend>
             {listed.map((r) => (
-              <button key={r.memberId} type="button" className="item" aria-pressed={r.memberId === person.memberId} onClick={() => onChoose(r.memberId)}>
+              <button key={r.memberId} type="button" className="item" aria-pressed={r.memberId === person?.memberId} onClick={() => onChoose(r.memberId)}>
                 <span className="who">{r.name}</span><span className="muted">{count(r)}</span>
               </button>
             ))}
@@ -35,6 +39,7 @@ export default function PeopleDoors(props: {
           {listed.length === 0 && <p className="muted">No one by that name.</p>}
         </div>
       </section>
+      {!person ? <section className="stage"><p className="muted" role="status">Choose a person from the list.</p></section> : (
       <section className="stage" aria-labelledby="chosen-person">
         <h2 id="chosen-person" className="name">{person.name}</h2>
         {person.email && <p className="muted">{person.email}</p>}
@@ -56,6 +61,7 @@ export default function PeopleDoors(props: {
           })}
         </ul>
       </section>
+      )}
     </div>
   );
 }

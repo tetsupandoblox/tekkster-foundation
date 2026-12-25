@@ -5,14 +5,15 @@ import { useEffect } from "react";
 // It does nothing until the mouse moves, and at most once per frame. Draws nothing itself.
 export default function GlassLight() {
   useEffect(() => {
-    if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const still = matchMedia("(prefers-reduced-motion: reduce)");
     let frame = 0;
     const onMove = (e: PointerEvent) => {
-      if (e.pointerType !== "mouse" || frame) return;
+      if (e.pointerType !== "mouse" || frame || still.matches) return;
       frame = requestAnimationFrame(() => {
         frame = 0;
-        for (const g of document.querySelectorAll<HTMLElement>(".glass")) {
-          const r = g.getBoundingClientRect();
+        // The big tables show no rim, so they are left alone. Measure everything first, then write.
+        const panes = [...document.querySelectorAll<HTMLElement>(".glass:not(.gridwrap)")].map((g) => ({ g, r: g.getBoundingClientRect() }));
+        for (const { g, r } of panes) {
           g.style.setProperty("--x", `${e.clientX - r.left}px`);
           g.style.setProperty("--y", `${e.clientY - r.top}px`);
         }

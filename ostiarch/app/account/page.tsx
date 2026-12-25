@@ -6,7 +6,7 @@ import LeaveAppForm from "@/components/LeaveAppForm";
 import RequestAdminForm from "@/components/RequestAdminForm";
 import CancelRequestForm from "@/components/CancelRequestForm";
 import AppMark from "@/components/AppMark";
-import { toneFor } from "@/lib/look";
+import { myPlace } from "@/lib/look";
 import When from "@/components/When";
 import YourAppsRedirect from "@/components/YourAppsRedirect";
 import LeaveForm from "./LeaveForm";
@@ -63,7 +63,7 @@ export default async function AccountPage() {
         <div className="glass places"><table>
           <thead><tr><th>App</th><th>Your role</th><th></th></tr></thead>
           <tbody>{me.apps.map((a) => (
-            <tr key={a.id}><td><span className="withmark"><AppMark appId={a.id} />{a.name}</span></td><td><span className={`bar tone-${toneFor(a.role)}`} aria-hidden="true" />{a.role_label ?? "Platform owner"}</td><td><PlaceActionsCell app={a} isPlatformOwner={me.is_platform_owner} now={now} /></td></tr>
+            <tr key={a.id}><td><span className="withmark"><AppMark appId={a.id} />{a.name}</span></td><td><span className={`bar tone-${myPlace(me, a.id).tone}`} aria-hidden="true" />{myPlace(me, a.id).label}</td><td><PlaceActionsCell app={a} isPlatformOwner={me.is_platform_owner} now={now} /></td></tr>
           ))}</tbody>
         </table></div>
       )}

@@ -6,10 +6,11 @@ import AppMark from "./AppMark";
 import Door from "./Door";
 
 // One doorway on the launch pad. With a safe address the whole card is one plain link, same tab.
+// The light and the word under the name are the person's own role there (myPlace).
 // Without one its door stays shut, it says "No address yet", and it is not a link.
 // A plain click also floods the screen with the door's light while the browser is already loading the app: the click is
 // never held back, so the walk-through costs no time.
-export default function AppCard({ card, tone }: { card: Card; tone: Tone }) {
+export default function AppCard({ card, place: { tone, label } }: { card: Card; place: { tone: Tone; label: string } }) {
   const flood = useRef<HTMLSpanElement>(null);
   const playing = useRef<Animation | null>(null);
   // Coming back with the browser's Back button may restore this page as it was left: clear the light.
@@ -35,6 +36,7 @@ export default function AppCard({ card, tone }: { card: Card; tone: Tone }) {
     <>
       <Door tone={tone}><AppMark appId={card.id} /></Door>
       <h2>{card.name}</h2>
+      <p className="myrole">{label}</p>
       {card.tagline && <p className="tagline">{card.tagline}</p>}
     </>
   );
