@@ -186,7 +186,7 @@ table.caps input::before, table.caps .fixed::before { left: 0; transform: transl
 table.caps input::after, table.caps .fixed::after { right: 0; transform: translateX(calc(var(--on) * 72%)) scaleX(-1); }
 
 /* The sign-in page: one door, ajar, with Ostiarch's mark in a neutral light (before signing in, nobody has a role). It
-   opens further as you reach for the button. The other apps' front doors look the same. */
+   opens further as you reach for the button. */
 .welcome { display: grid; justify-items: center; text-align: center; max-width: 34rem; }
 .welcome .door { --tall: clamp(12rem, 42dvh, 23rem); --w: 46; --l: .6; width: min(100%, 14.5rem); }
 .welcome .door .mark { position: absolute; left: 50%; top: 50%; width: 34%; color: var(--dark); transform: translate(-50%, -50%); transition: transform 1.4s var(--out); }
