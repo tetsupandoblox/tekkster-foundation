@@ -2,7 +2,7 @@
 
 One entry per release, one line per module, every time.
 
-## 0.9.0 — (date of the live day)
+## 0.9.0 — 2026-12-26
   Identity:        migration 0014, and a new version of the two sign-in functions (db/signin/chokepoints.sql), which is pasted by hand. my_verified_email(): a guest is recognised when the session began with a provider sign-in ("oauth" in the token's list of methods, amr), and when all the account's Google sign-ins carry one address, and Google has verified it on at least one of them. Anything missing or oddly shaped is nobody, without an error. forget_sign_in_records(): a leaver's sign-in records are deleted in the same transaction as the leaving; for someone who left earlier it refuses, with "that member is not a former guest". It compares email_verified as text. 0014: the sign-up hook is asked when an account is made. It lets in a Google sign-in whose address is on the guest list, and answers everyone else in 0001's words. 0001 to 0012 are unchanged. There is no 0013 here.
   Access:          unchanged for guests who sign in with Google. The providers that count are one list, COUNTED_PROVIDERS (src/db/claims.ts): Google, for now. A test holds the session rule, the sign-up hook and Ostiarch's login page to it.
   Classification:  not yet
