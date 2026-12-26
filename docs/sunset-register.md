@@ -100,6 +100,7 @@ Two habits of the pooler come with it, both seen on scratch (10 Dec 2026) and ha
 - **Master's bypass of row rules.** `forget_sign_in_records` re-checks the guest list itself, and relies on master skipping the guest list's row rules (Supabase gives `postgres` the `bypassrls` power). Tagged beside the handover's bridge in `src/db/roles.ts` and in the chokepoints file.
 - **The explicit bridge, not `pg_read_all_data`.** On Supabase, master is a member of `pg_read_all_data`, which would let it read everything. The foundation deliberately does not rely on it: after the handover, `foundation_owner` grants master exactly `usage` on schema `foundation` and `select` on the guest list, by name. Reason: on another host that membership is absent, and a hidden dependency on it would break the day we move. For the same reason, db:roles finds the migration ledgers through the catalog instead of naming them as master.
 - **The "who is asking" check.** `checkAuthStaysInFoundation` (`src/checks/auth-boundary.ts`) and the gate's rule 17 (`src/db/fence.ts`) refuse any app file that names the `auth` schema or reads `request.jwt.claims`. On another sign-in system, the names they look for change with it (entry 6 holds the claims).
+- **Setup's comparison.** `db:roles setup` compares the two live functions with the chokepoints file before it writes (`src/db/sign-in-functions.ts`, rehearsed in `scripts/scratch-sign-in.ts`), and stops if one differs.
 - **Made-up sign-ins for tests.** The snapshot (`scripts/scratch-snapshot.ts`) and the scratch tests (`scripts/test-scratch.ts`) insert made-up rows into `auth.users` and `auth.identities`, and read and delete them to prove leaving works. The isolation check (`scripts/scratch-isolation.ts`) commits one made-up row into `auth.users` from a second connection, standing in for a visitor, and deletes it again.
 - **The migrations' own use of those tables.** Applied foundation migrations 0001, 0003 and 0005 read or delete from them; 0006 creates the chokepoints' callers. Their bytes are fingerprinted and cannot be edited, so they carry no tag (0006 already did, before it was applied).
 
@@ -108,12 +109,12 @@ Two habits of the pooler come with it, both seen on scratch (10 Dec 2026) and ha
 **Undo, in order.**
 1. Confirm what the new database's sign-in tables look like. If sign-in moves to another system, this whole entry becomes "where do verified emails and sign-in records live", and the two functions are rewritten against that.
 2. If the owner role can now read and delete the sign-in records directly, fold the two chokepoint functions back into ordinary `foundation` functions owned by `foundation_owner`. Do that in a new migration; never edit an applied one.
-3. Remove the schema `foundation_signin`, its two functions, and their grants (`db:roles undo` removes the bridge; the schema is dropped by hand, as master).
+3. Remove the schema `foundation_signin`, its two functions, and their grants (`db:roles undo` removes the bridge; the schema is dropped by hand, as master). Remove `src/db/sign-in-functions.ts` and setup's comparison with it.
 4. Remove the master bridge on the guest list (`grant usage / select ... to postgres`) and the matching expectations in the bridge list and the migration-safety check.
 5. Update the test helper that makes made-up sign-ins (`addMadeUpSignIn`) to the new tables.
 6. Re-run the snapshot before and after, and the scratch tests.
 
-**Foundation files:** `db/signin/chokepoints.sql`, `db/migrations/0006_signin_chokepoints_and_bridges.sql`, `src/db/roles.ts`, `src/db/scratch.ts`, `scripts/scratch-snapshot.ts`, `scripts/test-scratch.ts`, `scripts/scratch-isolation.ts`, `src/checks/auth-boundary.ts`
+**Foundation files:** `db/signin/chokepoints.sql`, `db/migrations/0006_signin_chokepoints_and_bridges.sql`, `src/db/roles.ts`, `src/db/sign-in-functions.ts`, `scripts/scratch-sign-in.ts`, `scripts/scratch-phase1.ts`, `src/db/scratch.ts`, `scripts/scratch-snapshot.ts`, `scripts/test-scratch.ts`, `scripts/scratch-isolation.ts`, `src/checks/auth-boundary.ts`
 
 **The tag inside migration 0006 can never be removed.** Migration 0006 is applied, and its bytes are fingerprinted, so editing it (even a comment) would be refused. Its tag stays for good, and so does its place in the line above. When you undo this entry, leave 0006 and its tag alone: add a new migration that replaces what 0006 made, and leave the register check to keep seeing the old tag (see entry 8, step 3).
 
@@ -123,18 +124,18 @@ Two habits of the pooler come with it, both seen on scratch (10 Dec 2026) and ha
 
 ### 6. Supabase's API roles (`anon`, `authenticated`, `service_role`) and the claims
 
-**What it is.** Supabase's API runs each request as one of three database roles: signed-out visitors (`anon`), signed-in people (`authenticated`) and the server's secret key (`service_role`). It tells the database who is signed in by setting `request.jwt.claims`. The foundation's grants, revokes, row rules and tests are written in terms of those roles and that setting. The foundation's own ledger revokes name `anon` and `authenticated`, and the checks and the snapshot pretend to be each role by setting the claims.
+**What it is.** Supabase's API runs each request as one of three database roles: signed-out visitors (`anon`), signed-in people (`authenticated`) and the server's secret key (`service_role`). It tells the database who is signed in by setting `request.jwt.claims`. The foundation's grants, revokes, row rules and tests are written in terms of those roles and that setting. The foundation's own ledger revokes name `anon` and `authenticated`, and the checks and the snapshot pretend to be each role by setting the claims. A made-up signed-in visitor's claims are built in one place (`src/db/claims.ts`), with `amr`, Supabase's list of how the session began. `my_verified_email` (entry 5) reads that list through `auth.jwt()`: only a session that began with a provider sign-in is recognised.
 
 **Why it exists.** It is how Supabase's API (PostgREST) identifies callers to Postgres.
 
 **Undo, in order.**
 1. Decide what the new API layer's roles and "who am I" mechanism are (it may be the same three names, or one app role plus a session setting).
-2. Replace `current_email()` and any function reading the claims with the new mechanism, in a new migration.
+2. Replace `current_email()` and any function reading the claims with the new mechanism, in a new migration. The new sign-in system must also say how a session began, or `my_verified_email` needs another way to know.
 3. Replace the role names in the grants and revokes, also in new migrations (applied ones are not edited).
-4. Update the visitors in `src/checks/database.ts` and `src/checks/snapshot.ts`, the roles in the migration-safety check, and the three rehearsal scripts (`scripts/scratch-roles.ts`, `scripts/scratch-snapshot.ts`, `scripts/test-scratch.ts`), which name the roles and set the claims.
+4. Update `claimsFor` in `src/db/claims.ts`, the visitors in `src/checks/database.ts` and `src/checks/snapshot.ts`, the roles in the migration-safety check, and the three rehearsal scripts (`scripts/scratch-roles.ts`, `scripts/scratch-snapshot.ts`, `scripts/test-scratch.ts`), which name the roles and set the claims.
 5. Re-run the snapshot and scratch tests.
 
-**Foundation files:** `src/db/migrate.ts`, `db/migrations/0007_apps_roles_capabilities.sql`, `db/migrations/0008_change_path_and_log.sql`, `db/migrations/0009_ostiarch_reads.sql`, `db/migrations/0010_app_addresses.sql`, `db/migrations/0011_leave_and_requests.sql`, `db/migrations/0012_close_the_doors.sql`, `src/checks/migration-safety.ts`, `src/checks/snapshot.ts`, `src/checks/database.ts`, `scripts/scratch-roles.ts`, `scripts/scratch-snapshot.ts`, `scripts/test-scratch.ts`, `scripts/scratch-change0008.ts`, `scripts/scratch-reads0009.ts`, `scripts/scratch-addresses0010.ts`, `scripts/scratch-requests0011.ts`, `scripts/scratch-security0012.ts`, `scripts/scratch-closing.ts`, `scripts/scratch-guestlist11b.ts`, `scripts/scratch-phase1.ts`, `scripts/scratch-defaults.ts`, `src/checks/auth-boundary.ts`
+**Foundation files:** `src/db/migrate.ts`, `src/db/claims.ts`, `db/signin/chokepoints.sql`, `scripts/scratch-sign-in.ts`, `db/migrations/0007_apps_roles_capabilities.sql`, `db/migrations/0008_change_path_and_log.sql`, `db/migrations/0009_ostiarch_reads.sql`, `db/migrations/0010_app_addresses.sql`, `db/migrations/0011_leave_and_requests.sql`, `db/migrations/0012_close_the_doors.sql`, `db/migrations/0014_new_accounts_from_google.sql`, `src/checks/migration-safety.ts`, `src/checks/snapshot.ts`, `src/checks/database.ts`, `scripts/scratch-roles.ts`, `scripts/scratch-snapshot.ts`, `scripts/test-scratch.ts`, `scripts/scratch-change0008.ts`, `scripts/scratch-reads0009.ts`, `scripts/scratch-addresses0010.ts`, `scripts/scratch-requests0011.ts`, `scripts/scratch-security0012.ts`, `scripts/scratch-closing.ts`, `scripts/scratch-guestlist11b.ts`, `scripts/scratch-phase1.ts`, `scripts/scratch-defaults.ts`, `src/checks/auth-boundary.ts`
 
 **Untagged applied migrations that name these roles (do not edit):** `db/migrations/0001_identity.sql` to `0005_member_id_fixed_precise_leaving.sql`.
 
@@ -142,7 +143,7 @@ Two habits of the pooler come with it, both seen on scratch (10 Dec 2026) and ha
 
 ### 7. The sign-up hook and `supabase_auth_admin`
 
-**What it is.** Supabase's sign-in service runs as the role `supabase_auth_admin`, and calls the foundation's `hook_before_user_created` before it creates a new sign-in, so a stranger can be refused. The foundation grants that role what it needs (the schema, the guest list's read, the function's execute). Two checks read those grants. A third piece is a workaround: the snapshot cannot become `supabase_auth_admin` (master may not impersonate it on Supabase), so it runs the hook **as the guest list's owner role** instead. That tests the function's behaviour and the grant (read from the catalog), but not a real call by the service.
+**What it is.** Supabase's sign-in service runs as the role `supabase_auth_admin`, and calls the foundation's `hook_before_user_created` before it creates a new sign-in, so a stranger can be refused. Since 0014 it lets in only a listed address that comes with a provider that counts, read from the event's `app_metadata.provider`. The foundation grants that role what it needs (the schema, the guest list's read, the function's execute). Two checks read those grants. A third piece is a workaround: the snapshot cannot become `supabase_auth_admin` (master may not impersonate it on Supabase), so it runs the hook **as the guest list's owner role** instead. That tests the function's behaviour and the grant (read from the catalog), but not a real call by the service.
 
 **Why it exists.** It is Supabase's "hook" mechanism, and its service-account name.
 
@@ -153,7 +154,7 @@ Two habits of the pooler come with it, both seen on scratch (10 Dec 2026) and ha
 4. If the new system lets master impersonate the caller, make the snapshot run the hook as that caller, so a real call is tested.
 5. Remove `public.hook_before_user_created`, the compatibility wrapper, once no app points at it.
 
-**Foundation files:** `src/checks/migration-safety.ts`, `src/checks/snapshot.ts`, `src/checks/database.ts`, `scripts/scratch-roles.ts`, `scripts/scratch-snapshot.ts`
+**Foundation files:** `db/migrations/0014_new_accounts_from_google.sql`, `src/checks/migration-safety.ts`, `src/checks/snapshot.ts`, `src/checks/database.ts`, `scripts/scratch-roles.ts`, `scripts/scratch-snapshot.ts`, `scripts/scratch-sign-in.ts`, `scripts/scratch-phase1.ts`
 
 **Untagged applied migrations (do not edit):** `db/migrations/0001_identity.sql` (the hook and its grants).
 

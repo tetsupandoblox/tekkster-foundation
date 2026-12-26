@@ -73,7 +73,7 @@ export async function standIns(db: pg.Client) {
 // A rights list in a fixed order: re-granting the same right may put it elsewhere in the list.
 const ACL = (col: string) => `(select string_agg(x::text, ',' order by x::text) from unnest(${col}) x)`;
 
-async function stateOf(db: pg.Client, map: OwnershipMap): Promise<string> {
+export async function stateOf(db: pg.Client, map: OwnershipMap): Promise<string> {
   const q = async (sql: string, params: unknown[] = []) => (await db.query(sql, params)).rows;
   const schemas = [...HANDED_SCHEMAS, 'foundation_signin'];
   return JSON.stringify({

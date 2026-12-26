@@ -5,7 +5,10 @@
 //      0009 (without it the runner refuses three waiting files at once; asserted).
 //   2b. Since 0.7.1: P2 stops at 0009 (a partial run, no version recorded); after P3, foundation 0010 as foundation_deploy
 //      (--until 0010). Since 0.8.1 that is a partial run too, recording no version; then foundation 0011 as foundation_deploy
-//      (--until 0011), since 0.8.2 a partial run as well; then foundation 0012 as foundation_deploy, which records the version.
+//      (--until 0011), since 0.8.2 a partial run as well; then foundation 0012 as foundation_deploy (--until 0012), since 0.9.0
+//      a partial run too; then foundation 0014 as foundation_deploy, which records the version.
+//      Before and after 0014 come the pasted blocks of "Foundation 0.9.0: going live", as docs/database.md has them: step L1 takes
+//      0.8.2's two sign-in functions to this version's, and each undo takes one function back.
 //      Right before 0012 comes step C2 of "Foundation 0.8.2: going live", as docs/database.md has it: two rights are taken back.
 //      Everything after it runs without them, as on live.
 //   3. P3: VehicleComparo's 0020 and its declaration, through the real app runner (applyAppMigrations with access), as
@@ -28,20 +31,25 @@
 // with begin / commit / rollback played as a savepoint (as scratch-declaration.ts does); commit runs the checks that wait for the save
 // first, as a real commit would. Made-up people only, with .invalid addresses built at run time.
 // SUNSET(leaving-supabase): visitors are Supabase's authenticated role, signed in through request.jwt.claims (register entry 6).
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { readdirSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type pg from 'pg';
 import type { AppAccess } from '../src/access';
 import {
-  addMadeUpSignIn, applyAppMigrations, applyFoundationAsDeploy, CLOSING_SQL, describeDbError, DOORWAYS_0007, DOORWAYS_0008, DOORWAYS_0009, DOORWAYS_0011, FOUNDATION_DIR,
-  FOUNDATION_SUITE, fingerprintRows, handoverSql, loadOwnership, OWNERSHIP, verifyHandover, type HandoverSuite, type OwnershipMap, type SuiteTiming,
+  addMadeUpSignIn, applyAppMigrations, applyFoundationAsDeploy, claimsFor, CLOSING_SQL, describeDbError, DOORWAYS_0007, DOORWAYS_0008, DOORWAYS_0009, DOORWAYS_0011, FOUNDATION_DIR,
+  FOUNDATION_SUITE, fingerprintRows, handoverSql, loadOwnership, OWNERSHIP, splitSql, verifyHandover, type HandoverSuite, type OwnershipMap, type SuiteTiming,
 } from '../src/db/index';
-import { addSnapshotWorld, checkAccessIntegrity, type Probe } from '../src/checks/index';
+import { CHOKEPOINTS_FILE, parseRolesArgs, signInRuleStop } from '../src/db/roles';
+import { runRolesCommand } from '../src/db/roles-cli';
+import { changedSignInFunctions, signInBodies } from '../src/db/sign-in-functions';
+import { addSnapshotWorld, checkAccessIntegrity, checkFoundationIdentity, type Probe } from '../src/checks/index';
 import { standIns } from './scratch-roles';
 import { legacySideDoorSql } from './scratch-guestlist11b';
 import { doorsOpen, GIVE_TEMPORARY, rightsNow } from './scratch-closing';
+import { FOUR_LINES } from './scratch-sign-in';
 
 type Expect = (label: string, pass: boolean) => void;
 type Who = { label: string; sub: string; email: string };
@@ -208,7 +216,7 @@ export async function phase1Rehearsal(db: pg.Client, expect: Expect, ctx: { owne
     const ask = async (who: Who | null, sql: string): Promise<string> => {
       await db.query('savepoint ask');
       try {
-        await db.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify(who ? { sub: who.sub, email: who.email, role: 'authenticated' } : { role: 'anon' })]);
+        await db.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify(who ? claimsFor(who.sub, who.email) : { role: 'anon' })]);
         await db.query(`set local role ${who ? 'authenticated' : 'anon'}`);
         return String(Object.values((await db.query(sql)).rows[0] ?? {})[0]);
       } catch (e) { return `err ${(e as { code?: string }).code ?? '?'}`; }
@@ -264,15 +272,15 @@ export async function phase1Rehearsal(db: pg.Client, expect: Expect, ctx: { owne
       catch (e) { return describeDbError(e); }
       finally { await db.query('rollback to savepoint p2_without_until'); }
     });
-    // Six since foundation 0.8.2 (0007-0012 wait on a database at 0006); live had three at P2 (0.7.0).
-    E(`P2 without --until is refused, nothing applied (so the phrasebook names the last file): ${without.slice(0, 160)}`, /6 migrations are waiting/.test(without) && /nothing applied/.test(without));
+    // Seven since foundation 0.9.0 (0007-0012 and 0014 wait on a database at 0006); live had three at P2 (0.7.0).
+    E(`P2 without --until is refused, nothing applied (so the phrasebook names the last file): ${without.slice(0, 160)}`, /7 migrations are waiting/.test(without) && /nothing applied/.test(without));
     const p2 = await timed('P2: foundation 0007-0009 as foundation_deploy (npm run db:foundation -- --until 0009_ostiarch_reads.sql)', () => asLogin('foundation_deploy', async () => {
       try { return await applyFoundationAsDeploy({ version: ctx.version, until: '0009_ostiarch_reads.sql', urlVar: URL_VAR, connect: viaLogin('foundation_deploy') }); }
       catch (e) { return { error: describeDbError(e) }; }
     }));
     const p2Ledger = (await oneAs('foundation_owner', `select string_agg(filename || ':' || applied_by, ',' order by filename) as l from foundation.applied_migrations where filename >= '0007'`)).l;
-    // Since foundation 0.7.1 the folder holds 0010 (and since 0.8.1, 0011; since 0.8.2, 0012) too, so P2 (--until 0009, as live ran
-    // it with 0.7.0) is a partial run and records no version; the 0.8.2 step below applies 0012 and records it.
+    // Since foundation 0.7.1 the folder holds 0010 (and since 0.8.1, 0011; since 0.8.2, 0012; since 0.9.0, 0014) too, so P2 (--until 0009, as live ran
+    // it with 0.7.0) is a partial run and records no version; the 0.9.0 step below applies 0014 and records it.
     E(`P2: the deploy runner applies 0007-0009 as foundation_deploy, a partial run that records no version (${'error' in p2 ? p2.error : `applied ${p2.applied.join(', ')}; version recorded: ${p2.recorded}`}; ledger ${p2Ledger})`,
       !('error' in p2) && p2.applied.join() === '0007_apps_roles_capabilities.sql,0008_change_path_and_log.sql,0009_ostiarch_reads.sql' && !p2.recorded
       && p2Ledger === '0007_apps_roles_capabilities.sql:foundation_deploy,0008_change_path_and_log.sql:foundation_deploy,0009_ostiarch_reads.sql:foundation_deploy');
@@ -323,7 +331,7 @@ export async function phase1Rehearsal(db: pg.Client, expect: Expect, ctx: { owne
     const apps071 = (await oneAs('foundation_owner', `select string_agg(id || '=' || name || ' ' || coalesce(address, 'none'), '; ' order by id) as a from foundation.apps`)).a as string;
     const line010 = (await oneAs('foundation_owner', `select applied_by from foundation.applied_migrations where filename = '0010_app_addresses.sql'`))?.applied_by;
     // Since foundation 0.8.1 the folder holds 0011 too, so this step (--until 0010, as live ran it with 0.7.1) is a partial run
-    // and records no version; the 0.8.2 step below applies 0012 and records it.
+    // and records no version; the 0.9.0 step below applies 0014 and records it.
     E(`0.7.1: the deploy runner applies 0010 as foundation_deploy, a partial run that records no version (${'error' in p071 ? p071.error : `applied ${p071.applied.join(', ')}; version recorded: ${p071.recorded}`}; ledger ${line010}); the foundation app is Ostiarch and only empty addresses were filled (${apps071})`,
       !('error' in p071) && p071.applied.join() === '0010_app_addresses.sql' && !p071.recorded && line010 === 'foundation_deploy'
       && apps071 === 'foundation=Ostiarch https://ostiarch.tekkster.works; palimpath=Palimpath https://palimpath.example.invalid; vehiclecomparo=VehicleComparo https://vehiclecomparo.tekkster.works');
@@ -337,7 +345,7 @@ export async function phase1Rehearsal(db: pg.Client, expect: Expect, ctx: { owne
     const owners011 = (await one(`select string_agg(distinct pg_get_userbyid(relowner), ',') as o from pg_class
       where oid = any(array['foundation.role_requests', 'foundation.request_abstentions']::regclass[])`)).o;
     // Since foundation 0.8.2 the folder holds 0012 too, so this step (--until 0011, as live ran it with 0.8.1) is a partial run
-    // and records no version; the 0.8.2 step below applies 0012 and records it.
+    // and records no version; the 0.9.0 step below applies 0014 and records it.
     E(`0.8.1: the deploy runner applies 0011 as foundation_deploy, a partial run that records no version (${'error' in p081 ? p081.error : `applied ${p081.applied.join(', ')}; version recorded: ${p081.recorded}`}; ledger ${line011}); its tables are foundation_owner's (${owners011})`,
       !('error' in p081) && p081.applied.join() === '0011_leave_and_requests.sql' && !p081.recorded && line011 === 'foundation_deploy' && owners011 === 'foundation_owner');
 
@@ -456,18 +464,217 @@ export async function phase1Rehearsal(db: pg.Client, expect: Expect, ctx: { owne
         [again.names_shared_with_postgres, again.names_shared_in_extensions].every((v) => JSON.stringify(v) === '[]'));
     } catch (e) { E(`step C2, as the page has it (${describeDbError(e)})`, false); }
 
-    // ── 0.8.2: foundation 0012 (the server's rights on the guest list), as live will run it: as foundation_deploy, the whole folder ──
-    const p082 = await timed('0.8.2: foundation 0012 as foundation_deploy (npm run db:foundation)', () => asLogin('foundation_deploy', async () => {
-      try { return await applyFoundationAsDeploy({ version: ctx.version, urlVar: URL_VAR, connect: viaLogin('foundation_deploy') }); }
+    // ── 0.8.2: foundation 0012 (the server's rights on the guest list), as foundation_deploy, --until 0012 ──
+    const p082 = await timed('0.8.2: foundation 0012 as foundation_deploy (npm run db:foundation -- --until 0012_close_the_doors.sql)', () => asLogin('foundation_deploy', async () => {
+      try { return await applyFoundationAsDeploy({ version: ctx.version, until: '0012_close_the_doors.sql', urlVar: URL_VAR, connect: viaLogin('foundation_deploy') }); }
       catch (e) { return { error: describeDbError(e) }; }
     }));
     const line012 = (await oneAs('foundation_owner', `select applied_by from foundation.applied_migrations where filename = '0012_close_the_doors.sql'`))?.applied_by;
     const server012 = (await one(`select count(*) as n from unnest(array['foundation.members', 'public.members']) t,
         unnest(array['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER', 'MAINTAIN']) p
       where has_table_privilege('service_role', t, p) or (p in ('SELECT', 'INSERT', 'UPDATE', 'REFERENCES') and has_any_column_privilege('service_role', t, p))`)).n;
-    E(`0.8.2: the deploy runner applies 0012 as foundation_deploy and records the version (${'error' in p082 ? p082.error : `applied ${p082.applied.join(', ')}; version recorded: ${p082.recorded}`}; ledger ${line012}); the server holds ${server012} right(s) on the guest list`,
-      !('error' in p082) && p082.applied.join() === '0012_close_the_doors.sql' && p082.recorded && line012 === 'foundation_deploy' && Number(server012) === 0
+    // Live ran it whole, with 0.8.2's folder; since 0.9.0 the same step needs --until, because the folder holds 0014 too. So here
+    // it is a partial run and records no version.
+    E(`0.8.2: the deploy runner applies 0012 as foundation_deploy, a partial run that records no version (${'error' in p082 ? p082.error : `applied ${p082.applied.join(', ')}; version recorded: ${p082.recorded}`}; ledger ${line012}); the server holds ${server012} right(s) on the guest list`,
+      !('error' in p082) && p082.applied.join() === '0012_close_the_doors.sql' && !p082.recorded && line012 === 'foundation_deploy' && Number(server012) === 0);
+
+    // ── 0.9.0, steps L0 and L1, and the undos before 0014, from the page as it is written there ───────────────────────────────
+    // Every block is read from "Foundation 0.9.0: going live" and run as it stands. The suite is one transaction, so a block's
+    // begin and commit can't run: a commit's one effect here, the step out of the role, stands in its place.
+    // SUNSET(leaving-supabase): the looks read auth.users, auth.identities, auth.sessions and auth.mfa_amr_claims (register entry 5).
+    const RULE = 'foundation_signin.my_verified_email', FORGET = 'foundation_signin.forget_sign_in_records', HOOK = 'foundation.hook_before_user_created';
+    const page090 = docText.slice(docText.indexOf('\n## Foundation 0.9.0: going live\n') + 1).split(/\n## /)[0];
+    const blocks090 = [...page090.matchAll(/\n```sql\n([\s\S]*?)\n```/g)].map((m) => m[1]);
+    const ran090 = new Set<string>();
+    const blockOf = (name: string) => {
+      const found = blocks090.filter((b) => b.startsWith(`-- Foundation 0.9.0, ${name}: `));
+      if (found.length !== 1) throw new Error(`the page holds ${found.length} blocks named "${name}", not one`);
+      return found[0];
+    };
+    const runBlock = (block: string) => lastOf(block.split('\n').filter((l) => l !== 'begin;').map((l) => (l === 'commit;' ? 'reset role;' : l)).join('\n'));
+    const onPage = async (name: string) => { ran090.add(blockOf(name)); return runBlock(blockOf(name)); };
+    const allTrue = (rows: Record<string, unknown>[], columns: number) => rows.length === 1 && Object.keys(rows[0]).length === columns && Object.values(rows[0]).every((v) => v === true);
+    const lastMigration = () => runBlock(pasted("-- Foundation 0.9.0, the repair page: live's last migration.")).finally(() => db.query('reset role'));
+    const undone090 = async <T>(fn: () => Promise<T>): Promise<T> => {
+      await db.query('savepoint live090');
+      try { return await fn(); } finally { await db.query('rollback to savepoint live090'); await db.query('release savepoint live090'); }
+    };
+    // Every function of the foundation: its body apart, and all the rest of it (kind, mode, settings, owner and rights).
+    type Funcs = Record<string, { body: string; rest: string }>;
+    const functionsNow = async (): Promise<Funcs> => Object.fromEntries((await db.query(`select n.nspname || '.' || p.proname || '(' || oidvectortypes(p.proargtypes) || ')' as f, p.prosrc as body,
+        jsonb_build_array(p.prokind, p.prosecdef, p.provolatile, p.proisstrict, p.proleakproof, p.proparallel, p.prolang::int, pg_get_function_result(p.oid), pg_get_function_arguments(p.oid), p.proconfig,
+          pg_get_userbyid(p.proowner), (select jsonb_agg(x::text order by x::text) from unnest(p.proacl) x))::text as rest
+      from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname in ('foundation', 'foundation_signin', 'public') order by 1`)).rows.map((r) => [r.f as string, { body: r.body as string, rest: r.rest as string }]));
+    // The functions that differ between two moments, by name, "(its rights)" added where more than the body does.
+    const differ090 = (a: Funcs, b: Funcs) => [...new Set([...Object.keys(a), ...Object.keys(b)])].filter((f) => a[f]?.body !== b[f]?.body || a[f]?.rest !== b[f]?.rest)
+      .map((f) => `${f.split('(')[0]}${a[f]?.rest === b[f]?.rest ? '' : ' (its rights)'}`).sort().join(', ') || 'none';
+    const bodiesNow = async () => { const now = await functionsNow(); return { [RULE]: now[`${RULE}()`]?.body, [FORGET]: now[`${FORGET}(uuid, text)`]?.body }; };
+    const inFile = signInBodies(readFileSync(CHOKEPOINTS_FILE, 'utf8'));
+    const asInFile = async () => { const now = await bodiesNow(); return now[RULE] === inFile[RULE] && now[FORGET] === inFile[FORGET]; };
+    // db:roles setup from a folder on this version, through the command's own door; always taken back. Its begin, commit and
+    // rollback are played as a savepoint, as in scripts/scratch-sign-in.ts. What it said, and which functions it changed.
+    const setup090 = () => undone090(async () => {
+      let open = false;
+      const conn = { query: async (sql: string, params?: unknown[]) => {
+        if (/^begin( isolation level [a-z ]+)?$/.test(sql)) { open = true; return db.query('savepoint setup090'); }
+        if (sql === 'commit' || sql === 'rollback') {
+          if (!open) return { rows: [] };
+          open = false;
+          if (sql === 'rollback') await db.query('rollback to savepoint setup090');
+          return db.query('release savepoint setup090');
+        }
+        return db.query(sql, params);
+      } } as unknown as pg.Client;
+      const was = await functionsNow(), args = parseRolesArgs(['setup']);
+      if ('problem' in args) throw new Error(args.problem);
+      let said = '';
+      try { await runRolesCommand(args, conn, { notes: [] }); } catch (e) { said = describeDbError(e); }
+      return { said, changed: differ090(was, await functionsNow()) };
+    });
+    const goesOn = (s: { said: string; changed: string }) => s.said === '' && s.changed === 'none';
+    const stopsAt = (s: { said: string; changed: string }, ...names: string[]) => s.said === signInRuleStop(names, ctx.version) && s.changed === 'none';
+    const inWords = (s: { said: string; changed: string }) => `${s.said ? s.said.split('\n')[1]?.trim() ?? s.said : 'goes on'}; functions changed: ${s.changed}`;
+    // The identity check's four lines since 0.9.0, as a preflight on this version reads them: the numbers of the red ones.
+    const four090 = async () => {
+      const { lines } = await checkFoundationIdentity(db, { userId: ctx.ownerSub, email: ctx.ownerEmail }, { appVersion: ctx.version });
+      const mine = FOUR_LINES.map((l) => lines.find((x) => x.slice(2).startsWith(l)) ?? `❌ no line "${l}"`);
+      return { red: mine.flatMap((l, i) => (l.startsWith('✅') ? [] : [i + 1])).join(', ') || 'none', notYet: mine.filter((l) => /: not judged yet: /.test(l)).length };
+    };
+    try {
+      // Live as it is before L1: 0.8.2's two functions, from its own file, and its version.
+      const file082 = execFileSync('git', ['show', 'v0.8.2:db/signin/chokepoints.sql'], { encoding: 'utf8' });
+      for (const s of splitSql(file082).filter((x) => /^create or replace function /.test(x))) await db.query(s);
+      await db.query('set local role foundation_owner');
+      await db.query(`insert into foundation.installed (only_row, version) values (true, '0.8.2') on conflict (only_row) do update set version = excluded.version`);
+      await db.query('reset role');
+      const from082 = await functionsNow(), bodies082 = signInBodies(file082), start = await bodiesNow();
+      E('0.9.0, before L1: the two sign-in functions are 0.8.2\'s, and differ from this version\'s', start[RULE] === bodies082[RULE] && start[FORGET] === bodies082[FORGET] && (await changedSignInFunctions(db)).length === 2);
+
+      const sessions = await onPage('look 1');
+      E(`0.9.0, look 1: the count of sessions runs as the page has it (${sessions.length} row(s))`, sessions.every((r) => Object.keys(r).join() === 'began_with_a_provider,used_in_the_last_30_days,sessions'));
+      const accounts = (await onPage('look 2'))[0];
+      const twoAddresses = await undone090(async () => {
+        await db.query(`insert into auth.identities (provider_id, user_id, identity_data, provider, last_sign_in_at, created_at, updated_at) values ($1, $2, $3, 'google', now(), now(), now())`,
+          [`made-up-other-${jane.sub}`, jane.sub, JSON.stringify({ sub: `made-up-other-${jane.sub}`, email: STRANGER, email_verified: true })]);
+        return (await onPage('look 2'))[0];
+      });
+      E(`0.9.0, look 2: the made-up accounts give three zeros (${JSON.stringify(accounts)}), and one with a second address is counted (${twoAddresses.with_two_addresses})`,
+        Number(accounts.accounts) >= 5 && [accounts.without_google, accounts.with_two_addresses, accounts.not_verified].every((n) => Number(n) === 0) && Number(twoAddresses.with_two_addresses) === 1);
+
+      const L0_ROWS = 'forget_sign_in_records,hook_before_user_created,my_verified_email';
+      const look0 = async () => (await onPage('step L0')).map((r) => [r.function, r.as_expected]);
+      const l0 = await look0();
+      E(`0.9.0, step L0: its look says true three times on 0.8.2's functions (${JSON.stringify(l0)})`, l0.map((r) => r[0]).join() === L0_ROWS && l0.every((r) => r[1] === true));
+      const setupBefore = await setup090(), linesBefore = await four090();
+      E(`0.9.0, before L1: setup stops and names both functions (${inWords(setupBefore)})`, stopsAt(setupBefore, RULE, FORGET));
+      E(`0.9.0, before L1: the four preflight lines are not judged yet (${linesBefore.notYet} of 4; red: ${linesBefore.red})`, linesBefore.notYet === 4 && linesBefore.red === 'none');
+
+      // The repair page's look at live's last migration, as the page has it: the last file before 0014.
+      const lastBefore = await lastMigration(), before14 = readdirSync(new URL('../db/migrations/', import.meta.url)).filter((f) => f.endsWith('.sql') && f < '0014').sort().pop();
+      E(`0.9.0, the repair page's look at live's last migration, before L4 (${JSON.stringify(lastBefore)})`, lastBefore.length === 1 && lastBefore[0].last_migration === before14);
+      // The page's table of red lines names the preflight's lines as the preflight does.
+      const named = page090.split('\n').filter((l) => /^\| Undo [ABC] \| `/.test(l)).map((l) => [...l.matchAll(/`([^`]+)`/g)].map((m) => FOUR_LINES.indexOf(m[1]) + 1).join());
+      E(`0.9.0, the page: its table of red lines names the preflight's four lines word for word (undo A: ${named[0]}; undo B: ${named[1]}; undo C: ${named[2]})`, JSON.stringify(named) === JSON.stringify(['1,2,3', '4', '3']));
+
+      const L1 = blockOf('step L1');
+      E('0.9.0, the page: step L1 and each undo change the database in one transaction, and commit stands after the last function', ['step L1', 'undo A', 'undo B', 'undo C'].every((n) => {
+        const lines = blockOf(n).split('\n'), lastEnd = lines.map((l) => l.endsWith('$$;')).lastIndexOf(true);
+        return lines[1] === 'begin;' && lines.filter((l) => l === 'begin;').length === 1 && lines.filter((l) => l === 'commit;').length === 1
+          && lines.indexOf('commit;') > lastEnd && lastEnd > 1;
+      }));
+      // Sabotage: one word of the rule changed in the page's copy.
+      const oneWord = await undone090(async () => {
+        if (L1.split(`= 'oauth')`).length !== 2) throw new Error("step L1 doesn't hold the one word to change");
+        await runBlock(L1.replace(`= 'oauth')`, `= 'otp')`));
+        return { same: await asInFile(), named: await changedSignInFunctions(db) };
+      });
+      E(`0.9.0, step L1: sabotage: with one word changed in the page's copy of the rule, the bodies are not chokepoints.sql's (the same: ${oneWord.same}; differs: ${oneWord.named.join(', ')})`, !oneWord.same && oneWord.named.join() === RULE);
+
+      const readBack090 = await onPage('step L1');
+      const afterL1 = await functionsNow();
+      E(`0.9.0, step L1: its read-back says true four times (${JSON.stringify(readBack090[0])})`, allTrue(readBack090, 4));
+      E(`0.9.0, step L1: from 0.8.2's functions to exactly the bodies in chokepoints.sql (${await asInFile()}); changed: ${differ090(from082, afterL1)}; owner and rights as before`,
+        await asInFile() && differ090(from082, afterL1) === `${FORGET}, ${RULE}` && (await changedSignInFunctions(db)).length === 0);
+      const l0After = await look0();
+      E(`0.9.0, step L0's look, asked again after L1, says false for the two (${JSON.stringify(l0After)})`, l0After.map((r) => r[1]).join() === 'false,true,false');
+      const setupL1 = await setup090(), linesL1 = await four090();
+      E(`0.9.0, after L1: setup goes on and leaves every function as it is (${inWords(setupL1)})`, goesOn(setupL1));
+      E(`0.9.0, between L1 and L4: the four preflight lines are green and not judged yet (${linesL1.notYet} of 4; red: ${linesL1.red})`, linesL1.notYet === 4 && linesL1.red === 'none');
+
+      // The way back before 0014: undo A alone, undo C alone, and both.
+      await undone090(async () => {
+        const said = await onPage('undo A'), now = await functionsNow(), s = await setup090();
+        E(`0.9.0, undo A after L1: it says true (${JSON.stringify(said[0])}), and the rule is exactly 0.8.2's again: body, owner and rights (still different from 0.8.2: ${differ090(from082, now)}); setup: ${inWords(s)}`,
+          allTrue(said, 1) && differ090(from082, now) === FORGET && differ090(afterL1, now) === RULE && stopsAt(s, RULE));
+        const again = await onPage('undo A'), twice = await functionsNow(), early = await look0();
+        E(`0.9.0, undo A run twice: it says true again (${JSON.stringify(again[0])}), and nothing more changed (${differ090(now, twice)})`, allTrue(again, 1) && differ090(now, twice) === 'none');
+        E(`0.9.0, undo A alone, then L0's look: false for leaving only, so undo C comes before a new try (${JSON.stringify(early)})`, early.map((r) => r[0]).join() === L0_ROWS && early.map((r) => r[1]).join() === 'false,true,true');
+        await onPage('undo C');
+        const both = await functionsNow(), l = await look0();
+        E(`0.9.0, undo A and then undo C after L1: every function is exactly as before L1 (different: ${differ090(from082, both)}), and L0's look says true three times`, differ090(from082, both) === 'none' && l.length === 3 && l.every((r) => r[1] === true));
+        const retry = await onPage('step L1'), on = await functionsNow();
+        E(`0.9.0, step L1 again after undo A and undo C: its read-back says true four times (${JSON.stringify(retry[0])}), and every function is as after the first L1 (different: ${differ090(afterL1, on)})`, allTrue(retry, 4) && differ090(afterL1, on) === 'none' && await asInFile());
+      });
+      await undone090(async () => {
+        const said = await onPage('undo C'), now = await functionsNow(), s = await setup090();
+        E(`0.9.0, undo C after L1: it says true (${JSON.stringify(said[0])}), and leaving is exactly 0.8.2's again: body, owner and rights (still different from 0.8.2: ${differ090(from082, now)}); setup: ${inWords(s)}`,
+          allTrue(said, 1) && differ090(from082, now) === RULE && differ090(afterL1, now) === FORGET && stopsAt(s, FORGET));
+      });
+    } catch (e) { E(`0.9.0, steps L0 and L1, as the page has them (${describeDbError(e)})`, false); await db.query('reset role').catch(() => {}); }
+    const before0014 = await functionsNow();
+
+    // ── 0.9.0: foundation 0014 (the sign-up hook), as live will run it: as foundation_deploy, the whole folder ─────────────────
+    const p090 = await timed('0.9.0: foundation 0014 as foundation_deploy (npm run db:foundation)', () => asLogin('foundation_deploy', async () => {
+      try { return await applyFoundationAsDeploy({ version: ctx.version, urlVar: URL_VAR, connect: viaLogin('foundation_deploy') }); }
+      catch (e) { return { error: describeDbError(e) }; }
+    }));
+    const line014 = (await oneAs('foundation_owner', `select applied_by from foundation.applied_migrations where filename = '0014_new_accounts_from_google.sql'`))?.applied_by;
+    // SUNSET(leaving-supabase): the hook and supabase_auth_admin, Supabase's sign-in service account (register entry 7).
+    const hook014 = await one(`select pg_get_userbyid(p.proowner) as owner, has_function_privilege('supabase_auth_admin', p.oid, 'execute') as service,
+        has_function_privilege('anon', p.oid, 'execute') or has_function_privilege('authenticated', p.oid, 'execute') as visitors
+      from pg_proc p where p.oid = 'foundation.hook_before_user_created(jsonb)'::regprocedure`);
+    E(`0.9.0: the deploy runner applies 0014 as foundation_deploy and records the version (${'error' in p090 ? p090.error : `applied ${p090.applied.join(', ')}; version recorded: ${p090.recorded}`}; ledger ${line014}); the hook is still ${hook014.owner}'s, run by the sign-in service (${hook014.service}) and by no visitor (${hook014.visitors})`,
+      !('error' in p090) && p090.applied.join() === '0014_new_accounts_from_google.sql' && p090.recorded && line014 === 'foundation_deploy'
+      && hook014.owner === 'foundation_owner' && hook014.service === true && hook014.visitors === false
       && (await oneAs('foundation_owner', 'select version from foundation.installed')).version === ctx.version);
+
+    // ── 0.9.0, the undos after 0014, from the page as it is written there; each is taken back again ───────────────────────────
+    try {
+      const with0014 = await functionsNow();
+      E(`0.9.0, step L4: 0014 changes the hook only, and not its owner or rights (changed: ${differ090(before0014, with0014)})`, differ090(before0014, with0014) === HOOK);
+      const lastAfter = await lastMigration();
+      E(`0.9.0, the repair page's look at live's last migration, after L4 (${JSON.stringify(lastAfter)})`, lastAfter.length === 1 && lastAfter[0].last_migration === '0014_new_accounts_from_google.sql');
+      const setupL4 = await setup090(), linesL4 = await four090();
+      E(`0.9.0, after L4: setup goes on and leaves every function as it is (${inWords(setupL4)})`, goesOn(setupL4));
+      E(`0.9.0, after L4: the four preflight lines are judged and green (not judged yet: ${linesL4.notYet}; red: ${linesL4.red})`, linesL4.notYet === 0 && linesL4.red === 'none');
+      // What each undo changes, what is still not as before 0014, the red lines, and what setup does then.
+      for (const [name, one090, red, setupDoes] of [
+        ['undo A', RULE, '1, 2, 3', (s) => stopsAt(s, RULE)],
+        ['undo B', HOOK, '4', goesOn],
+        ['undo C', FORGET, '3', (s) => stopsAt(s, FORGET)],
+      ] as [string, string, string, typeof goesOn][]) await undone090(async () => {
+        const said = await onPage(name), now = await functionsNow(), lines = await four090(), s = await setup090();
+        E(`0.9.0, ${name} after L4: it says true (${JSON.stringify(said[0])}); changed: ${differ090(with0014, now)}, its owner and rights kept; red preflight lines: ${lines.red}; setup: ${inWords(s)}`,
+          allTrue(said, 1) && differ090(with0014, now) === one090 && lines.red === red && lines.notYet === 0 && setupDoes(s));
+        if (name === 'undo B') E(`0.9.0, undo B after L4: every function is exactly as before 0014 (different: ${differ090(before0014, now)})`, differ090(before0014, now) === 'none');
+      });
+      // A new try after L4: undo A, undo C, L0's look, then L1 again. The hook's false is 0014's.
+      await undone090(async () => {
+        await onPage('undo A'); await onPage('undo C');
+        const l = (await onPage('step L0')).map((r) => [r.function, r.as_expected]), retry = await onPage('step L1'), now = await functionsNow();
+        E(`0.9.0, a new try after L4: with undo A and undo C, L0's look says false for the hook only (${JSON.stringify(l)}), and after L1 every function is as before the undos (different: ${differ090(with0014, now)})`,
+          JSON.stringify(l) === JSON.stringify([['forget_sign_in_records', true], ['hook_before_user_created', false], ['my_verified_email', true]]) && allTrue(retry, 4) && differ090(with0014, now) === 'none');
+      });
+      // Setup gives a right on the two functions back, without stopping.
+      const given = await undone090(async () => {
+        await db.query(`revoke execute on function ${RULE}() from foundation_owner`);
+        const s = await setup090();
+        return { ...s, only: s.changed === `${RULE} (its rights)` };
+      });
+      E(`0.9.0: with foundation_owner's right on the rule taken away, setup goes on and gives it back (${inWords(given)})`, given.said === '' && given.only);
+      const left = blocks090.filter((b) => !ran090.has(b)).map((b) => b.split('\n')[0]);
+      E(`0.9.0: every pasted block of the page was run (${ran090.size} of ${blocks090.length}${left.length ? `; not run: ${left.join(' | ')}` : ''})`, blocks090.length === 7 && left.length === 0);
+    } catch (e) { E(`0.9.0, the undos, as the page has them (${describeDbError(e)})`, false); await db.query('reset role').catch(() => {}); }
 
     // ── The checks ────────────────────────────────────────────────────────────────────────────────────────────────
     const accessAfter = await accessOf('phase1');
@@ -503,7 +710,7 @@ export async function phase1Rehearsal(db: pg.Client, expect: Expect, ctx: { owne
     const change = async (who: Who, kind: string, app: string | null, detail: unknown) => {
       await db.query('savepoint chg');
       try {
-        await db.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify({ sub: who.sub, email: who.email })]);
+        await db.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify(claimsFor(who.sub, who.email))]);
         await db.query('set local role authenticated');
         await db.query('select public.request_change($1, $2, $3::jsonb)', [kind, app, JSON.stringify(detail)]);
         await db.query('reset role');

@@ -1,5 +1,5 @@
 // Block closing of the scratch suite (foundation 0.8.2): the two rights CLOSING_SQL (src/db/roles.ts) takes back, and that they
-// stay taken back. Run from scripts/test-scratch.ts on 0001-0012, inside the suite's one transaction; everything here is rolled
+// stay taken back. Run from scripts/test-scratch.ts on 0001-0014, inside the suite's one transaction; everything here is rolled
 // back in its own savepoint before it returns.
 //   1. A first install: before the handover, setup gives VehicleComparo's owner create on public, and the handover goes through.
 //   2. The migration-safety check's two lines: red while a right is held, saying what to do; green after the closing.
@@ -13,7 +13,7 @@
 // SUNSET(leaving-supabase): visitors are Supabase's anon and authenticated roles, the server its service_role (register entry 6).
 import { readFileSync } from 'node:fs';
 import pg from 'pg';
-import { CLOSING_SQL, describeDbError, handoverSql, loadOwnership, setupSql, undoSql } from '../src/db/index';
+import { claimsFor, CLOSING_SQL, describeDbError, handoverSql, loadOwnership, setupSql, undoSql } from '../src/db/index';
 import { checkMigrationSafety } from '../src/checks/migration-safety';
 import { standIns } from './scratch-roles';
 
@@ -151,7 +151,7 @@ export async function closing(db: pg.Client, expect: Expect, ctx: { ownerSub: st
       await db.query('savepoint c_call');
       try {
         await db.query("select set_config('search_path', 'public, extensions', true)");
-        await db.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify({ sub: ctx.ownerSub, email: ctx.ownerEmail })]);
+        await db.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify(claimsFor(ctx.ownerSub, ctx.ownerEmail))]);
         await db.query('set local role authenticated');
         await db.query({ text: readFileSync(new URL('../test/fixtures/api-request-change.sql', import.meta.url), 'utf8').trim(), types: Object.assign([114, 20, 20], { getTypeParser: pg.types.getTypeParser }),
           values: [JSON.stringify({ kind: 'whitelist', app: 'vehiclecomparo', detail: { email: ['closing', 'example.invalid'].join('@'), name: 'Made-up closing', role: 'member' } }), null, 0] } as never);

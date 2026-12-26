@@ -14,10 +14,11 @@ const sasl = createRequire(import.meta.url)('pg/lib/crypto/sasl.js') as {
   continueSession(session: ScramSession, password: string, serverData: string): Promise<void>;
 };
 import {
-  CHOKEPOINTS_FILE, CLOSING_SQL, confirmLiveProblem, fingerprintRows, handoverSql, LEDGER_OWNER_SQL, newPasswordProblem, onSupabaseProblem, OWNERS, parseRolesArgs, passwordSql, runAsOneTransaction, setupSql, splitSql, undoSql, type OwnershipMap, type RolesArgs,
+  CHOKEPOINTS_FILE, CLOSING_SQL, confirmLiveProblem, fingerprintRows, handoverSql, LEDGER_OWNER_SQL, newPasswordProblem, onSupabaseProblem, OWNERS, parseRolesArgs, passwordSql, runAsOneTransaction, setupSql, signInRuleStop, splitSql, undoSql, type OwnershipMap, type RolesArgs,
 } from '../src/db/roles.ts';
 import { runRolesCommand } from '../src/db/roles-cli.ts';
-import { FOUNDATION_DIR } from '../src/db/connect.ts';
+import { compareSignInFunctions, signInBodies } from '../src/db/sign-in-functions.ts';
+import { describeDbError, FOUNDATION_DIR } from '../src/db/connect.ts';
 import { OWNERSHIP } from '../db/roles/ownership.ts';
 import { TAKEN_BACK } from '../src/db/bridges.ts';
 import { ADOPTED_PUBLIC, PUBLIC_WRAPPERS } from '../src/db/fence.ts';
@@ -608,3 +609,118 @@ for (const args of COMMANDS) {
     assert.equal(bad.calls.at(-1), 'rollback');
   });
 }
+
+// ---- setup compares the sign-in functions before it writes ----
+
+const FILE = readFileSync(CHOKEPOINTS_FILE, 'utf8');
+const BODIES = signInBodies(FILE);
+const WHO = 'foundation_signin.my_verified_email', FORGET = 'foundation_signin.forget_sign_in_records';
+const VERSION = JSON.parse(readFileSync('package.json', 'utf8')).version as string;
+const FUNCTION = /create or replace function [\s\S]*?\$\$[\s\S]*?\$\$;/g;
+
+test('signInBodies finds the two bodies, as setup sends them', () => {
+  assert.deepEqual(Object.keys(BODIES).sort(), [FORGET, WHO]);
+  for (const [name, body] of Object.entries(BODIES)) {
+    assert.ok(body.length > 100 && !body.includes('$$'), name);
+    assert.equal(SETUP.filter((s) => s.startsWith(`create or replace function ${name}(`) && s.endsWith(`$$${body}$$`)).length, 1, name);
+  }
+});
+
+test('signInBodies throws on a file with one function, with three, or with another one', () => {
+  const made = FILE.match(FUNCTION)!;
+  assert.equal(made.length, 2);
+  for (const [what, text] of [['one', made[0]], ['none', 'select 1;'], ['three', `${FILE}\n${made[0].replace(WHO, 'foundation_signin.another')}`], ['one of them twice', `${FILE}\n${made[0]}`],
+    ['another', FILE.replaceAll(WHO, 'foundation_signin.another')]])
+    assert.throws(() => signInBodies(text), /^Error: the sign-in file must make exactly foundation_signin\.my_verified_email and foundation_signin\.forget_sign_in_records \(found: /, what);
+});
+
+test("the stop's text, word for word", () => {
+  assert.equal(signInRuleStop([WHO], '0.9.0'), `setup stopped, nothing written: it would change who is recognised at sign-in, in every app.
+   These live functions differ from this folder's foundation (0.9.0): foundation_signin.my_verified_email
+   If you didn't mean to change the sign-in rule, stop here and tell Boswell. This folder may hold another version than the live database.
+   Only if changing it is today's step: npm run db:roles -- setup --change-sign-in-rule`);
+  assert.match(signInRuleStop([WHO, FORGET], '0.9.0'), /\(0\.9\.0\): foundation_signin\.my_verified_email, foundation_signin\.forget_sign_in_records\n/);
+  assert.equal(describeDbError(new Error(signInRuleStop([WHO], '0.9.0'))), signInRuleStop([WHO], '0.9.0'), 'it is printed as it is');
+});
+
+test('--change-sign-in-rule is accepted for setup only, with or without --scratch', () => {
+  assert.deepEqual(parseRolesArgs(['setup', '--change-sign-in-rule']), { command: 'setup', scratch: false, changeSignInRule: true });
+  assert.deepEqual(parseRolesArgs(['--change-sign-in-rule', 'setup', '--scratch']), { command: 'setup', scratch: true, changeSignInRule: true });
+  for (const other of [['handover', '.'], ['undo'], ['fingerprint', 'palimpath'], ['new-password', 'palimpath_deploy'], []]) {
+    const r = parseRolesArgs([...other, '--change-sign-in-rule']);
+    assert.ok('problem' in r && r.problem.startsWith('unexpected --change-sign-in-rule: '), JSON.stringify(other));
+  }
+});
+
+// A database whose two sign-in functions are these; everything else is answered with nothing, and all that is sent is kept.
+type Live = { signature: string; body: string; definer: boolean; settings: string[] | null };
+const live = (name: string, change: Partial<Live> = {}): Live => ({ signature: `${name}(${name === FORGET ? 'uuid, text' : ''})`, body: BODIES[name], definer: true, settings: ['search_path=""'], ...change });
+async function setupOn(rows: Live[], option: { changeSignInRule?: true } = {}) {
+  const calls: string[] = [], notes: string[] = [];
+  const db = { query: async (sql: string) => { calls.push(sql); return { rows: /\bprosrc\b/.test(sql) && /\bpg_proc\b/.test(sql) && /^select/.test(sql) ? rows : [] }; } } as never;
+  try { await runRolesCommand({ command: 'setup', scratch: false, ...option }, db, { notes }); return { calls, notes, said: '' }; }
+  catch (e) { return { calls, notes, said: (e as Error).message }; }
+}
+
+for (const [what, rows, names] of [
+  ['another body', [live(WHO, { body: ' select null::text ' }), live(FORGET)], [WHO]],
+  ['another body, and the other one missing', [live(WHO, { body: ' select null::text ' })], [WHO]],
+  ['no security definer', [live(WHO), live(FORGET, { definer: false })], [FORGET]],
+  ['no search path of its own', [live(WHO, { settings: null }), live(FORGET)], [WHO]],
+  ['another search path', [live(WHO, { settings: ['search_path=public'] }), live(FORGET)], [WHO]],
+  ['one more setting', [live(WHO, { settings: ['search_path=""', 'work_mem=1MB'] }), live(FORGET)], [WHO]],
+  ['both different', [live(WHO, { body: '' }), live(FORGET, { body: '' })], [WHO, FORGET]],
+] as [string, Live[], string[]][]) {
+  test(`setup stops before it writes when a live sign-in function differs: ${what}`, async () => {
+    const r = await setupOn(rows);
+    assert.equal(r.said, signInRuleStop(names, VERSION));
+    assert.equal(r.calls[0], 'begin isolation level repeatable read');
+    assert.equal(r.calls.at(-1), 'rollback', 'the last thing sent is the rollback');
+    assert.equal(control(r.calls, 'commit'), 0);
+    assert.deepEqual(r.calls.slice(1, -1).filter((c) => !/^\s*(select|set local (search_path|lock_timeout))\b/.test(c)), [], 'no statement that writes was sent');
+    assert.deepEqual(r.notes, []);
+  });
+}
+
+test('compareSignInFunctions names the ones that differ and the ones that are missing', async () => {
+  const on = (rows: Live[]) => compareSignInFunctions({ query: async () => ({ rows }) } as never);
+  assert.deepEqual(await on([live(WHO), live(FORGET)]), { changed: [], missing: [] });
+  assert.deepEqual(await on([live(WHO, { body: '' })]), { changed: [WHO], missing: [FORGET] });
+  assert.deepEqual(await on([]), { changed: [], missing: [WHO, FORGET] });
+});
+
+test('setup writes nothing when the live sign-in functions cannot be read, with or without the option', async () => {
+  for (const option of [{}, { changeSignInRule: true as const }]) {
+    const calls: string[] = [], notes: string[] = [];
+    const db = { query: async (sql: string) => {
+      calls.push(sql);
+      if (/\bprosrc\b/.test(sql)) throw new Error('the read failed');
+      return { rows: [] };
+    } } as never;
+    await assert.rejects(runRolesCommand({ command: 'setup', scratch: false, ...option }, db, { notes }), /^Error: the read failed$/);
+    assert.ok(calls.some((c) => /\bprosrc\b/.test(c)), 'the read was asked');
+    assert.equal(calls.at(-1), 'rollback', 'the last thing sent is the rollback');
+    assert.equal(control(calls, 'commit'), 0);
+    assert.deepEqual(calls.slice(1, -1).filter((c) => !/^\s*(select|set local (search_path|lock_timeout))\b/.test(c)), [], 'no statement that writes was sent');
+    assert.deepEqual(notes, []);
+  }
+});
+
+test('setup goes on without the option when no live sign-in function differs, or none exists', async () => {
+  const typed = (body: string) => body.replace(/\n/g, '  \t\r\n'); // pasted by hand: other line endings, spaces at line ends
+  for (const [what, rows] of [['a new, empty project', []], ['both match', [live(WHO), live(FORGET)]], ['one is missing', [live(WHO)]], ['the other is missing', [live(FORGET)]],
+    ['both match but for line endings', [live(WHO, { body: typed(BODIES[WHO]) }), live(FORGET, { body: typed(BODIES[FORGET]) })]]] as [string, Live[]][]) {
+    const r = await setupOn(rows);
+    assert.equal(r.said, '', what);
+    assert.equal(r.calls.at(-1), 'commit', what);
+    for (const name of [WHO, FORGET]) assert.ok(r.calls.some((c) => c.startsWith(`create or replace function ${name}(`)), `${what}: ${name}`);
+    assert.deepEqual(r.notes, [], what);
+  }
+});
+
+test('with the option setup replaces what differs and says so in one line; with nothing different it says nothing', async () => {
+  const r = await setupOn([live(WHO, { body: '' }), live(FORGET)], { changeSignInRule: true });
+  assert.deepEqual([r.said, r.calls.at(-1), r.notes], ['', 'commit', [`the sign-in functions were replaced by this folder's (${VERSION}): ${WHO}`]]);
+  const same = await setupOn([live(WHO), live(FORGET)], { changeSignInRule: true });
+  assert.deepEqual([same.said, same.calls.at(-1), same.notes], ['', 'commit', []]);
+});

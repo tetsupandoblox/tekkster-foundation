@@ -5,7 +5,7 @@
 // SUNSET(leaving-supabase): visitors are Supabase's authenticated role, signed in through request.jwt.claims (register entry 6).
 import { createHash } from 'node:crypto';
 import type pg from 'pg';
-import { addMadeUpSignIn, describeDbError, handoverSql, openScratch, OWNERS, OWNERSHIP, PUBLIC_WRAPPERS } from '../src/db/index';
+import { addMadeUpSignIn, claimsFor, describeDbError, handoverSql, openScratch, OWNERS, OWNERSHIP, PUBLIC_WRAPPERS } from '../src/db/index';
 import { checkMigrationSafety } from '../src/checks/migration-safety';
 
 type Expect = (label: string, pass: boolean) => void;
@@ -55,7 +55,7 @@ export async function change0008(db: pg.Client, expect: Expect, ctx: { ownerSub:
     const act = async (who: Who, kind: string, app: string | null, detail: unknown): Promise<Reply> => {
       await db.query('savepoint act');
       try {
-        await db.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify({ sub: who.sub, email: who.email })]);
+        await db.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify(claimsFor(who.sub, who.email))]);
         await db.query('set local role authenticated');
         const id = (await one('select public.request_change($1, $2, $3::jsonb) as id', [kind, app, JSON.stringify(detail)])).id as string;
         await db.query('reset role');
@@ -116,7 +116,7 @@ export async function change0008(db: pg.Client, expect: Expect, ctx: { ownerSub:
           and database = (select oid from pg_database where datname = current_database()) and relation = $2 and mode = 'ExclusiveLock' and granted`, [pid, relid])).rows[0].n);
       const idle = await seen();
       await db.query('savepoint open_change');
-      await db.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify({ sub: owner.sub, email: owner.email })]);
+      await db.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify(claimsFor(owner.sub, owner.email))]);
       await db.query('set local role authenticated');
       await db.query(`select public.request_change('whitelist', 'vehiclecomparo', $1::jsonb)`, [JSON.stringify({ email: at('open.change'), name: 'Made-up Open', role: 'member' })]);
       const during = await seen();
@@ -328,7 +328,7 @@ export async function change0008(db: pg.Client, expect: Expect, ctx: { ownerSub:
       await db.query(`insert into foundation.roles (app, role, label, rank) values ('vehiclecomparo', 'reviewer', 'Reviewer', 20)`);
       await db.query(`insert into foundation.role_capabilities (app, role, capability) values ('vehiclecomparo', 'reviewer', 'use')`); // holds what Member holds
       await db.query(`update foundation.role_assignments set role = 'reviewer' where member_id = $1 and app = 'vehiclecomparo'`, [janeId]);
-      const caps = await one(`select foundation.can('vehiclecomparo', 'manage_people') as mp from (select set_config('request.jwt.claims', $1, true)) x`, [JSON.stringify({ sub: jane.sub, email: jane.email })]);
+      const caps = await one(`select foundation.can('vehiclecomparo', 'manage_people') as mp from (select set_config('request.jwt.claims', $1, true)) x`, [JSON.stringify(claimsFor(jane.sub, jane.email))]);
       await db.query("select set_config('request.jwt.claims', '', true)");
       const step = await accepted(jane, janeId, 'set_role', 'vehiclecomparo', { member: janeId, role: 'member' }, false);
       E(`Jane (Reviewer, no manage_people: ${caps.mp}) steps herself down to Member with no extra capability: accepted and logged, from_role reviewer (${step.words}; ${fromRole(step.line)})`,
@@ -344,7 +344,7 @@ export async function change0008(db: pg.Client, expect: Expect, ctx: { ownerSub:
       await db.query(`insert into foundation.role_capabilities (app, role, capability) values ('palimpath', 'app_owner', 'audit')`);
       await db.query(`insert into foundation.roles (app, role, label, rank) values ('palimpath', 'treasurer', 'Treasurer', 20), ('palimpath', 'helper', 'Helper', 20)`);
       await db.query(`insert into foundation.role_capabilities (app, role, capability) values ('palimpath', 'treasurer', 'use'), ('palimpath', 'treasurer', 'audit'), ('palimpath', 'helper', 'use')`);
-      const joanAudit = (await one(`select foundation.can('palimpath', 'audit') as a from (select set_config('request.jwt.claims', $1, true)) x`, [JSON.stringify({ sub: joan.sub, email: joan.email })])).a;
+      const joanAudit = (await one(`select foundation.can('palimpath', 'audit') as a from (select set_config('request.jwt.claims', $1, true)) x`, [JSON.stringify(claimsFor(joan.sub, joan.email))])).a;
       await db.query("select set_config('request.jwt.claims', '', true)");
       E(`control: Joan (Admin of Palimpath) lacks 'audit' (${joanAudit}), which Treasurer, ranked below her, holds`, joanAudit === false);
       // John is given a Palimpath square first, as master, so Joan can see him (a first square by member ID is C1's, above).
@@ -590,7 +590,7 @@ export async function change0008(db: pg.Client, expect: Expect, ctx: { ownerSub:
       await db.query('savepoint declare');
       try {
         // A signed-in person's claims are present too, so "no actor" is proven rather than merely nobody signed in.
-        await db.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify({ sub: owner.sub, email: owner.email })]);
+        await db.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify(claimsFor(owner.sub, owner.email))]);
         if (role) await db.query(`set local role ${role}`);
         const n = Number((await one('select foundation.declare($1, $2::jsonb) as n', [app, JSON.stringify(decl)])).n);
         await db.query('reset role');
@@ -677,7 +677,7 @@ export async function change0008(db: pg.Client, expect: Expect, ctx: { ownerSub:
     const seed = await logCount();
     await db.query('savepoint many');
     try {
-      await db.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify({ sub: owner.sub, email: owner.email })]);
+      await db.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify(claimsFor(owner.sub, owner.email))]);
       await db.query('set local role authenticated');
       // One statement, 200 changes. Since 0.8.2 (0012) the statement must start with the call itself, so it isn't wrapped in count().
       await db.query(`select public.request_change('set_role', 'vehiclecomparo', jsonb_build_object('member', $1::uuid, 'role', case when g % 2 = 0 then 'admin' else 'member' end))

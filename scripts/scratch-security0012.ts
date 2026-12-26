@@ -32,7 +32,7 @@
 // SUNSET(leaving-supabase): the server is Supabase's service_role; visitors are anon and authenticated (register entry 6).
 import { readFileSync } from 'node:fs';
 import pg from 'pg';
-import { addMadeUpSignIn, describeDbError, handoverSql, loadOwnership, openScratch } from '../src/db/index';
+import { addMadeUpSignIn, claimsFor, describeDbError, handoverSql, loadOwnership, openScratch } from '../src/db/index';
 import { appCodeLines, BUILTINS_THAT_RUN_TEXT, checkFoundationIdentity, INVOKER_CODE_SQL, invokerCodeParams, invokerCodeReachable } from '../src/checks/index';
 import { FOUNDATION_SUITE, verifyHandover, type HandoverSuite } from '../src/db/verified-handover';
 import { standIns } from './scratch-roles';
@@ -199,7 +199,7 @@ async function directCallOnly(db: pg.Client, E: Expect, ctx: { ownerSub: string;
       try {
         // The API sets this path for each request, so a bare name can find something in public. The suite's own path may not.
         await db.query("select set_config('search_path', 'public, extensions', true)");
-        await db.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify({ sub: ctx.ownerSub, email: ctx.ownerEmail })]);
+        await db.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify(claimsFor(ctx.ownerSub, ctx.ownerEmail))]);
         await db.query('set local role authenticated');
         await db.query(q as never);
         await db.query('reset role');
@@ -577,7 +577,7 @@ async function changeLock(db: pg.Client, E: Expect, ctx: { ownerSub: string; own
     let out: Asked;
     try {
       if (opts.timeout) await db.query(`set local lock_timeout = '${opts.timeout}'`);
-      await db.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify(who)]);
+      await db.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify(claimsFor(who.sub, who.email))]);
       await db.query('set local role authenticated');
       await db.query(`select public.request_change('whitelist', 'vehiclecomparo', $1::jsonb)`, [JSON.stringify({ email: at(local), name: `Made-up ${local}`, role: 'member' })]);
       await db.query('reset role');
@@ -793,7 +793,7 @@ async function ostiarchPowers(db: pg.Client, E: Expect, ctx: { ownerSub: string;
     const before = await logCount();
     await db.query('savepoint s5_act');
     try {
-      await db.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify({ sub: who.sub, email: who.email })]);
+      await db.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify(claimsFor(who.sub, who.email))]);
       await db.query('set local role authenticated');
       const id = String((await one('select public.request_change($1, $2, $3::jsonb) as id', [kind, app, JSON.stringify(detail)])).id);
       await db.query('reset role');
@@ -835,7 +835,7 @@ async function ostiarchPowers(db: pg.Client, E: Expect, ctx: { ownerSub: string;
   };
 
   // Jane holds manage_people and manage_roles in Ostiarch, so neither of those is what stops her.
-  await db.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify({ sub: jane.sub, email: jane.email })]);
+  await db.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify(claimsFor(jane.sub, jane.email))]);
   const janeCan = await one(`select foundation.can('foundation', 'manage_people') as mp, foundation.can('foundation', 'manage_roles') as mr, foundation.is_platform_owner() as po`);
   await db.query("select set_config('request.jwt.claims', '', true)");
   E(`5. setup: Jane, an Ostiarch Admin, holds manage_people (${janeCan.mp}) and manage_roles (${janeCan.mr}) in Ostiarch and is not the platform owner (${janeCan.po})`,
@@ -993,7 +993,7 @@ async function oneAnswer(db: pg.Client, E: Expect, ctx: { ownerSub: string; owne
     const before = await logCount();
     await db.query('savepoint s6_act');
     try {
-      await db.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify({ sub: who.sub, email: who.email })]);
+      await db.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify(claimsFor(who.sub, who.email))]);
       await db.query('set local role authenticated');
       const id = String((await one('select public.request_change($1, $2, $3::jsonb) as id', [kind, app, JSON.stringify(detail)])).id);
       await db.query('reset role');

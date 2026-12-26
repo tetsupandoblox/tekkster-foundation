@@ -8,6 +8,7 @@
 import type pg from 'pg';
 import { type CheckResult, lineCollector } from './types';
 import { ADOPTED_PUBLIC, PUBLIC_WRAPPERS } from '../db/fence';
+import { claimsFor } from '../db/claims';
 import { addMadeUpSignIn } from '../db/scratch';
 
 export type Visitor = 'owner' | 'admin' | 'member' | 'stranger' | 'anon' | 'server';
@@ -36,7 +37,7 @@ const each = (fn: string, sql: string | string[], extra: Partial<Probe> = {}): P
 // visitor's sign-in claims in place: a definer function's body runs as ITS owner whoever calls it.
 const eachAsOwner = (fn: string, sql: string | string[], extra: Partial<Probe> = {}): Probe[] =>
   VISITORS.map((v) => ({ name: `${fn} as ${v}`, visitor: v, sql: ['set local role {tableOwner}', ...(Array.isArray(sql) ? sql : [sql])], ...extra }));
-const EVENT = (who: string) => `'{"user": {"email": "{${who}}"}}'::jsonb`;
+const EVENT = (who: string) => `'{"user": {"email": "{${who}}", "app_metadata": {"provider": "google"}}}'::jsonb`;
 const ASK_AS_OWNER = ['set local role {tableOwner}'];
 const SIGN_INS = (who: string) => `select (select count(*) from auth.users where id = '{${who}Sub}') as accounts, (select count(*) from auth.identities where user_id = '{${who}Sub}') as logins`;
 
@@ -222,7 +223,7 @@ export async function snapshot(db: pg.Client, probes: Probe[], people: SnapshotP
     // probe's statements, as one message; Postgres runs them in order and stops at the first error. The answer is
     // the last statement's rows. The second: back to the savepoint, which also lets go of every lock the probe took.
     const claims = probe.visitor === 'anon' ? { role: 'anon' } : probe.visitor === 'server' ? { role: 'service_role' }
-      : { sub: subs[probe.visitor], email: people[probe.visitor], role: 'authenticated' };
+      : claimsFor(subs[probe.visitor], people[probe.visitor]);
     const batch = ['savepoint snapshot_probe', ...(probe.world ?? []).map((s) => fill(s, probe.visitor)),
       `select set_config('request.jwt.claims', ${literal(JSON.stringify(claims))}, true)`, `set local role ${roleOf(probe.visitor)}`,
       ...(Array.isArray(probe.sql) ? probe.sql : [probe.sql]).map((s) => fill(s, probe.visitor))].map(statement);

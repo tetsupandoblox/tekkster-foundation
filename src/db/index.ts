@@ -9,6 +9,7 @@ export { applyFoundationAsDeploy, chooseFoundationLogin, ledgerFingerprintState,
 export { deployAddressProblem, fingerprintProblems, planMigrations, sha256Of, type MigrationPlan } from './run';
 // SUNSET(leaving-supabase): the CA file export is Supabase's pinned root certificate (register entry 2).
 export { connectFromEnv, connectTo, describeDbError, envValue, FOUNDATION_DIR, SUPABASE_CA_FILE } from './connect';
+export { claimsFor, COUNTED_PROVIDERS } from './claims';
 export { addMadeUpSignIn, liveTargetProblem, looksLive, openScratch, projectRefOf, scratchProjectProblem, type ScratchFacts } from './scratch';
 export {
   appOwnerOfPackage, APP_HOMES, CLOSING_SQL, deployAddress, fingerprintFolderProblem, fingerprintRows, gitDriftProblem, HANDOVER_PRECONDITION, handoverSql, LIVE_LOCK_TIMEOUT, loginPasswordSql, ROLES_ISOLATION, onSupabaseProblem, OWNERS, ownersOf, pairSql, passwordSql, runAsOneTransaction, setupSql, splitSql, STANDARD_FUNCTIONS, undoSql, type Owner, type OwnershipMap,

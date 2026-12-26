@@ -197,6 +197,7 @@ Each app's Rules tab may raise it to "everyone" (§5.5).
   - It accepts both personal accounts (Outlook, Hotmail) and work or school accounts.
   - Setup is a one-time, free registration in Microsoft's portal, written as a phrasebook.
   - The privacy-pages tripwire fires, as planned.
+  - Everything that changes on the day the button is built is listed in §7, "What changes when the Microsoft button is built".
 - **The authenticator app:**
   - Supabase's TOTP two-step sign-in (free, on by default).
   - SMS is not used (paid add-on).
@@ -350,8 +351,29 @@ The full design is [the 0.8.1 spec](superpowers/specs/2026-12-13-ostiarch-0.8.1-
 | **3. A clean install release** | Others install their own copy in their own GitHub: a configurable domain (`WORKSHOP_DOMAIN`, `src/cookie.ts`); a configurable app list and seed rows (`0007`'s seeds); owners not hard-wired (`OWNERS`, `src/db/roles.ts`); a one-command first owner; an example app; a limited "checker" login for preflight's live checks and the outsider probe (S12). **Plus Task 3's deferred revokes:** 0001–0006's `current_email`, `my_member`, `member_directory` and `leave_guest_list` are callable by `service_role` under stock Supabase defaults. **Plus a note on Ruling C3:** `service_role` keeps its guest-list writes, and those writes bypass the change log, so a self-installer knows. |
 | **4. Labels, then foundation 1.0** | Classification labels; an app-data audit log; the full S1–S18 security baseline; `docs/company-ready.md`. |
 | **5. Phase 3: groups** | Groups, app parts, grants, the square's panel. |
-| **6. Microsoft, then email** | The Microsoft button, its phrasebook, and the privacy pages; then general email sign-in. |
+| **6. Microsoft, then email** | The Microsoft button, its phrasebook, and the privacy pages (everything that changes that day is listed under this table); then general email sign-in. |
 | **7. Later** | The Rules tab (ABAC); admin and user page layout work (including person-first and app-first views, §9); the four roadmap additions in §7.1 (account request, create account, domain whitelist, guests); **a visual redesign across Ostiarch** (owner, 20 Dec 2026): the layouts stay, and the look becomes beautiful and modern. The direction is still open: the Claude app's minimalism, Palimpath's academic style, Palingaea's modern style, or a clean corporate look. Design only: nothing about how Ostiarch works changes. |
+
+**What changes when the Microsoft button is built (step 6).** All of it is live before Microsoft is switched on in Supabase, and before any page offers it. Since foundation 0.9.0, Google is the one provider that counts.
+
+What keeps the button from coming alone:
+- **Ostiarch:** `test/counted-providers.test.ts` fails if its login page offers a provider that doesn't count.
+- **Palimpath and Palingaea:** the list in `app/login/LoginButton.tsx` says which buttons can appear. It names Google, and a test in each app holds it.
+- **Supabase's own switch:** no test can hold a hand on it. Palimpath's preflight goes red afterwards. Microsoft is switched on last, after every row below. The looks that need a real Microsoft sign-in are done on a test project first.
+
+| What | Change |
+|---|---|
+| **The list** | `COUNTED_PROVIDERS` in `src/db/claims.ts` becomes `['google', 'azure']`. `test/counted-providers.test.ts` is then red until the session rule, the hook and Ostiarch's button follow |
+| **The session rule** | The marked line in `db/signin/chokepoints.sql` becomes `('google', 'azure')`. It goes live by hand, as step L1 of "Foundation 0.9.0: going live" in [`database.md`](database.md) did, with an undo ready to paste |
+| **A guest whose two addresses differ** | The SQL needs no other change: it then compares Google's and Microsoft's addresses together. **Decide first** what happens to a guest whose two addresses differ. The rule makes them nobody. §5.9 wants a second sign-in per person, so that needs its own design |
+| **Is the address verified?** | Supabase's guide says how Microsoft's addresses are verified, and recommends the `xms_edov` claim: <https://supabase.com/docs/guides/auth/social-login/auth-azure>. Confirm it with a real sign-in, and decide which Microsoft tenants (organizations) may sign in |
+| **The hook** | A new migration with the same marked line. 0014 is never edited |
+| **The checks** | The identity check's line `both bouncers refuse a listed address without a Google sign-in` no longer expects `azure` to be refused. It then says "Google or Microsoft". Palimpath's sign-in methods line follows the list by itself, and still wants `xms_edov` confirmed |
+| **The tests** (`scripts/scratch-sign-in.ts`) | Test 8: another address becomes nobody, the same address is recognised, and Microsoft alone is recognised. Test 12: `azure` moves to test 11. Tests 5 to 7 gain a case with one Google and one Microsoft sign-in |
+| **The snapshot's made-up member** | `addSnapshotWorld` in `src/checks/snapshot.ts` gives that member a Microsoft sign-in with a **different** address. Once Microsoft counts, that member is nobody, and the snapshot goes red. Give it the same address |
+| **Look again** | Look 2 of "Before the day" in [`database.md`](database.md), for both providers, and look 4 with a Microsoft account |
+| **The buttons** | Ostiarch gets one. In Palimpath and Palingaea, the list in `LoginButton.tsx` and its test. The switch in Supabase comes last |
+| **The words** | The sign-in and "not invited" pages, and the privacy pages, name Google only today |
 
 **Security events (phase 2; the owner asked, 11 Dec 2026).** The Log records *changes*. Failed and refused attempts are a separate record, shown as a **Security events** view beside the Log:
 - what it records: a stranger refused by the sign-up hook; a signed-in person refused at an app's door ("no access"); a refused Ostiarch change (42501); a failed two-step code;

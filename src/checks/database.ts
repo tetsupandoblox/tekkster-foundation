@@ -7,6 +7,8 @@
 import type pg from 'pg';
 import { type CheckResult, lineCollector } from './types';
 import { newerVersion } from '../version';
+import { claimsFor } from '../db/claims';
+import { compareSignInFunctions } from '../db/sign-in-functions';
 import { PUBLIC_WRAPPERS, stringRunProblems, unicodeNamesUsed, writeDoorwaysNamed } from '../db/fence';
 
 // SUNSET(leaving-supabase): the visitors are Supabase's API roles, signed in through request.jwt.claims (register entry 6).
@@ -81,12 +83,12 @@ export async function checkFoundationIdentity(db: pg.Client, member: { userId: s
   const name = 'identity (member IDs, directory, who am I)';
   const one = async (sql: string, params: unknown[] = []) => (await db.query(sql, params)).rows[0] ?? {};
   const email = member.email.trim().toLowerCase();
-  const me: Visitor = { role: 'authenticated', claims: { sub: member.userId, email } };
-  const stranger: Visitor = { role: 'authenticated', claims: { sub: '00000000-0000-4000-8000-00000000dead', email: 'stranger@example.com' } };
+  const me: Visitor = { role: 'authenticated', claims: claimsFor(member.userId, email) };
+  const stranger: Visitor = { role: 'authenticated', claims: claimsFor('00000000-0000-4000-8000-00000000dead', 'stranger@example.com') };
   const anon: Visitor = { role: 'anon', claims: {} };
   // Someone who edited their sign-in token's email to the member's: identity must come from the provider-verified
   // address, never from the token.
-  const impostor: Visitor = { role: 'authenticated', claims: { sub: '00000000-0000-4000-8000-00000000dead', email } };
+  const impostor: Visitor = { role: 'authenticated', claims: claimsFor('00000000-0000-4000-8000-00000000dead', email) };
   const installed = (await one("select to_regclass('foundation.installed') is not null as ok")).ok
     ? ((await one('select version from foundation.installed')).version as string | undefined) : undefined;
   const dbIsNewer = !!(opts.appVersion && installed && newerVersion(installed, opts.appVersion));
@@ -229,6 +231,26 @@ export async function checkFoundationIdentity(db: pg.Client, member: { userId: s
   const imm = rowsOf(await as(db, impostor, 'select * from public.my_member()'));
   c.expect("an impostor with the member's email in an edited token is nobody (current_email() empty, no my_member() row)", ice?.length === 1 && ice[0].e === null && imm?.length === 0);
 
+  // 4c. The sign-in rule (0.9.0): only a session that began with a provider sign-in is recognised, and the two sign-in
+  //     functions are this version's own. An older database has the rule of its own version, so there is nothing to judge.
+  //     A newer one may hold a newer rule: its own app's preflight compares that.
+  const from090 = !!installed && !newerVersion('0.9.0', installed);
+  const notYet = ': not judged yet: the database is older than 0.9.0';
+  const judged = from090 && !dbIsNewer; // for the lines that ask about this version's own functions
+  const unjudged = judged ? '' : !from090 ? notYet : `: not judged here (the database's foundation ${installed} is newer than this app's ${opts.appVersion})`;
+  const isNobody = async (claims: Record<string, unknown>) => {
+    const v: Visitor = { role: 'authenticated', claims };
+    const e = rowsOf(await as(db, v, 'select public.current_email() as e')), m = rowsOf(await as(db, v, 'select * from public.my_member()'));
+    return e?.length === 1 && e[0].e === null && m?.length === 0;
+  };
+  const byOtp = "who am I: a member whose session didn't begin with a provider sign-in is nobody";
+  c.expect(from090 ? byOtp : `${byOtp}${notYet}`, !from090 || await isNobody(claimsFor(member.userId, email, ['otp'])));
+  const unsaid = "who am I: a member whose session doesn't say how it began is nobody";
+  c.expect(from090 ? unsaid : `${unsaid}${notYet}`, !from090 || await isNobody({ ...me.claims, amr: undefined }));
+  const signIn = judged ? await compareSignInFunctions(db) : { changed: [], missing: [] };
+  const wrong = [...(signIn.missing.length ? [`missing: ${signIn.missing.join(', ')}`] : []), ...(signIn.changed.length ? [`these differ: ${signIn.changed.join(', ')}`] : [])];
+  c.expect(`the two sign-in functions are exactly this version's${unjudged}${wrong.length ? ` (${wrong.join('; ')})` : ''}`, wrong.length === 0);
+
   // 5. Signed-out visitors can't even ask, and can't use schema foundation.
   const amm = await as(db, anon, 'select * from public.my_member()');
   const adir = await as(db, anon, 'select * from public.member_directory()');
@@ -281,7 +303,10 @@ export async function checkFoundationIdentity(db: pg.Client, member: { userId: s
     c.expect(`signed-in people and visitors may not add, change or remove guests directly: only request_change does${side.length ? ` (they hold: ${side.join(', ')})` : ''}`, side.length === 0);
   }
 
-  // 8. Both bouncers admit a guest and refuse a stranger; the sign-in system may run the foundation one.
+  // 8. Both bouncers admit a guest and refuse a stranger; the sign-in system may run the foundation one. From 0.9.0 (0014)
+  //    they also refuse a listed address that doesn't come with a Google sign-in. (A newer database may count
+  //    more providers: its own app's preflight asks.)
+  const letIn: string[] = [];
   for (const fn of ['public.hook_before_user_created', 'foundation.hook_before_user_created']) {
     // Asked as the role that may run it: the session's own role while it owns the function (before the handover), and
     // the function's owner role after (the master that runs the checks no longer owns it, and holds no right to run it).
@@ -289,11 +314,15 @@ export async function checkFoundationIdentity(db: pg.Client, member: { userId: s
     // (security definer): so that is asserted on the same line, or "passes as owner, fails as the sign-in service" could hide.
     const owner = (await one(`select pg_catalog.quote_ident(pg_get_userbyid(p.proowner)::pg_catalog.text) as o, pg_get_userbyid(p.proowner) = current_user as mine, p.prosecdef as definer from pg_proc p where p.oid = to_regprocedure($1)`, [`${fn}(jsonb)`]));
     const asOwner: Visitor | null = owner.o && !owner.mine ? { role: owner.o as string, claims: {} } : null;
-    const ask = async (e: string) => rowsOf(await as(db, asOwner, `select ${fn}($1::jsonb) as v`, [JSON.stringify({ user: { email: e } })]))?.[0]?.v as Record<string, any> | undefined;
-    const guest = await ask(email), out = await ask('stranger@example.com');
+    const ask = async (e: string, provider: string | undefined) => rowsOf(await as(db, asOwner, `select ${fn}($1::jsonb) as v`, [JSON.stringify({ user: { email: e, app_metadata: { provider } } })]))?.[0]?.v as Record<string, any> | undefined;
+    const turnedAway = (v: Record<string, any> | undefined) => v?.error?.http_code === 403 && /guest list/i.test(v.error.message ?? '');
+    const guest = await ask(email, 'google'), out = await ask('stranger@example.com', 'google');
     c.expect(`${fn} admits a guest and refuses a stranger ("guest list"), and runs with its owner's rights (security definer: ${owner.definer === true ? 'yes' : 'NO'})`,
-      owner.definer === true && JSON.stringify(guest) === '{}' && out?.error?.http_code === 403 && /guest list/i.test(out?.error?.message ?? ''));
+      owner.definer === true && JSON.stringify(guest) === '{}' && turnedAway(out));
+    if (judged) for (const provider of ['email', 'azure', undefined])
+      if (!turnedAway(await ask(email, provider))) letIn.push(`${fn}, ${provider ?? 'no provider'}`);
   }
+  c.expect(`both bouncers refuse a listed address without a Google sign-in${unjudged}${letIn.length ? ` (not refused: ${letIn.join('; ')})` : ''}`, letIn.length === 0);
   // SUNSET(leaving-supabase): probes supabase_auth_admin, Supabase's sign-in service account (register entry 7).
   const auth = await one(`select pg_catalog.has_schema_privilege('supabase_auth_admin', 'foundation', 'usage') as u,
     pg_catalog.has_table_privilege('supabase_auth_admin', 'foundation.members', 'select') as s,

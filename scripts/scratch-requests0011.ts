@@ -8,7 +8,7 @@
 // SUNSET(leaving-supabase): visitors are Supabase's authenticated role, signed in through request.jwt.claims (register entry 6).
 import { createHash } from 'node:crypto';
 import type pg from 'pg';
-import { addMadeUpSignIn, describeDbError, OWNERSHIP } from '../src/db/index';
+import { addMadeUpSignIn, claimsFor, describeDbError, OWNERSHIP } from '../src/db/index';
 import { NOTE_CASES } from '../ostiarch/lib/note-cases';
 import { definitionIn } from './scratch-security0012';
 
@@ -70,7 +70,7 @@ export async function requests0011(db: pg.Client, expect: Expect, ctx: { ownerSu
     const act = async (who: Who, kind: string, app: string | null, detail: unknown): Promise<Reply> => {
       await db.query('savepoint act');
       try {
-        await db.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify({ sub: who.sub, email: who.email })]);
+        await db.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify(claimsFor(who.sub, who.email))]);
         await db.query('set local role authenticated');
         const id = (await one('select public.request_change($1, $2, $3::jsonb) as id', [kind, app, JSON.stringify(detail)])).id as string;
         await db.query('reset role');
@@ -83,7 +83,7 @@ export async function requests0011(db: pg.Client, expect: Expect, ctx: { ownerSu
       }
     };
     // A read, signed in as the person (Supabase's authenticated role), rolled back so it leaves nothing behind.
-    const claims = (who: Who) => JSON.stringify({ sub: who.sub, email: who.email });
+    const claims = (who: Who) => JSON.stringify(claimsFor(who.sub, who.email));
     const read = async (who: Who, sql = 'select * from public.ostiarch_requests()'): Promise<Row[]> => {
       await db.query('savepoint rd');
       try {

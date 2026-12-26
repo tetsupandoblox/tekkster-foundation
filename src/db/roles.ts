@@ -616,32 +616,48 @@ export const LEDGER_OWNER_SQL = `select pg_get_userbyid(c.relowner) as o from pg
 // ---- the command line ----
 
 export type RolesArgs =
-  | { command: 'setup' | 'undo'; scratch: boolean }
+  | { command: 'setup'; scratch: boolean; changeSignInRule?: true }
+  | { command: 'undo'; scratch: boolean }
   | { command: 'handover'; scratch: boolean; apps: string[] }
   | { command: 'fingerprint'; owner: Owner; scratch: boolean }
   | { command: 'new-password'; role: string; scratch: boolean };
 
-export const ROLES_USAGE = 'db:roles <setup | handover APP-FOLDER... | undo | fingerprint OWNER | new-password ROLE> [--scratch]';
+// setup only: without it, setup stops when it would change a live sign-in function (src/db/sign-in-functions.ts).
+const CHANGE_SIGN_IN_RULE = '--change-sign-in-rule';
+
+export const ROLES_USAGE = 'db:roles <setup [--change-sign-in-rule] | handover APP-FOLDER... | undo | fingerprint OWNER | new-password ROLE> [--scratch]';
 
 // anyApp (the command line): offline, any plain app name passes, because the apps beyond the three seeds are known only
 // from the database. runRolesCommand then checks the name against the loaded app list (foundation.apps, or the code seed).
 export function parseRolesArgs(argv: string[], opts: { anyApp?: boolean } = {}): RolesArgs | { problem: string } {
   const known = (name: string) => (opts.anyApp ? PLAIN.test(name) : (OWNERS as readonly string[]).includes(name));
   const scratch = argv.includes('--scratch');
-  const rest = argv.filter((a) => a !== '--scratch');
+  const forSetup = argv.find((a) => !a.startsWith('--')) === 'setup';
+  const changeSignInRule = forSetup && argv.includes(CHANGE_SIGN_IN_RULE);
+  const rest = argv.filter((a) => a !== '--scratch' && !(forSetup && a === CHANGE_SIGN_IN_RULE));
   const flags = rest.filter((a) => a.startsWith('--'));
   if (flags.length) return { problem: `unexpected ${flags.join(' ')}: ${ROLES_USAGE}` };
   const [command, arg, ...extra] = rest;
   // handover names the app folders whose probes it asks before and after (src/db/verified-handover.ts).
   if (command === 'handover') return { command, scratch, apps: rest.slice(1) };
   if (extra.length) return { problem: `unexpected ${extra.join(' ')}: ${ROLES_USAGE}` };
-  if (command === 'setup' || command === 'undo')
-    return arg === undefined ? { command, scratch } : { problem: `${command} takes no name: ${ROLES_USAGE}` };
+  if (command === 'setup' || command === 'undo') {
+    if (arg !== undefined) return { problem: `${command} takes no name: ${ROLES_USAGE}` };
+    return command === 'setup' && changeSignInRule ? { command, scratch, changeSignInRule } : { command, scratch };
+  }
   if (command === 'fingerprint')
     return known(arg ?? '') ? { command, owner: arg!, scratch } : { problem: `fingerprint needs an app id (${opts.anyApp ? 'one of the apps in the app list' : OWNERS.join(', ')}): ${ROLES_USAGE}` };
   if (command === 'new-password')
     return /_deploy$/.test(arg ?? '') && known(arg!.replace(/_deploy$/, '')) ? { command, role: arg!, scratch } : { problem: `new-password needs a deploy login (${opts.anyApp ? '<app id>_deploy, for an app in the app list' : OWNERS.map((o) => `${o}_deploy`).join(', ')}): ${ROLES_USAGE}` };
   return { problem: ROLES_USAGE };
+}
+
+// Setup's stop: the names of the live sign-in functions that differ, and the version whose file they differ from.
+export function signInRuleStop(names: string[], version: string): string {
+  return `setup stopped, nothing written: it would change who is recognised at sign-in, in every app.
+   These live functions differ from this folder's foundation (${version}): ${names.join(', ')}
+   If you didn't mean to change the sign-in rule, stop here and tell Boswell. This folder may hold another version than the live database.
+   Only if changing it is today's step: npm run db:roles -- setup ${CHANGE_SIGN_IN_RULE}`;
 }
 
 // ---- which folder (final review I5) ----

@@ -3,7 +3,7 @@
 // transaction; every part runs in a savepoint that is rolled back. Since 0.8.1 it runs on 0001-0011 (the app
 // list is read from foundation.apps, which exists from 0007), with the Supabase-style default privileges in force.
 import type pg from 'pg';
-import { addMadeUpSignIn, handoverSql, HANDOVER_PRECONDITION, OWNERSHIP, PUBLIC_WRAPPERS, verifyHandover, type OwnershipMap } from '../src/db/index';
+import { addMadeUpSignIn, claimsFor, handoverSql, HANDOVER_PRECONDITION, OWNERSHIP, PUBLIC_WRAPPERS, verifyHandover, type OwnershipMap } from '../src/db/index';
 import { addSnapshotWorld, answerCounts, checkFoundationIdentity, answerKind, checkSnapshotCoverage, FOUNDATION_PROBES, snapshot, snapshotCoverage, snapshotDiff, substanceFailures, type Probe } from '../src/checks/index';
 
 type Expect = (label: string, pass: boolean) => void;
@@ -161,7 +161,7 @@ export async function snapshotRehearsal(db: pg.Client, expect: Expect, definersA
     const probes: Probe[] = kinds.flatMap(([label, sub]) => ['foundation.current_email()', 'public.current_email()', 'foundation.is_member()'].map((f): Probe => ({
       name: `${f}, ${label}`, visitor: 'server',
       // The public wrapper is asked as a signed-in visitor; the foundation's own schema as the guest list's owner.
-      sql: [`select set_config('request.jwt.claims', '${sub ? JSON.stringify({ sub, email: PEOPLE.owner }) : ''}', true)`,
+      sql: [`select set_config('request.jwt.claims', '${sub ? JSON.stringify(claimsFor(sub, PEOPLE.owner)) : ''}', true)`,
         f.startsWith('foundation.') ? 'set local role {tableOwner}' : 'set local role authenticated', `select ${f} as r`],
     })));
     const before = await snapshot(db, probes, PEOPLE);

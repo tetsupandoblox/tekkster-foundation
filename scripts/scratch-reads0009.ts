@@ -5,7 +5,7 @@
 // Made-up people only (Jane Doe, John Smith, Joan Anderson), with .invalid addresses built at run time.
 // SUNSET(leaving-supabase): visitors are Supabase's anon and authenticated roles, signed in through request.jwt.claims (register entry 6).
 import type pg from 'pg';
-import { addMadeUpSignIn, describeDbError, DOORWAYS_0009, handoverSql, OWNERS, OWNERSHIP, PUBLIC_WRAPPERS } from '../src/db/index';
+import { addMadeUpSignIn, claimsFor, describeDbError, DOORWAYS_0009, handoverSql, OWNERS, OWNERSHIP, PUBLIC_WRAPPERS } from '../src/db/index';
 
 type Expect = (label: string, pass: boolean) => void;
 type Who = { label: string; sub: string | null; email: string | null };
@@ -52,7 +52,7 @@ export async function reads0009(db: pg.Client, expect: Expect, ctx: { ownerSub: 
     const ask = async (who: Who, sql: string, params: unknown[] = [], role: 'authenticated' | 'anon' = 'authenticated'): Promise<Answer> => {
       await db.query('savepoint ask');
       try {
-        await db.query("select set_config('request.jwt.claims', $1, true)", [who.sub ? JSON.stringify({ sub: who.sub, email: who.email }) : '']);
+        await db.query("select set_config('request.jwt.claims', $1, true)", [who.sub ? JSON.stringify(claimsFor(who.sub, who.email!)) : '']);
         await db.query(`set local role ${role}`);
         return { rows: (await db.query(sql, params)).rows };
       } catch (e) { return { code: (e as { code?: string }).code ?? 'none', message: (e as Error).message }; }
@@ -65,7 +65,7 @@ export async function reads0009(db: pg.Client, expect: Expect, ctx: { ownerSub: 
     };
     // A change through the one change path, kept.
     const change = async (who: Who, kind: string, app: string | null, detail: unknown) => {
-      await db.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify({ sub: who.sub, email: who.email })]);
+      await db.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify(claimsFor(who.sub!, who.email!))]);
       await db.query('set local role authenticated');
       try { return String((await one('select public.request_change($1, $2, $3::jsonb) as id', [kind, app, JSON.stringify(detail)])).id); }
       finally { await db.query('reset role'); await db.query("select set_config('request.jwt.claims', '', true)"); }
@@ -156,7 +156,7 @@ export async function reads0009(db: pg.Client, expect: Expect, ctx: { ownerSub: 
     // ── may_see_member, asked directly (final review, Task 4 minor): it is the email gate, and C1 leans on the same idea ───
     // Asked as master with the visitor's claims set, since nobody may call it but the foundation's own functions.
     const sees = async (who: Who, member: string | null) => {
-      await db.query("select set_config('request.jwt.claims', $1, true)", [who.sub ? JSON.stringify({ sub: who.sub, email: who.email }) : '']);
+      await db.query("select set_config('request.jwt.claims', $1, true)", [who.sub ? JSON.stringify(claimsFor(who.sub, who.email!)) : '']);
       try { return (await one('select foundation.may_see_member($1::uuid) as s', [member])).s; }
       finally { await db.query("select set_config('request.jwt.claims', '', true)"); }
     };

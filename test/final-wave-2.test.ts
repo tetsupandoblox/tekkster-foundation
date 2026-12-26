@@ -199,7 +199,7 @@ test('N1: each probe is two round trips: everything up to its answer in one, its
   const batches = s.sent.filter((q) => /^savepoint snapshot_probe\n;/.test(q));
   const backs = s.sent.filter((q) => q === 'rollback to savepoint snapshot_probe; release savepoint snapshot_probe');
   assert.equal(batches.length, 2); assert.equal(backs.length, 2);
-  assert.match(batches[0], /^savepoint snapshot_probe\n;\nselect set_config\('request\.jwt\.claims', '\{"sub":"[^']+","email":"m@t\.example\.com","role":"authenticated"\}', true\)\n;\nset local role authenticated\n;\nset local role postgres\n;\nselect 1 as r$/);
+  assert.match(batches[0], /^savepoint snapshot_probe\n;\nselect set_config\('request\.jwt\.claims', '\{"sub":"[^']+","email":"m@t\.example\.com","role":"authenticated","amr":\[\{"method":"oauth","timestamp":1\}\]\}', true\)\n;\nset local role authenticated\n;\nset local role postgres\n;\nselect 1 as r$/);
   // a refused probe is still answered by its code, and still rolled back
   const f = snapDb(/select 2/);
   const refused = await snapshot(f.db, probes, PEOPLE);

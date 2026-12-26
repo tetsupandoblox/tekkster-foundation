@@ -6,7 +6,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type pg from 'pg';
-import { addMadeUpSignIn, describeDbError, FOUNDATION_DIR } from '../src/db/index';
+import { addMadeUpSignIn, claimsFor, describeDbError, FOUNDATION_DIR } from '../src/db/index';
 import { ADDRESS_CASES } from '../ostiarch/lib/address-cases';
 
 type Expect = (label: string, pass: boolean) => void;
@@ -77,7 +77,7 @@ export async function addresses0010(db: pg.Client, expect: Expect, ctx: { ownerS
     const act = async (who: Who, kind: string, app: string | null, detail: unknown): Promise<Reply> => {
       await db.query('savepoint act');
       try {
-        await db.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify({ sub: who.sub, email: who.email })]);
+        await db.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify(claimsFor(who.sub, who.email))]);
         await db.query('set local role authenticated');
         const id = (await one('select public.request_change($1, $2, $3::jsonb) as id', [kind, app, JSON.stringify(detail)])).id as string;
         await db.query('reset role');
@@ -225,7 +225,7 @@ export async function addresses0010(db: pg.Client, expect: Expect, ctx: { ownerS
     await db.query('savepoint account');
     let mine: { id: string; role: string | null; role_label: string | null }[] = [];
     try {
-      await db.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify({ sub: jane.sub, email: jane.email })]);
+      await db.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify(claimsFor(jane.sub, jane.email))]);
       await db.query('set local role authenticated');
       mine = ((await one('select public.my_account() as a')).a as { apps: typeof mine }).apps;
     } finally { await db.query('rollback to savepoint account'); }

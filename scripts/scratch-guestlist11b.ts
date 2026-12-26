@@ -4,14 +4,14 @@
 // members_insert, members_update, members_delete, each "public.can_administer()"). After 0007, can_administer() is true for a
 // foundation Admin, who could then add a guest, change any guest's email or name, or delete a guest outright: no
 // request_change, no log line. A fresh scratch database has none of that, so this block puts the leftovers back first
-// (as they were live before phase 1), then applies 0007-0012 over them, and proves the side door is shut while the real doors still work.
+// (as they were live before phase 1), then applies 0007-0014 over them, and proves the side door is shut while the real doors still work.
 // Since 0.8.2 it also puts back the server's four rights on the table (VehicleComparo's 0004 gave them, live), and proves 0012
 // takes every right on the guest list from the server.
 // Run from scripts/test-scratch.ts on 0001-0006, inside the suite's one transaction; everything here is rolled back in its
 // own savepoint before it returns. Made-up people only, with .invalid addresses built at run time.
 // SUNSET(leaving-supabase): visitors are Supabase's authenticated role, signed in through request.jwt.claims (register entry 6).
 import type pg from 'pg';
-import { addMadeUpSignIn, applyFoundationMigrations, describeDbError } from '../src/db/index';
+import { addMadeUpSignIn, applyFoundationMigrations, claimsFor, describeDbError } from '../src/db/index';
 import { checkFoundationIdentity } from '../src/checks/index';
 
 type Expect = (label: string, pass: boolean) => void;
@@ -130,8 +130,9 @@ export async function guestList11b(db: pg.Client, expect: Expect, ctx: { ownerSu
     await db.query('grant select (email), update (name) on foundation.members to service_role');
     const applied = await applyFoundationMigrations(db, { version: ctx.version, mode: 'caller' });
     // Since foundation 0.7.1 the run applies 0010 too (app addresses), and since 0.8.1 0011 (requests, leaving one app):
-    // neither changes anything this block looks at. Since 0.8.2, 0012, which takes the server's rights on the guest list.
-    E(`0007 to 0012 apply over them (${applied.applied.join(', ') || 'none'})`, applied.applied.length === 6 && applied.applied.at(-1) === '0012_close_the_doors.sql');
+    // neither changes anything this block looks at. Since 0.8.2, 0012, which takes the server's rights on the guest list. Since 0.9.0,
+    // 0014 (the sign-up hook), which this block doesn't look at.
+    E(`0007 to 0014 apply over them (${applied.applied.join(', ') || 'none'})`, applied.applied.length === 7 && applied.applied.at(-1) === '0014_new_accounts_from_google.sql');
 
     // ── The people ──────────────────────────────────────────────────────────────────────────────────────────────
     const owner: Who = { label: 'the owner', sub: ctx.ownerSub, email: ctx.ownerEmail };
@@ -145,7 +146,7 @@ export async function guestList11b(db: pg.Client, expect: Expect, ctx: { ownerSu
     const as = async (who: Who, sql: string, params: unknown[] = [], role = 'authenticated'): Promise<Outcome> => {
       await db.query('savepoint as_visitor');
       try {
-        await db.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify({ sub: who.sub, email: who.email })]);
+        await db.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify(claimsFor(who.sub, who.email))]);
         await db.query(`set local role ${role}`);
         return { rows: (await db.query(sql, params)).rowCount ?? 0 };
       } catch (e) { return { code: (e as { code?: string }).code ?? 'none', message: (e as Error).message }; }
@@ -155,7 +156,7 @@ export async function guestList11b(db: pg.Client, expect: Expect, ctx: { ownerSu
     const change = async (who: Who, kind: string, app: string | null, detail: unknown) => {
       await db.query('savepoint chg');
       try {
-        await db.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify({ sub: who.sub, email: who.email })]);
+        await db.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify(claimsFor(who.sub, who.email))]);
         await db.query('set local role authenticated');
         const id = (await one('select public.request_change($1, $2, $3::jsonb) as id', [kind, app, JSON.stringify(detail)])).id as string;
         await db.query('release savepoint chg');
@@ -191,7 +192,7 @@ export async function guestList11b(db: pg.Client, expect: Expect, ctx: { ownerSu
     const ctlAsJoan = await (async () => {
       await db.query('savepoint ctl');
       try {
-        await db.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify({ sub: joan.sub, email: joan.email })]);
+        await db.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify(claimsFor(joan.sub, joan.email))]);
         return await one(`select public.can_administer() as adm, foundation.can('foundation', 'manage_people') as mp, foundation.can('foundation', 'manage_guest_list') as mgl`);
       } finally { await db.query('rollback to savepoint ctl'); await db.query("select set_config('request.jwt.claims', '', true)"); }
     })();

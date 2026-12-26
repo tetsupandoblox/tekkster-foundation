@@ -2,7 +2,7 @@
 // Supabase project takes (spec §6.3 rule 6). Everything happens in ONE transaction that is always rolled
 // back, so the scratch database is left exactly as it was. Run: npm run test:scratch
 import { readFileSync } from 'node:fs';
-import { addMadeUpSignIn, applyFoundationMigrations, DOORWAYS_0007, DOORWAYS_0008, DOORWAYS_0009, DOORWAYS_0011, handoverSql, loadOwnership, onSupabaseProblem, openScratch, OWNERS, OWNERSHIP, PUBLIC_WRAPPERS, setupSql, undoSql } from '../src/db/index';
+import { addMadeUpSignIn, applyFoundationMigrations, claimsFor, DOORWAYS_0007, DOORWAYS_0008, DOORWAYS_0009, DOORWAYS_0011, handoverSql, loadOwnership, onSupabaseProblem, openScratch, OWNERS, OWNERSHIP, PUBLIC_WRAPPERS, setupSql, undoSql } from '../src/db/index';
 import { checkMigrationSafety } from '../src/checks/migration-safety';
 import { rolesRehearsal } from './scratch-roles';
 import { coverageAt0006, snapshotRehearsal } from './scratch-snapshot';
@@ -15,6 +15,7 @@ import { closing } from './scratch-closing';
 import { changeLockWaitsOnScratch, security0012 } from './scratch-security0012';
 import { guestList11b } from './scratch-guestlist11b';
 import { phase1Rehearsal } from './scratch-phase1';
+import { signInRule, signInSetup } from './scratch-sign-in';
 import { declareViaRunner } from './scratch-declaration';
 import { integrity } from './scratch-integrity';
 import { defaultsInForce, supabaseDefaultsSql } from './scratch-defaults';
@@ -120,13 +121,13 @@ async function main() {
         await db.query('savepoint v');
         try {
           await db.query('set local role authenticated');
-          await db.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify({ sub, email })]);
+          await db.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify(claimsFor(sub, email))]);
           return (await db.query(sql, params)).rows;
         } finally { await db.query('rollback to savepoint v'); }
       };
       const inView = Number((await db.query('select count(*) as n from public.members where id = $1', [before])).rows[0].n);
       const inDir = (await asVisitor(userId, OWNER, 'select id from public.member_directory()')).some((r) => r.id === before);
-      const hook = (await db.query('select public.hook_before_user_created($1::jsonb) as v', [JSON.stringify({ user: { email: LEAVER } })])).rows[0].v;
+      const hook = (await db.query('select public.hook_before_user_created($1::jsonb) as v', [JSON.stringify({ user: { email: LEAVER, app_metadata: { provider: 'google' } } })])).rows[0].v;
       expect('a former guest is gone from public.members, the directory and the bouncer', inView === 0 && !inDir && hook?.error?.http_code === 403);
       const signIns = Number((await db.query('select (select count(*) from auth.users where id = $1) + (select count(*) from auth.identities where user_id = $1) as n', [leaverUser])).rows[0].n);
       expect('leaving deletes their sign-in record (auth.users and auth.identities)', signIns === 0);
@@ -208,6 +209,9 @@ async function main() {
     await db.query('rollback to savepoint no_chokepoints');
     expect(`0006 refuses to start before db:roles has made the chokepoints (${refusal0006.slice(0, 90) || 'NOT refused'})`,
       /^0006_/.test(refusal0006) && /run db:roles first/.test(refusal0006));
+    // ── signInSetup: db:roles setup compares the live sign-in functions before it writes (foundation 0.9.0) ────────────
+    // In scripts/scratch-sign-in.ts. Everything it does is rolled back inside it.
+    await signInSetup(db, expect, { version: VERSION });
     try {
       for (const s of setupSql()) await db.query(s);
       const six = await applyFoundationMigrations(db, { version: VERSION, mode: 'caller', upTo: '0006_signin_chokepoints_and_bridges.sql' });
@@ -258,17 +262,19 @@ async function main() {
     } catch (e) {
       expect(`0006's route and bridges (${(e as Error).message})`, false);
     }
-    // "Who am I" gives exactly what 0001's body gave, for every kind of visitor: 0001's query, run here verbatim,
-    // is the reference.
+    // For a session that began with a provider sign-in, on an account whose Google sign-ins carry one address, "who am I"
+    // gives what 0001's body gave: 0001's query, run here verbatim, is the reference. An account with a Google and a
+    // Microsoft sign-in is recognised by the Google one. (Every other session and account: scripts/scratch-sign-in.ts.)
     await db.query('savepoint whoami');
     try {
       // SUNSET(leaving-supabase): the old function body reads auth.identities and auth.uid() (register entry 5), and visitors are signed in through request.jwt.claims (entry 6).
       const OLD_BODY = `select lower(trim(i.identity_data ->> 'email')) as e from auth.identities i
         where i.user_id = auth.uid() and i.provider in ('google', 'azure') and coalesce((i.identity_data ->> 'email_verified')::boolean, false)
         order by i.created_at, i.id limit 1`;
+      // A minute newer than the account's first sign-in: now() is one instant in a transaction, and 0001's query takes the oldest.
       const login = (user: string, provider: string, email: string, verified: boolean) => db.query(
         `insert into auth.identities (provider_id, user_id, identity_data, provider, last_sign_in_at, created_at, updated_at)
-         values ($1, $2, $3, $4, now(), now(), now())`,
+         values ($1, $2, $3, $4, now(), now() + interval '1 minute', now())`,
         [`made-up-${provider}-${verified}-${user}`, user, JSON.stringify({ sub: `made-up-${user}`, email, email_verified: verified }), provider]);
       const unverified = await addMadeUpSignIn(db, 'whoami-unverified@scratch-test.example.com');
       await db.query('update auth.identities set identity_data = identity_data || \'{"email_verified": false}\' where user_id = $1', [unverified]);
@@ -277,8 +283,8 @@ async function main() {
       const linked = await addMadeUpSignIn(db, ' WhoAmI-Linked@scratch-test.example.com');
       await login(linked, 'azure', 'whoami-second@scratch-test.example.com', true);
       const visitors: [string, string | null][] = [
-        ['the owner', userId], ['an unverified login', unverified], ['a provider other than Google or Microsoft', github],
-        ['an account with two logins (spacing and capitals in the address)', linked], ['a sign-in with no account', '00000000-0000-4000-8000-0000000000aa'],
+        ['the owner', userId], ['an unverified Google sign-in', unverified], ['a provider other than Google or Microsoft', github],
+        ['an account with a Google and a Microsoft sign-in, by the Google one (spacing and capitals in the address)', linked], ['a sign-in with no account', '00000000-0000-4000-8000-0000000000aa'],
         ['no sign-in at all', null],
       ];
       const same: string[] = [], differ: string[] = [];
@@ -286,7 +292,7 @@ async function main() {
       for (const [label, sub] of visitors) {
         await db.query('savepoint v');
         try {
-          await db.query("select set_config('request.jwt.claims', $1, true)", [sub ? JSON.stringify({ sub, email: OWNER }) : '']);
+          await db.query("select set_config('request.jwt.claims', $1, true)", [sub ? JSON.stringify(claimsFor(sub, OWNER)) : '']);
           const want = ((await db.query(OLD_BODY)).rows[0]?.e ?? null) as string | null;
           // foundation.current_email() is the server's (no visitor may call it); visitors call the public wrapper.
           const e = (await db.query('select foundation.current_email() as e')).rows[0].e;
@@ -296,10 +302,10 @@ async function main() {
           (got.e === want && got.p === want ? same : differ).push(`${label}: ${want ?? 'nobody'}${got.e === want ? '' : ` → ${got.e}`}`);
         } finally { await db.query('rollback to savepoint v'); }
       }
-      expect(`"who am I" answers exactly as before for every kind of visitor (${same.length}/${visitors.length} the same, ${answered} with an address${differ.length ? `; different: ${differ.join('; ')}` : ''})`,
+      expect(`"who am I", for a session that began with a provider sign-in and at most one Google address, answers as 0001 did (${same.length}/${visitors.length} the same, ${answered} with an address${differ.length ? `; different: ${differ.join('; ')}` : ''})`,
         differ.length === 0 && same.length === visitors.length && answered >= 2);
     } catch (e) {
-      expect(`"who am I" answers exactly as before (${(e as Error).message})`, false);
+      expect(`"who am I" answers as 0001 did (${(e as Error).message})`, false);
     } finally { await db.query('rollback to savepoint whoami'); }
     // forget_sign_in_records never trusts its caller (design §5.7): run as foundation_owner, the only role that may.
     await db.query('savepoint forget');
@@ -350,7 +356,7 @@ async function main() {
       let me = '';
       try {
         await db.query('set local role authenticated');
-        await db.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify({ sub: userId, email: OWNER })]);
+        await db.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify(claimsFor(userId, OWNER))]);
         me = (await db.query('select public.current_email() as e')).rows[0].e ?? '';
       } finally { await db.query('rollback to savepoint v'); }
       const LEAVER = 'handed-leaver@scratch-test.example.com';
@@ -421,7 +427,7 @@ async function main() {
         await db.query('savepoint v');
         try {
           await db.query('set local role authenticated');
-          await db.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify({ sub, email })]);
+          await db.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify(claimsFor(sub, email))]);
           return (await db.query(sql)).rows;
         } finally { await db.query('rollback to savepoint v'); }
       };
@@ -447,7 +453,7 @@ async function main() {
       const ownerId = (await db.query('select id from foundation.members where email = $1', [OWNER])).rows[0].id as string;
       const plainId = (await db.query('select id from foundation.members where email = $1', [PLAIN])).rows[0].id as string;
       const byScript = (await db.query(`insert into public.members (email, name, added_by_member) values ('inv6@scratch-test.example.com', 'x', $1) returning added_by_member`, [ownerId])).rows[0].added_by_member;
-      await db.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify({ sub: userId, email: OWNER })]);
+      await db.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify(claimsFor(userId, OWNER))]);
       const bySignedIn = (await db.query(`insert into public.members (email, name, added_by_member) values ('inv7@scratch-test.example.com', 'x', $1) returning added_by_member`, [plainId])).rows[0].added_by_member;
       await db.query("select set_config('request.jwt.claims', '', true)");
       expect('who invited whom is a member ID: a script\'s is kept as sent, a signed-in guest is always recorded as themselves', byScript === ownerId && bySignedIn === ownerId);
@@ -551,7 +557,7 @@ async function main() {
       let read = '';
       try {
         await db.query('set local role authenticated');
-        await db.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify({ sub: adminUser, email: ADMIN })]);
+        await db.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify(claimsFor(adminUser, ADMIN))]);
         await db.query('select gamer_name from foundation.member_gamer_names');
         read = 'READ';
       } catch (e) { read = (e as Error).message; } finally { await db.query('rollback to savepoint v'); }
@@ -597,7 +603,7 @@ async function main() {
       const ask = async (who: Who, role: 'authenticated' | 'anon' | null, sql: string, params: unknown[] = []): Promise<Answer> => {
         await db.query('savepoint ask');
         try {
-          await db.query("select set_config('request.jwt.claims', $1, true)", [who.sub ? JSON.stringify({ sub: who.sub, email: who.email }) : '']);
+          await db.query("select set_config('request.jwt.claims', $1, true)", [who.sub ? JSON.stringify(claimsFor(who.sub, who.email)) : '']);
           if (role) await db.query(`set local role ${role}`);
           return { rows: (await db.query(sql, params)).rows };
         } catch (e) { return { code: (e as { code?: string }).code ?? 'none', message: (e as Error).message }; }
@@ -911,19 +917,19 @@ async function main() {
     } finally { await db.query('rollback to savepoint access0007'); }
     // ── guestlist11b: the guest list changes only through the change path (Ostiarch phase 1, Task 11b) ────────────────
     // In scripts/scratch-guestlist11b.ts: the adopted live table's leftovers (VehicleComparo's three write rules and Supabase's
-    // rights for signed-in people) are put back, 0007-0012 applied over them, and everything is rolled back inside it before
-    // 0007-0012 are applied again just below.
+    // rights for signed-in people) are put back, 0007-0014 applied over them, and everything is rolled back inside it before
+    // 0007-0014 are applied again just below.
     await guestList11b(db, expect, { ownerSub: userId, ownerEmail: OWNER, version: VERSION });
     // ── phase1Rehearsal: the whole of phase 1 in live's order, with stand-ins for the apps (Ostiarch phase 1, Task 13) ─────────
     // In scripts/scratch-phase1.ts: live before phase 1 (0001-0006, the handover with its own check, the fingerprints), then P2 (0007-0009 as
-    // foundation_deploy), P3 (each app's declaration as its deploy login), 0.7.1's step (0010), 0.8.1's (0011) and 0.8.2's (0012), each as foundation_deploy,
+    // foundation_deploy), P3 (each app's declaration as its deploy login), 0.7.1's step (0010), 0.8.1's (0011), 0.8.2's (0012) and 0.9.0's (0014), each as foundation_deploy,
     // then the checks. Rolled back inside it; step timings printed.
     await phase1Rehearsal(db, expect, { ownerSub: userId, ownerEmail: OWNER, version: VERSION });
     try {
       const rest = await applyFoundationMigrations(db, { version: VERSION, mode: 'caller' });
-      expect(`0007 to 0012 applied for the checks below (${rest.applied.join(', ') || 'none'})`, rest.applied.join(',') === `${FILE_0007},0008_change_path_and_log.sql,0009_ostiarch_reads.sql,0010_app_addresses.sql,0011_leave_and_requests.sql,0012_close_the_doors.sql`);
+      expect(`0007 to 0014 applied for the checks below (${rest.applied.join(', ') || 'none'})`, rest.applied.join(',') === `${FILE_0007},0008_change_path_and_log.sql,0009_ostiarch_reads.sql,0010_app_addresses.sql,0011_leave_and_requests.sql,0012_close_the_doors.sql,0014_new_accounts_from_google.sql`);
     } catch (e) {
-      expect(`0007 to 0012 applied for the checks below (${(e as Error).message})`, false);
+      expect(`0007 to 0014 applied for the checks below (${(e as Error).message})`, false);
     }
 
     // ── The app list is read from foundation.apps (Ostiarch phase 1, Task 4) ────────────────────────────────────────
@@ -968,6 +974,10 @@ async function main() {
     // ── closing: two rights taken back right before 0012 on live (foundation 0.8.2) ──────────────────────────────────
     // In scripts/scratch-closing.ts. Everything it does is rolled back inside it.
     await closing(db, expect, { ownerSub: userId, ownerEmail: OWNER });
+
+    // ── signInRule: who is recognised, who may open an account, and forgetting a leaver's sign-in records (foundation 0.9.0) ─────────────────
+    // In scripts/scratch-sign-in.ts. Everything it does is rolled back inside it.
+    await signInRule(db, expect, { ownerSub: userId, ownerEmail: OWNER, version: VERSION });
 
     // ── declareViaRunner: access.ts, sent by the shared runner (Ostiarch phase 1, Task 5) ──────────────────────────
     // In scripts/scratch-declaration.ts, with the Supabase-style defaults still in force. Everything it does is rolled back inside it.

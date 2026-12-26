@@ -242,10 +242,15 @@ The "foundation installed" lines are green (the pin, the installed copy and the 
 cd ~/tetsuapps/MapsInteractiveFun && npm run db:roles -- setup
 ```
 
-**Which folder, and when:** Palimpath's, once it is on `#v0.8.2` (step F of "Foundation 0.8.2: going live"). Before that, no app's usual folder is on it: don't run setup, and ask Boswell. (In December 2026 it ran from VehicleComparo's folder, which stays on an older version.)
+**Which folder, and when:** only Palimpath's, `~/tetsuapps/MapsInteractiveFun`, once it is on `#v0.9.0` (step L8 of "Foundation 0.9.0: going live"). Never from `MapsInteractiveFun-list`, `MapsInteractiveFun-converter`, `VehicleComparo` or `VehicleComparo-r2`. They hold older versions, without the stop described below. Until Palimpath's folder is on `#v0.9.0`, don't run setup, and ask Boswell. (In December 2026 it ran from VehicleComparo's folder.)
 
 *What this does:* creates the six roles, the two sign-in chokepoints, the ledgers' new fingerprint columns, and each owner's "new functions start locked" defaults. Nothing changes hands yet, and nothing uses the chokepoints yet. Running it twice changes nothing.
-*Since 0.8.2:* run setup only from a folder on `#v0.8.2` or newer. An older copy gives VehicleComparo's owner role its right in `public` back. If you did run an older one, do step C2 of "Foundation 0.8.2: going live" again.
+*Since 0.9.0:* run setup only from a folder on `#v0.9.0` or newer.
+- **It compares first.** If a live sign-in function differs from this folder's, setup stops with `setup stopped, nothing written: …`, and names the function. Then stop too, and tell Boswell. `--change-sign-in-rule` is only for a day when changing the sign-in rule is the step.
+- **Nobody else changes the two sign-in functions while setup runs.** It compares them once, at the start.
+- **It gives the two functions' rights back without stopping.** So if a right on one of them was taken away in an emergency, setup brings it back. Tell Boswell before you run it.
+- **An older copy has no stop.** It puts its own sign-in functions on live without a word. One older than 0.8.2 also gives VehicleComparo's owner role its right in `public` back. If you did run an older one, tell Boswell at once: the sign-in rule goes back on (step L1 of "Foundation 0.9.0: going live"), and after one older than 0.8.2, step C2 of "Foundation 0.8.2: going live" is done again.
+
 *What to look for:* type `go` when asked, then `✅ setup: <n> statement(s), committed.`
 *Undo:* nothing depends on these yet, so leaving them in place is harmless. There is no one-line undo; ask Boswell to write and rehearse a drop script if you ever need one.
 
@@ -308,10 +313,10 @@ cd ~/tetsuapps/VehicleComparo && npm run db:roles -- handover . ../MapsInteracti
 cd ~/tetsuapps/MapsInteractiveFun && npm run db:roles -- undo
 ```
 
-**Which folder, and when:** Palimpath's, once it is on `#v0.8.2` (step F of "Foundation 0.8.2: going live"). An older copy doesn't know the newer tables and functions, so it would hand back only a part. Before step F, stop and ask Boswell.
+**Which folder, and when:** only Palimpath's, `~/tetsuapps/MapsInteractiveFun`, once it is on `#v0.9.0` (step L8 of "Foundation 0.9.0: going live"). Never from `MapsInteractiveFun-list`, `MapsInteractiveFun-converter`, `VehicleComparo` or `VehicleComparo-r2`. They hold older versions. One that doesn't know the newer tables and functions would hand back only a part. Until Palimpath's folder is on `#v0.9.0`, stop and ask Boswell.
 
 *What the undo does:* hands everything back to master. It was rehearsed on scratch.
-*Since 0.8.2:* before a second handover, run L1's setup command again, from Palimpath's folder. Then ask Boswell for the handover command: the one above starts in an older folder. A handover needs VehicleComparo's owner role to hold its right in `public`, and step C2 of "Foundation 0.8.2: going live" took it back. Setup gives it back only while that role owns nothing there. After the handover, do C2 again. Run setup only from a folder on `#v0.8.2` or newer: an older copy gives that right back every time.
+*Since 0.8.2:* before a second handover, run L1's setup command again, from Palimpath's folder. Then ask Boswell for the handover command: the one above starts in an older folder. A handover needs VehicleComparo's owner role to hold its right in `public`, and step C2 of "Foundation 0.8.2: going live" took it back. Setup gives it back only while that role owns nothing there. After the handover, do C2 again. Run setup only from a folder on `#v0.9.0` or newer, as L1 says.
 
 **What changes for you after L3.** Master no longer owns the guest list or VehicleComparo's tables.
 - **Adding or editing rows** (`npm run seed:admin`, or the Supabase dashboard's table editor) is expected to keep working. Read from live on 10 Dec 2026: master does not hold Supabase's "write everything" role (`pg_write_all_data`), but it inherits the server role (`service_role`), which may add, change and delete rows in the guest list and in all 12 VehicleComparo tables, and master skips row rules. Tried on scratch after a handover (VehicleComparo's rehearsal, 10 Dec 2026): `seed:admin`'s own statement confirmed the owner, and a guest row was added, changed and removed, all as master.
@@ -1761,6 +1766,541 @@ from ops.keepalive_receipt;
 *From then on:* if Palimpath's preflight has a line about the keep-awake job, that line watches it. If it doesn't have one yet, nothing watches the job by itself: repeat this look every few days until it does.
 *Undo:* none needed.
 
+## Foundation 0.9.0: going live
+
+Written on 25 December 2026, before the live steps. Each step marked **with your go** waits for it, and one go covers one step. Release day is a sitting: Boswell narrates each step before you run it.
+
+**What this is:** a release of the shared sign-in. It makes five things true:
+1. **A guest is recognised when this session began with a provider sign-in.** Today that is Google.
+2. **All the Google sign-ins on an account carry one address,** and Google has verified it on at least one of them.
+3. **A new account comes from a Google sign-in whose address is on the guest list** (migration 0014).
+4. **A leaver's sign-in records are deleted in the same transaction as the leaving,** and at no other moment.
+5. **`db:roles setup` leaves the live sign-in functions as they are,** unless you tell it to change them.
+
+Guests should notice nothing.
+
+**Words used here:**
+- **The session rule:** the function `foundation_signin.my_verified_email()`. Every "who am I" in every app goes through it.
+- **The hook:** the function `foundation.hook_before_user_created`. Supabase asks it before it makes a new account.
+- **An undo:** a block to paste that puts one function back as 0.8.2 had it.
+
+**Pick a quiet day, with more than an hour free.** One step waits an hour for a session to be renewed.
+
+**Read it on this laptop:** `~/tetsuapps/tekkster-foundation-0.9.0/docs/database.md`. It isn't on GitHub until step L7. After L7: the same page in `~/tetsuapps/tekkster-foundation`, and on GitHub.
+
+⛔ **From L1 until L8 is done, nobody runs `db:roles setup`,** from any folder. The app folders still hold 0.8.2, and its setup would put 0.8.2's rule back without a word. Tell whoever works on the separation of the databases. Nobody runs Palimpath's preflight in that time either, until L8 says so. It is red then, because its older made-up visitors don't say how they signed in. The preflight in `MapsInteractiveFun-list` and `MapsInteractiveFun-converter` is red after L1 too, and isn't run, until they take in Palimpath's `main` after L8. VehicleComparo's preflight isn't run on live either, and L8 doesn't change that: its folder stays on an older version.
+
+**The order at a glance:**
+
+| Step | What happens | Where |
+|---|---|---|
+| Before | Look, rehearse, and check the release | the Supabase dashboard, the 0.9.0 worktree, Palimpath's folder |
+| L0 | Get ready. Nothing changes | the browser, the Supabase SQL editor |
+| L1 | ⚠️ The session rule goes on | the Supabase SQL editor |
+| L2 | At once: the session you already have still works. **Never stop between L1 and L3** | the browser |
+| L3 | A fresh sign-in works, in all three apps | the browser |
+| L4 | ⚠️ Merge on the laptop, then apply 0014 | the foundation's main folder, `~/tetsuapps/VehicleComparo` |
+| L5 | Put VehicleComparo's folder back | `~/tetsuapps/VehicleComparo` |
+| L6 | More than an hour after L1: a renewed session still works | the browser |
+| L7 | ⚠️ Publish. **Can't be taken back** | the foundation's main folder |
+| L8 | ⚠️ Palimpath's pin, then its preflight, all green | `~/tetsuapps/MapsInteractiveFun` |
+
+(The "L1" to "L4" of "Migration safety (0.6.0)" and of "Foundation 0.8.2: going live" are other steps.)
+
+**Why this order:** the rule goes on first, then the release. The pins come last, so no app folder has the new setup before the rule is on.
+
+**Which Supabase project.** The dashboard holds several. **Before you paste anything, check the project's name at the top of the page.** At the top it must say `vehiclecomparo`: it still carries that app's name, but all apps sign in with it. Not `tekkster-scratch`, and no other project. Each new window needs this check.
+
+### If people are locked out: the way back
+
+**How you can tell.** You are signed in, but the page says **"Not on the guest list"**, and the line **"You signed in as …" is missing**. That is the session rule not recognising you. (If that line is there, it is something else: the address isn't on the list.)
+
+**One guest, or everybody?** Can you get in yourself, and is only one guest out? Then don't run undo A. Run look 2, and tell Boswell. Undo A is for when you, or several people, are out.
+
+**You need none of our apps for this.** The Supabase dashboard has its own sign-in. **If you, or several people, are out: undo first, ask why afterwards.**
+
+**The way back from each step:**
+
+| After | Way back |
+|---|---|
+| L0 | None needed. Nothing changed |
+| L1, L2, L3 | Undo A. Then stop: don't start L4, and don't merge. Before you try again on another day, run undo C as well. Then L0's look says `true` three times again |
+| L4, L5, L6 | Undo A if you, or several people, are locked out. Undo B if only a new guest is refused. Then don't do L7 or L8. `main` stays unpushed until you and Boswell decide. The recorded version stays 0.9.0, and that harms nothing |
+| L7 | Undo A or undo B, as above: they work the same. If only Ostiarch's new build is wrong, press "Promote" on the previous deployment in Vercel. What is published can't be taken back: a fix is a new version |
+| L8, and any day after | Can you get in yourself, and is only one guest out? Then don't run undo A. Run look 2, and tell Boswell. Undo A is for when you, or several people, are out. If only a new guest is refused: undo B. If only Palimpath's checks are wrong: Palimpath's session takes back the merge and the pin together. The site isn't affected; its preflight is then red against the new rule, and nobody runs setup until 0.9.0 is back |
+
+#### Undo A: the session rule
+
+*When:* you, or several people, are locked out. Not for one guest alone. Paste this into the Supabase SQL editor, in place of what is there, and run it. It works at once, in every app.
+
+```sql
+-- Foundation 0.9.0, undo A: the session rule goes back to 0.8.2's. This changes the database.
+begin;
+create or replace function foundation_signin.my_verified_email()
+returns text language sql stable security definer set search_path = '' as $$
+  select lower(trim(i.identity_data ->> 'email'))
+  from auth.identities i
+  where i.user_id = auth.uid()
+    and i.provider in ('google', 'azure')
+    and coalesce((i.identity_data ->> 'email_verified')::boolean, false)
+  order by i.created_at, i.id
+  limit 1
+$$;
+commit;
+select prosrc not like '%amr%' as the_old_rule_is_back from pg_proc
+where oid = 'foundation_signin.my_verified_email()'::regprocedure;
+```
+
+*What this does:* puts one function back, the session rule. Leaving and the hook stay as they are.
+*What to look for:* one row that says `true`. Then reload Ostiarch: you are in.
+*If you see an error:* check the project's name. At the top it must say `vehiclecomparo`: it still carries that app's name, but all apps sign in with it. Then run the whole block once more. Running it twice does no harm. If the error stays, copy its words to Boswell, and keep the window open.
+*If it says `true` and you are still out:* the cause is something else. Tell Boswell.
+
+#### Undo B: the hook
+
+*When:* a **new** guest, who is on the list, is refused at their first Google sign-in. Only then. Everyone who signed in before is unaffected. Paste it in place of what is there, and run it:
+
+```sql
+-- Foundation 0.9.0, undo B: the hook goes back to 0.8.2's. This changes the database.
+begin;
+set local role foundation_owner;
+create or replace function foundation.hook_before_user_created(event jsonb)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+begin
+  if exists (select 1 from foundation.members m
+             where m.email = lower(trim(event -> 'user' ->> 'email'))) then
+    return '{}'::jsonb;
+  end if;
+  return jsonb_build_object('error', jsonb_build_object(
+    'http_code', 403,
+    'message', 'This account is not on the guest list.'));
+end $$;
+commit;
+select prosrc not like '%provider%' as the_old_hook_is_back from pg_proc
+where oid = 'foundation.hook_before_user_created(jsonb)'::regprocedure;
+```
+
+*What this does:* puts one function back, the hook. The second line steps into the role that owns it, and `commit` steps out again.
+*What to look for:* one row that says `true`. Then the new guest tries again.
+*If you see an error:* nothing changed. Copy its words to Boswell.
+*Afterwards:* a new migration, with the next free number, writes down what is true. 0014 itself is never edited.
+
+#### Undo C: leaving
+
+*When:* someone tries to leave the guest list, and it fails with `that member is not a former guest`. Nobody is locked out, and that person is still a guest. It is also run after undo A, before a new try at L1. Paste it in place of what is there, and run it:
+
+```sql
+-- Foundation 0.9.0, undo C: leaving goes back to 0.8.2's. This changes the database.
+begin;
+create or replace function foundation_signin.forget_sign_in_records(member uuid, email text)
+returns void language plpgsql security definer set search_path = '' as $$
+declare
+  leaver_email constant text := lower(trim(forget_sign_in_records.email));
+begin
+  if leaver_email is null or leaver_email = '' then
+    raise exception 'forget_sign_in_records: no address given';
+  end if;
+  if not exists (select 1 from foundation.members m
+                 where m.id = forget_sign_in_records.member and m.left_at is not null) then
+    raise exception 'forget_sign_in_records: that member is not a former guest';
+  end if;
+  if exists (select 1 from foundation.members m
+             where m.email = leaver_email and m.left_at is null) then
+    raise exception 'forget_sign_in_records: that address belongs to a current guest';
+  end if;
+
+  delete from auth.users u
+  where exists (select 1 from auth.identities v
+                where v.user_id = u.id
+                  and coalesce(v.provider in ('google', 'azure')
+                               and (v.identity_data ->> 'email_verified')::boolean
+                               and lower(trim(v.identity_data ->> 'email')) = leaver_email, false))
+    and not exists (select 1 from auth.identities i
+                    where i.user_id = u.id
+                      and lower(trim(coalesce(i.identity_data ->> 'email', ''))) is distinct from leaver_email);
+  delete from auth.identities i
+  where lower(trim(i.identity_data ->> 'email')) = leaver_email
+    and exists (select 1 from auth.identities v
+                where v.user_id = i.user_id
+                  and coalesce(v.provider in ('google', 'azure')
+                               and (v.identity_data ->> 'email_verified')::boolean
+                               and lower(trim(v.identity_data ->> 'email')) = leaver_email, false));
+end $$;
+commit;
+select prosrc like '%m.left_at is not null%' as the_old_leaving_is_back from pg_proc
+where oid = 'foundation_signin.forget_sign_in_records(uuid, text)'::regprocedure;
+```
+
+*What this does:* puts one function back, the one that deletes a leaver's sign-in records. The session rule and the hook stay as they are.
+*What to look for:* one row that says `true`. Then that person tries to leave again.
+*If you see an error:* nothing changed. Copy its words to Boswell.
+*If Supabase warns about a destructive query:* that is the function's own `delete` text. Pasting it deletes nothing. Check that the first line says `undo C`, then confirm.
+*The same words about someone who left earlier are right.* They mean: this is not the moment of their leaving, so nothing is deleted. No undo is needed.
+
+#### After an undo: what is red, and what setup does
+
+**Red lines in a 0.9.0 preflight are right after an undo.** They say that the live function isn't this version's. With 0014 on:
+
+| After | These lines of the identity check are red |
+|---|---|
+| Undo A | `who am I: a member whose session didn't begin with a provider sign-in is nobody`, `who am I: a member whose session doesn't say how it began is nobody` and `the two sign-in functions are exactly this version's` |
+| Undo B | `both bouncers refuse a listed address without a Google sign-in` |
+| Undo C | `the two sign-in functions are exactly this version's` |
+
+**Between L1 and L4 these four lines say `not judged yet`.** They are green then, and that proves nothing about the new rule. They judge once 0014 is on.
+
+**What `db:roles setup` does, from a folder on 0.9.0:**
+
+| When | Setup |
+|---|---|
+| Before L1 | Stops, and names both functions |
+| After L1, and after L4 | Goes on, and leaves both as they are |
+| After undo A | Stops, and names `foundation_signin.my_verified_email` |
+| After undo B | Goes on. It never touches the hook |
+| After undo C | Stops, and names `foundation_signin.forget_sign_in_records` |
+
+When it stops, it has written nothing. Don't add `--change-sign-in-rule` after an undo: that would take the undo back.
+
+### Before the day
+
+Boswell runs these, and you say go. Nothing here changes the live database.
+
+**Both apps' button tests are green:** the one in Palimpath and the one in Palingaea that hold which sign-in buttons can appear. Each runs with its app's `npm test`.
+*If one is missing or red:* stop. L7 publishes a page that says they are there.
+
+**First, four looks.** Check the project's name first. At the top it must say `vehiclecomparo`: it still carries that app's name, but all apps sign in with it. The looks show counts, method names and times, and no name or address.
+
+**Look 1: the sessions.** Paste into the SQL editor and run:
+
+```sql
+-- Foundation 0.9.0, look 1: how sessions began. Look-only: counts, no names.
+select exists (select 1 from auth.mfa_amr_claims c
+               where c.session_id = s.id and c.authentication_method = 'oauth') as began_with_a_provider,
+       coalesce(s.refreshed_at, s.created_at at time zone 'utc')
+         > (now() at time zone 'utc') - interval '30 days' as used_in_the_last_30_days,
+       count(*) as sessions
+from auth.sessions s group by 1, 2 order by 1, 2;
+```
+
+*What this does:* counts the sessions by how they began.
+*What to look for:* no row that says `false` and then `true`.
+*If there is one:* stop. The reason must be known first.
+*If you see an error about a missing table or column:* stop, and tell Boswell. Supabase doesn't document this table.
+
+**Look 2: the accounts.** Paste into the SQL editor, in place of what is there, and run:
+
+```sql
+-- Foundation 0.9.0, look 2: how many addresses each account's Google sign-ins carry. Look-only: counts, no names.
+with a as (
+  select u.id,
+         count(i.id) as google_sign_ins,
+         count(distinct coalesce(lower(trim(i.identity_data ->> 'email')), '')) filter (where i.id is not null) as addresses,
+         coalesce(bool_or((i.identity_data ->> 'email_verified') = 'true'), false) as verified
+  from auth.users u left join auth.identities i on i.user_id = u.id and i.provider = 'google'
+  group by u.id)
+select count(*) as accounts,
+       count(*) filter (where google_sign_ins = 0) as without_google,
+       count(*) filter (where addresses > 1) as with_two_addresses,
+       count(*) filter (where google_sign_ins > 0 and not verified) as not_verified
+from a;
+```
+
+*What this does:* counts the accounts that the session rule wouldn't recognise.
+*What to look for:* the last three numbers are `0`.
+*If one isn't:* stop. Somebody may lose access. You and Boswell find out who, and not in a file.
+
+**Look 3: the dashboard.** In Supabase → Authentication, open the sign-in settings, and then Hooks.
+*What to look for:* Google is the only provider that is on. "Allow manual linking" is off. The only hook is "Before User Created": there is no "Custom Access Token" hook.
+*If one differs:* stop, and tell Boswell which.
+
+**Look 4: a real session, new and renewed.** Boswell makes a temporary page in Palimpath's folder, on this laptop only. It is never committed. In your own terminal window, without a `!`:
+
+```
+cd ~/tetsuapps/MapsInteractiveFun && npm run dev
+```
+
+Then open `http://localhost:3100/session-look` in the browser, and sign in with Google.
+*What this does:* shows how this session began, when its token (its proof of sign-in) was made, and whether the live database recognises it.
+*What to look for:* `object: oauth` or `word: oauth`, and `"recognised": true`. Write down `tokenMade`. **Reload the page more than an hour later:** `tokenMade` is a newer time, and `oauth` is still there.
+*When you have both looks:* stop `npm run dev` with Ctrl+C in its window. L0 starts it again.
+*If it shows anything else:* stop. Don't go live.
+*If Google brings you to a live site instead:* stop. The laptop's address isn't on Supabase's redirect list. Whether to add it for a day is your choice.
+
+**Then the rehearsals:**
+
+| What runs | What to look for |
+|---|---|
+| `npm test` and `npm run test:scratch`, in `~/tetsuapps/tekkster-foundation-0.9.0` | `fail 0`; `SCRATCH TESTS PASS` |
+| Palimpath's `npm test`, on its branch for 0.9.0 | `fail 1`, and it is only `VERSION is the installed foundation, which is the package.json pin …`. It turns green at L8 |
+| Palimpath's `npm run rehearse`, on the same branch | `REHEARSAL PASS` |
+| `npm run release:check`, in `~/tetsuapps/tekkster-foundation-0.9.0` | `RELEASE CHECK PASS — ready to tag v0.9.0` |
+
+**On the live day, before the release check,** Boswell sets the date of 0.9.0 in `CHANGELOG.md`, and commits it on the branch. It says `(date of the live day)` until then.
+
+The release check needs its copy of `.private-words`, as in step A of "Foundation 0.8.2: going live", with `tekkster-foundation-0.9.0` as the folder.
+
+*If anything else shows:* stop. Live is untouched.
+⛔ **Nothing is merged into `main` yet:** any push would publish it. If something else goes into `main` after these rehearsals, the branch takes it in, and they run again.
+
+### L0. Get ready
+
+Nothing changes in this step, on a first try. It has four parts. On a second try, after an undo A, the third part may ask for undo C. That one does change live. If L6 had passed already, the temporary page is gone: Boswell makes it again first.
+
+**One.** In your own terminal window, without a `!`. It keeps running until L6, where you stop it with Ctrl+C:
+
+```
+cd ~/tetsuapps/MapsInteractiveFun && npm run dev
+```
+
+Then open `http://localhost:3100/session-look` in a **normal** browser window, not a private one, and sign in.
+*What to look for:* `oauth`, and `"recognised": true`. **Write down `tokenMade`.** Leave the page open until L6.
+
+**Two.** In the same browser, open Ostiarch's **People & Roles**, signed in. Leave it open too.
+
+**Three.** Open the Supabase SQL editor in a second window. **Check the project's name.** At the top it must say `vehiclecomparo`: it still carries that app's name, but all apps sign in with it. Then paste this and run it:
+
+```sql
+-- Foundation 0.9.0, step L0: what is live now. Look-only.
+select p.proname as function,
+       case p.proname
+         when 'my_verified_email' then p.prosrc like '%order by i.created_at, i.id%'
+         when 'forget_sign_in_records' then p.prosrc like '%m.left_at is not null%'
+         when 'hook_before_user_created' then p.prosrc like '%not on the guest list%' and p.prosrc not like '%provider%'
+       end as as_expected
+from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+where n.nspname = 'foundation_signin' or (n.nspname = 'foundation' and p.proname = 'hook_before_user_created')
+order by 1;
+```
+
+*What this does:* checks that live has the three functions which the undos put back.
+*What to look for:* three rows, all `true`.
+*If there are no rows, or an error:* it is probably the wrong project. At the top it must say `vehiclecomparo`: it still carries that app's name, but all apps sign in with it.
+*If `forget_sign_in_records` says `false` after an earlier try:* undo C wasn't run yet. Run it, **with your go,** then this look again. That one does change live.
+*On a new try after an undo A that came after L4:* after L4 the hook's `false` in this look is right. The other two are `true`.
+
+**Four.** In that same second window, paste undo A in place of what is there. **Don't run it.** Leave the window open until L6 has passed, and paste nothing else into it. If you need it: run it. Then open the SQL editor in a third window, for L1, and check the project's name there too: `vehiclecomparo`. Leave it empty.
+
+*If any of the four parts shows something else:* stop, and tell Boswell. Nothing has changed.
+*Undo:* none needed.
+
+### L1. ⚠️ Switch the session rule on
+
+This changes the live database: who is recognised, in every app. Check the project's name in the SQL editor's third window. At the top it must say `vehiclecomparo`: it still carries that app's name, but all apps sign in with it. Paste this into the third window. It is empty. If you see `undo A` there, it is the second window: leave it, and go to the third. Then run it, **with your go:**
+
+```sql
+-- Foundation 0.9.0, step L1: the two sign-in functions are replaced. This changes the database.
+begin;
+create or replace function foundation_signin.my_verified_email()
+returns text language sql stable security definer set search_path = '' as $$
+  with counted as (
+    select lower(trim(i.identity_data ->> 'email')) as email,
+           coalesce((i.identity_data ->> 'email_verified') = 'true', false) as verified
+    from auth.identities i
+    where i.user_id = auth.uid()
+      and i.provider in ('google') -- THE PROVIDERS THAT COUNT
+  )
+  select min(c.email)
+  from counted c
+  where exists (
+    select 1
+    from pg_catalog.jsonb_array_elements(
+      case when pg_catalog.jsonb_typeof(auth.jwt() -> 'amr') = 'array'
+           then auth.jwt() -> 'amr' else '[]'::jsonb end) as a(entry)
+    where coalesce(a.entry ->> 'method', a.entry #>> '{}') = 'oauth')
+  having count(distinct coalesce(c.email, '')) = 1
+     and bool_or(c.verified)
+$$;
+create or replace function foundation_signin.forget_sign_in_records(member uuid, email text)
+returns void language plpgsql security definer set search_path = '' as $$
+declare
+  leaver_email constant text := lower(trim(forget_sign_in_records.email));
+begin
+  if leaver_email is null or leaver_email = '' then
+    raise exception 'forget_sign_in_records: no address given';
+  end if;
+  if not exists (select 1 from foundation.members m
+                 where m.id = forget_sign_in_records.member and m.left_at = pg_catalog.now()) then
+    raise exception 'forget_sign_in_records: that member is not a former guest';
+  end if;
+  if exists (select 1 from foundation.members m
+             where m.email = leaver_email and m.left_at is null) then
+    raise exception 'forget_sign_in_records: that address belongs to a current guest';
+  end if;
+
+  delete from auth.users u
+  where exists (select 1 from auth.identities v
+                where v.user_id = u.id
+                  and coalesce(v.provider in ('google', 'azure')
+                               and (v.identity_data ->> 'email_verified') = 'true'
+                               and lower(trim(v.identity_data ->> 'email')) = leaver_email, false))
+    and not exists (select 1 from auth.identities i
+                    where i.user_id = u.id
+                      and lower(trim(coalesce(i.identity_data ->> 'email', ''))) is distinct from leaver_email);
+  delete from auth.identities i
+  where lower(trim(i.identity_data ->> 'email')) = leaver_email
+    and exists (select 1 from auth.identities v
+                where v.user_id = i.user_id
+                  and coalesce(v.provider in ('google', 'azure')
+                               and (v.identity_data ->> 'email_verified') = 'true'
+                               and lower(trim(v.identity_data ->> 'email')) = leaver_email, false));
+end $$;
+commit;
+-- The read-back. It only reads.
+select prosrc like '%amr%' as the_new_rule_is_on,
+       pg_get_userbyid(proowner) = 'postgres' as owner_is_right,
+       has_function_privilege('foundation_owner', oid, 'execute') as the_foundation_may_ask,
+       not has_function_privilege('authenticated', oid, 'execute') as visitors_may_not
+from pg_proc where oid = 'foundation_signin.my_verified_email()'::regprocedure;
+```
+
+*What this does:* replaces the two sign-in functions in one transaction: both, or neither. Who owns them and who may run them stays the same. No data is touched. The last part asks the database what is there now.
+*What to look for:* one row that says `true` four times. If you see one column, `the_old_rule_is_back`, you ran undo A. No harm: go to the third window.
+*If Supabase warns about a destructive query:* that is the leaving function's own `delete` text. Pasting it deletes nothing. Check that the first line names step L1, then confirm. (The warning may not come.)
+*If you see an error:* nothing changed. Stop, and copy its words to Boswell.
+*If one says `false`:* run undo A. If it is `owner_is_right`, `the_foundation_may_ask` or `visitors_may_not`, tell Boswell at once, too: undo A puts the function back, not its owner or its rights.
+*Undo:* undo A. Before a new try on another day, undo C as well.
+
+⛔ **Don't stop here.** Go straight on to L2 and L3.
+
+### L2. At once: the session you already have
+
+Reload Ostiarch's **People & Roles**, where you are already signed in.
+
+*What this does:* shows that a session from before the change still counts.
+*What to look for:* the page with everybody's roles, as always.
+*If you see anything else:* **run undo A.**
+
+### L3. Sign in fresh
+
+Close every private window. (The page from L0 is in a normal window, and stays open.) Open a new private window, and sign in with Google. Open the three in the same window, one after the other:
+1. Ostiarch: `https://ostiarch.tekkster.works`
+2. Palimpath: `https://palimpath.tekkster.works`
+3. Palingaea: `https://palingaea.tekkster.works`
+
+*What this does:* shows that a new session counts, in all three apps.
+*What to look for:* Ostiarch's Apps page, then the map, then Palingaea.
+*If you see anything else:* **run undo A.**
+*On a new try:* if L4 and L5 have passed already, go from L3 straight to L6: 0014 is on, and L4 would have nothing to apply. After L6, do only the steps that haven't passed yet, or that were taken back.
+
+### L4. ⚠️ Merge on the laptop, then apply 0014
+
+Only after L3 passed. It has two parts, and both are **with your go.**
+
+**First the merge:**
+
+```
+! cd ~/tetsuapps/tekkster-foundation && git switch main && git merge --ff-only sign-in-0.9.0 && git log --oneline -1
+```
+
+*What this does:* moves `main` to the release, on this laptop only. ⛔ **From here until L7, nobody pushes the foundation's `main`:** that would publish it.
+*What to look for:* the last line starts with a short code of letters and numbers. **Write it down:** L7 publishes exactly this commit.
+*If git says it can't:* nothing was merged. Stop, and tell Boswell. The session rule may stay on.
+
+**Then the hook:**
+
+```
+! cd ~/tetsuapps/VehicleComparo && npm install --no-save "git+file://$HOME/tetsuapps/tekkster-foundation#main" && npm run db:foundation
+```
+
+*What this does:* puts the new hook on live, as the foundation's own login, and records version 0.9.0. It borrows VehicleComparo's folder, because the login's settings are there. Never run setup from this folder.
+*What to look for:* `✅ applied          0014_new_accounts_from_google.sql`, then `Done: 1 applied now, …`, ending `database foundation version: 0.9.0 or newer.`
+*If you see anything else:* stop, and copy the words to Boswell. Don't run it again, and still don't push `main`. Do L5 all the same. The session rule may stay on: the old hook works with it.
+*Undo:* undo B puts the hook back, if a new guest is refused. The merge stays, and so does the recorded version.
+
+### L5. Put that folder back
+
+```
+! cd ~/tetsuapps/VehicleComparo && npm install
+```
+
+*What this does:* returns the folder to its own, older foundation. The database keeps 0014.
+*What to look for:* npm ends without an error.
+*If it doesn't:* tell Boswell. Live is not affected.
+
+### L6. More than an hour after L1: a renewed session
+
+Reload the page from L0, `http://localhost:3100/session-look`. Then reload Ostiarch, in the same browser.
+
+*What this does:* shows that a session still counts after its token was renewed. The page asks the live database.
+*What to look for:* `tokenMade` is later than the one you wrote down, `"recognised": true`, and Ostiarch works. (Compare only the two `tokenMade`s: they are in UTC, not in your own time.)
+*If either page says "Not on the guest list", or `recognised` is `false`:* **run undo A.** (Palimpath usually sends you to that page before you can see `false`.)
+*If `tokenMade` is the same as before:* wait, and reload. It proves nothing yet.
+*If the page doesn't load at all:* `npm run dev` has stopped. Start it again as in L0, and reload.
+
+**Then stop `npm run dev`** with Ctrl+C in its window. **After that, Boswell deletes the temporary page.** `git status` in Palimpath's folder must no longer list it. You can close the window with undo A.
+
+### L7. ⚠️ Publish
+
+**First look at the commit.** This only reads:
+
+```
+! git -C ~/tetsuapps/tekkster-foundation log --oneline -1 main
+```
+
+*What to look for:* the line starts with the code you wrote down in L4. If it doesn't, stop.
+
+**Then the date.** Boswell reads out 0.9.0's date in `CHANGELOG.md`. If it still says `(date of the live day)`, stop.
+
+**Then publish, with your go:**
+
+```
+! cd ~/tetsuapps/tekkster-foundation && git tag v0.9.0 main && git push --atomic origin main v0.9.0
+```
+
+*What this does:* names that commit `v0.9.0`, and sends the release to GitHub, where everyone can read it. Ostiarch rebuilds from it.
+*What to look for:* the push lists `main` and `v0.9.0`. Vercel says "Ready". Ostiarch's People & Roles loads.
+*If the push is refused:* stop. `--atomic` means both or neither, so nothing was published. But the tag `v0.9.0` stays on this laptop, so the same line would stop at `git tag` next time. Tell Boswell. If `main` is still the same commit, the next try is only `git push --atomic origin main v0.9.0`. If `main` has to change first, Boswell removes the laptop's tag before the new one is made.
+*If the push is accepted but a page looks wrong:* press "Promote" on the previous deployment in Vercel. It works with the new rule too.
+*If the build fails:* the old Ostiarch keeps serving, and the database is fine. Tell Boswell.
+*Undo:* none. A pushed tag is never moved: a fix is the next version.
+
+### L8. ⚠️ Palimpath's pin, then its preflight
+
+**With your go,** in `~/tetsuapps/MapsInteractiveFun`, Palimpath's own session merges its branch and moves the pin to `#v0.9.0` together, with `package.json` and `package-lock.json`: the branch doesn't build without the pin. When it says that is done, **you** type the two checks, one after the other:
+
+```
+! cd ~/tetsuapps/MapsInteractiveFun && npm test
+```
+
+*What to look for:* `fail 0`.
+
+```
+! cd ~/tetsuapps/MapsInteractiveFun && npm run preflight
+```
+
+*What this does:* Palimpath's checks learn the new rule, and look at live with it. The site itself doesn't change.
+*What to look for:* every preflight line green.
+*If one is red:* stop, and give Boswell the red line. If the apps work, nobody is locked out, so don't undo.
+*Undo:* Palimpath's session takes back the merge and the pin together. The site isn't affected; its preflight is then red against the new rule, and nobody runs setup until 0.9.0 is back.
+
+Pushing Palimpath is its own go, and it's one push with all of it. From now on, `db:roles setup` may run again, from this folder only.
+
+### After L8: the prepared repair gets its new number
+
+The repair is the one in "If every change in Ostiarch is refused (0.8.2)", below. Boswell does this on the laptop, on the local branch `security-0.8.3`:
+1. Merge `main`, as the note there says for a `main` that has 0014.
+2. Rename the prepared file to the next free number, in every place the note names.
+3. Set the version to 0.9.1.
+4. Run `npm test`.
+
+*What to look for:* `fail 0`. Nothing live changes, and nothing is pushed.
+The same is due after every later migration that goes live.
+
+### Where you may stop, and when it is done
+
+**Where you may stop:**
+- **After L0.** Nothing has changed.
+- ⛔ **Never between L1 and L3.**
+- **After L3,** for a while: nothing is merged yet.
+- **After L4** it is better to finish the same day, because nobody may push the foundation's `main` until L7.
+- **After L7,** on any day: the apps work, and only Palimpath's preflight is red, in its other two folders as well.
+
+**What these steps don't test:**
+- **A new guest's first sign-in.** Watch the next one. Undo B is for that.
+- **A real guest leaving.** The rehearsal on scratch covers it. Undo C is for that.
+
+**It is done when** L1 to L8 passed, the preflight is green, the temporary page is gone, and the prepared repair has its new number.
+
 ## If every change in Ostiarch is refused (0.8.2)
 
 **The symptom.** Every change in Ostiarch fails: inviting someone, setting a role, leaving, asking for Admin, deciding a request. Each one says:
@@ -1793,13 +2333,54 @@ So if that wording changes, every change is refused. Three things can cause it:
 
 `db:foundation` reads migrations from the installed package, so a loose file never reaches live. That is why the repair is a release of its own.
 
-1. **Put in the new wording.** In the 0.8.2 worktree, switch to the branch, and bring in what `main` has. **With your go:**
+**The look: live's last migration.** Paste this into the SQL editor, and run it. It only reads. Check the project's name first. At the top it must say `vehiclecomparo`: it still carries that app's name, but all apps sign in with it.
+
+```sql
+-- Foundation 0.9.0, the repair page: live's last migration. Look-only.
+set local role foundation_owner;
+select filename as last_migration from foundation.applied_migrations order by filename desc limit 1;
+```
+
+*What to look for:* one row. `0012_close_the_doors.sql` means 0014 is not on live. So does `0013_repair_direct_change_text.sql`: then the repair is on already. `0014_new_accounts_from_google.sql`, or a higher number, means it is.
+
+> **Which number does the repair have? Look at live's last migration first, with the look above.**
+> - **0014 is not on live, and `main` doesn't have it:** the steps below stay as written.
+> - **0014 is on `main`, but not on live** (going live stopped half-way): step 4 ends with `-- --until 0013_repair_direct_change_text.sql`. It then ends with `version not recorded (a partial run)`, and that is right. Don't do step 6 yet: it would publish 0.9.0 as well.
+> - **0014 is on live:** if the repair's file is still called 0013, then after step 1 Boswell renames it to the next free number (0015, if unused). That means the file, its first line, its name in `docs/sunset-register.md`, the tests and scripts that name it, and its name in steps 1, 2, 4 and 6. The version becomes 0.9.1 (or the next free one) in place of 0.8.3, in `package.json` before step 4, and everywhere in step 6. Step 4 has no `--until`.
+>
+> Why: the runner refuses a new file that sorts before an applied one.
+>
+> **When `main` has 0014 (the second and the third case), step 1 is a little different:**
+> - It has its own command, the second one there. Where both changed the same lines, `main`'s lines stay, and this page and the tests stay whole.
+> - Straight after the merge, Boswell takes `scripts/scratch-phase1.ts` as `main` has it (`git checkout main -- scripts/scratch-phase1.ts`). Then he adds the repair's file beside 0012 in entry 6 of `docs/sunset-register.md`.
+> - The repair's CHANGELOG entry, and its own steps in the scratch rehearsal, are written again before step 6. Its live step doesn't need them.
+>
+> **If the repair goes live before 0.9.0 does:** the branch `sign-in-0.9.0` takes the repair in before anything of 0.9.0 goes live. If 0.9.0 is merged into `main` already, `main` takes it in, the same way. Otherwise the runner refuses 0014, because 0013 would be missing from the folder. Boswell does this:
+> 1. `git merge --no-edit -X ours security-0.8.3`. Where both changed the same lines, 0.9.0's lines stay.
+> 2. Straight after it: `git checkout ORIG_HEAD -- scripts/scratch-phase1.ts`. That keeps the whole rehearsal of 0.9.0.
+> 3. In that file, a step for 0013 is added between 0012 and 0.9.0's steps (`--until 0013_repair_direct_change_text.sql`, a partial run), and the count of waiting files goes from seven to eight.
+> 4. The repair's file goes beside 0012 in entry 6 of `docs/sunset-register.md`.
+> 5. The repair's CHANGELOG entry is written in, below 0.9.0's, and the sentence "There is no 0013 here" in 0.9.0's changelog entry goes.
+> 6. A commit, and then every rehearsal again.
+
+1. **Put in the new wording.** In the 0.8.2 worktree, switch to the branch, and bring in what `main` has. Which of the two commands it is depends on `main`. **With your go:**
+
+   **If `main` doesn't have 0014:**
 
    ```
    ! cd ~/tetsuapps/tekkster-foundation-0.8.2 && git switch security-0.8.3 && git merge --no-edit -X ours main
    ```
 
    *What this does:* `-X ours` means: where both changed the same lines, the repair branch's lines stay. They already hold 0.8.2's.
+
+   **If `main` has 0014** (then the two touches in the note above come straight after it):
+
+   ```
+   ! cd ~/tetsuapps/tekkster-foundation-0.8.2 && git switch security-0.8.3 && git merge --no-edit -X theirs main
+   ```
+
+   *What this does:* `-X theirs` means: where both changed the same lines, `main`'s lines stay.
+
    *What to look for:* git names the merge, with no line that says `CONFLICT`. If there is one, stop: Boswell takes the merge back and looks. (This is the repair's own version of step A. Step A's `85c4da2` doesn't matter here: `main` may have moved on to 0.8.2 by now.)
 
    Boswell then changes three places, and nothing else:

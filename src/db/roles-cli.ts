@@ -2,6 +2,8 @@
 //   "db:roles": "tsx node_modules/tekkster-foundation/src/db/roles-cli.ts"
 // and the owner runs, from that app's folder:
 //   npm run db:roles -- setup                         L1: roles, sign-in chokepoints, ledgers, start-locked defaults
+//                                                     (stops if it would change a live sign-in function, unless told
+//                                                     to with --change-sign-in-rule)
 //   npm run db:roles -- new-password palimpath_deploy one deploy login's password, shown once
 //   npm run db:roles -- handover . ../MapsInteractiveFun   L3, from VehicleComparo's folder: ownership to the owner
 //                                                     roles, checked before and after with both apps' probes
@@ -22,9 +24,13 @@ import type pg from 'pg';
 import { OWNERSHIP } from '../../db/roles/ownership';
 import { loadOwnership } from './ownership-source';
 import { connectTo, describeDbError, envValue, FOUNDATION_DIR } from './connect';
-import { appOwnerOfPackage, confirmLiveProblem, deployAddress, fingerprintFolderProblem, fingerprintRows, gitDriftProblem, handoverSql, LEDGER_OWNER_SQL, LIVE_LOCK_TIMEOUT, newPasswordProblem, onSupabaseProblem, ownersOf, parseRolesArgs, passwordSql, ROLES_ISOLATION, runAsOneTransaction, setupSql, undoSql, type Owner, type RolesArgs } from './roles';
+import { appOwnerOfPackage, confirmLiveProblem, deployAddress, fingerprintFolderProblem, fingerprintRows, gitDriftProblem, handoverSql, LEDGER_OWNER_SQL, LIVE_LOCK_TIMEOUT, newPasswordProblem, onSupabaseProblem, ownersOf, parseRolesArgs, passwordSql, ROLES_ISOLATION, runAsOneTransaction, setupSql, signInRuleStop, undoSql, type Owner, type RolesArgs } from './roles';
 import { liveTargetProblem, openScratch } from './scratch';
+import { changedSignInFunctions } from './sign-in-functions';
 import { suitesProblem, verifyHandover, type HandoverSuite, type SnapshotFn } from './verified-handover';
+
+// This folder's foundation: the version whose sign-in functions setup makes.
+const VERSION = JSON.parse(readFileSync(fileURLToPath(new URL('../../package.json', import.meta.url)), 'utf8')).version as string;
 
 const optionalEnv = (name: string): string | undefined => { try { return envValue(name); } catch { return undefined; } };
 
@@ -73,6 +79,10 @@ async function statementsFor(args: RolesArgs, db: pg.Client, o: CommandOptions):
     // The app list: foundation.apps once 0007 is applied (so a fourth app is handled like the first three), else the code
     // map (live, until 0007 is applied). Read inside the command's own transaction, so the plan and the data agree.
     case 'setup': {
+      // Before anything else: setup makes the two sign-in functions, and every app asks them who is there.
+      const changed = await changedSignInFunctions(db);
+      if (changed.length && !args.changeSignInRule) throw new Error(signInRuleStop(changed, VERSION));
+      if (changed.length) o.notes?.push(`the sign-in functions were replaced by this folder's (${VERSION}): ${changed.join(', ')}`);
       const { map, source } = await loadOwnership(db);
       return { sql: setupSql(map, { standardBridges: source === 'table' }) };
     }
