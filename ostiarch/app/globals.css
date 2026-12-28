@@ -111,6 +111,11 @@ table.people thead tr:first-child th.person, table.people thead tr.filters th.pe
 table.people tr.nosquares th.person { box-shadow: inset 3px 0 0 #ffffffb0; }
 table.people select, table.people input { min-height: 2.4rem; }
 table.people input:not([type="checkbox"]) { width: 10.5rem; }
+/* No sideways scrolling in a laptop's window (the owner, 27 Dec 2026): the first column's two filters stand one above the
+   other, and the long "Member · via ..." label may take two lines. */
+table.people .filters .person > * { display: block; width: 100%; max-width: 13rem; }
+table.people .filters .person > select { margin-top: .4rem; }
+table.people .via { display: inline-block; max-width: 8rem; white-space: normal; text-align: left; }
 button.square { display: flex; align-items: center; min-width: 8rem; min-height: 2.5rem; padding: 0 .9rem; text-align: left; background: none; box-shadow: none; border-radius: 12px; }
 button.square:hover:not(:disabled) { background: #ffffff14; }
 span.via { color: var(--muted); font-size: .9rem; }

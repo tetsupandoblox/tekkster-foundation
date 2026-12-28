@@ -4,7 +4,7 @@ One entry per release, one line per module, every time.
 
 ## Ostiarch's menu: a ball in a hollow — 2026-12-27 (no new foundation version)
   Identity:        no migration. The database is unchanged.
-  Access:          who may see or do what is unchanged. The menu's outline now makes room for a small light above the current tab; when another tab is chosen, the light hops there and the hollow goes with it. The glass that marks the current item in other lists stays.
+  Access:          who may see or do what is unchanged. The menu's outline now makes room for a small light above the current tab; when another tab is chosen, the light hops there and the hollow goes with it. The glass that marks the current item in other lists stays. In People & Roles, the table of everyone fits a laptop's window without sideways scrolling.
   Classification:  not yet
   Security:        unchanged. Someone who asked for less motion sees the light move at once, without the hop. High contrast mode shows real lines instead, and without JavaScript the menu is a plain bar.
   Compliance:      not yet
