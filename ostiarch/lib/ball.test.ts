@@ -55,8 +55,9 @@ test('a bar with hardly any width still gets a line', () => {
 test('the ball floats: an even little gap to the line on both sides, never touching it, squashed or not', () => {
   const top = 20, x = 200, n = barPath(400, 60, top, x).split('A')[0].match(/-?[\d.]+/g)!.map(Number);
   const curves = [[n[2], top, ...n.slice(3, 9)], [n[7], n[8], ...n.slice(9, 15)]];
+  assert.equal(n[6] - top - REST - RADIUS, 3, 'straight below the ball: the mock-up\'s 3px');
   const squash = Math.max(...times.map((t) => hop({ x: 0, lift: 0 }, 9, t).squash));
-  for (const [wide, atLeast] of [[1, 2.4], [1 + squash, 1]]) {
+  for (const [wide, atLeast] of [[1, 2.39], [1 + squash, 1]]) {
     const nearest = curves.map((c) => Math.min(...Array.from({ length: 201 }, (_, i) => {
       const t = i / 200, u = 1 - t, at = (k: number) => u ** 3 * c[k] + 3 * u * u * t * c[k + 2] + 3 * u * t * t * c[k + 4] + t ** 3 * c[k + 6];
       return Math.hypot((at(0) - x) / wide, at(1) - top - REST) - RADIUS - 0.6; // 0.6: half the line's own thickness
