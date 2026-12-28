@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { barPath, BOUNCE_MS, HALF, hop, TRAVEL_MS } from './ball.ts';
+import { barPath, BOUNCE_MS, HALF, hop, RADIUS, REST, TRAVEL_MS } from './ball.ts';
 
 const all = TRAVEL_MS + BOUNCE_MS;
 const times = Array.from({ length: all + 1 }, (_, i) => i);
@@ -40,8 +40,8 @@ test('the edge is one whole line that only runs forward along the top, wherever 
     const d = barPath(w, h, top, x);
     assert.doesNotMatch(d, /NaN|Infinity/);
     assert.ok(d.endsWith('Z'));
-    const n = d.split('A')[0].match(/-?[\d.]+/g)!.map(Number); // M r t H from C x y x y c y S x y to t H end
-    const along = [n[0], n[2], n[7], n[11], n[13]];
+    const n = d.split('A')[0].match(/-?[\d.]+/g)!.map(Number); // M r t H from C x y x y c y C x y x y to t H end
+    const along = [n[0], n[2], n[7], n[13], n[15]];
     assert.deepEqual(along, [...along].sort((p, q) => p - q), `x = ${x}`);
     assert.deepEqual([along[0], along[4]], [r, w - r]);
   }
@@ -50,4 +50,18 @@ test('the edge is one whole line that only runs forward along the top, wherever 
 
 test('a bar with hardly any width still gets a line', () => {
   assert.doesNotMatch(barPath(0, 60, 20, 0), /NaN|-/);
+});
+
+test('the ball floats: an even little gap to the line on both sides, never touching it, squashed or not', () => {
+  const top = 20, x = 200, n = barPath(400, 60, top, x).split('A')[0].match(/-?[\d.]+/g)!.map(Number);
+  const curves = [[n[2], top, ...n.slice(3, 9)], [n[7], n[8], ...n.slice(9, 15)]];
+  const squash = Math.max(...times.map((t) => hop({ x: 0, lift: 0 }, 9, t).squash));
+  for (const [wide, atLeast] of [[1, 2.4], [1 + squash, 1]]) {
+    const nearest = curves.map((c) => Math.min(...Array.from({ length: 201 }, (_, i) => {
+      const t = i / 200, u = 1 - t, at = (k: number) => u ** 3 * c[k] + 3 * u * u * t * c[k + 2] + 3 * u * t * t * c[k + 4] + t ** 3 * c[k + 6];
+      return Math.hypot((at(0) - x) / wide, at(1) - top - REST) - RADIUS - 0.6; // 0.6: half the line's own thickness
+    })));
+    assert.ok(nearest[0] >= atLeast && nearest[0] < 3.5, `gap ${nearest[0]}`);
+    assert.ok(Math.abs(nearest[0] - nearest[1]) < 0.02, 'the same on both sides');
+  }
 });

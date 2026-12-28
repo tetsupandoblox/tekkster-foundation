@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useLayoutEffect, useRef, type MouseEvent, type ReactNode } from "react";
-import { barPath, hop } from "@/lib/ball";
+import { barPath, hop, REST } from "@/lib/ball";
 
 // The bar of tabs (the owner's choice, 27 Dec 2026): its edge makes room for a small light over the current tab, and the
 // two travel together to the next one (lib/ball.ts). It marks nothing by itself: the current tab already says so
@@ -22,7 +22,7 @@ export default function BallTabs({ children }: { children: ReactNode }) {
       const top = parseFloat(getComputedStyle(el).paddingTop) || 0;
       // Half a line further in on every side (the path is moved by .6px in globals.css), so the row never cuts the line.
       edge.current!.setAttribute("d", barPath(el.offsetWidth - 1.2, el.offsetHeight - 0.6, top, x - 0.6));
-      ball.current!.style.transform = `translate(${x}px, ${top + 3 - lift}px) scale(${1 + squash}, ${1 - squash})`;
+      ball.current!.style.transform = `translate(${x}px, ${top + REST - lift}px) scale(${1 + squash}, ${1 - squash})`;
       now = { x, lift };
     };
     move.current = (tab, jump = false) => {

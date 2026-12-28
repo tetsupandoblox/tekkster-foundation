@@ -2,8 +2,12 @@
 // small warm light lies in the dip. It hops to the next tab like a little animated lamp: keep it warm, round and lively, never cold
 // or technical. Pure sums, so they are tested without a browser (test/ostiarch-ball.test.ts); BallTabs.tsx draws them.
 
-export const HALF = 29; // half the hollow's width
-const DEEP = 13; // how far the edge dips
+export const HALF = 28; // half the hollow's width
+const DEEP = 14; // how far the edge dips
+export const RADIUS = 8.5; // the ball's (its size is also in globals.css: 17px)
+// How far below the edge the middle of the resting ball is. The ball floats: it never touches the line, like a magnet
+// train above its rail (the owner, 27 Dec 2026). A test holds the gap.
+export const REST = 2;
 const HOP = 15; // how high the ball flies
 export const TRAVEL_MS = 480;
 export const BOUNCE_MS = 560;
@@ -15,8 +19,8 @@ export function barPath(width: number, height: number, top: number, x: number): 
   const n = (v: number) => Math.round(v * 100) / 100;
   const from = Math.max(r, x - HALF), to = Math.min(width - r, x + HALF);
   const c = Math.min(width - r, Math.max(r, x));
-  const left = (c - from) / 2, right = (to - c) / 2;
-  return `M${n(r)} ${n(top)}H${n(from)}C${n(from + left)} ${n(top)} ${n(c - left)} ${n(top + DEEP)} ${n(c)} ${n(top + DEEP)}S${n(to - right)} ${n(top)} ${n(to)} ${n(top)}H${n(width - r)}A${n(r)} ${n(r)} 0 0 1 ${n(width - r)} ${n(height)}H${n(r)}A${n(r)} ${n(r)} 0 0 1 ${n(r)} ${n(top)}Z`;
+  const left = (c - from) / HALF, right = (to - c) / HALF; // 1, or less near an end
+  return `M${n(r)} ${n(top)}H${n(from)}C${n(c - 10 * left)} ${n(top)} ${n(c - 15 * left)} ${n(top + DEEP)} ${n(c)} ${n(top + DEEP)}C${n(c + 15 * right)} ${n(top + DEEP)} ${n(c + 10 * right)} ${n(top)} ${n(to)} ${n(top)}H${n(width - r)}A${n(r)} ${n(r)} 0 0 1 ${n(width - r)} ${n(height)}H${n(r)}A${n(r)} ${n(r)} 0 0 1 ${n(r)} ${n(top)}Z`;
 }
 
 export type Pose = { x: number; lift: number; squash: number; done: boolean };
