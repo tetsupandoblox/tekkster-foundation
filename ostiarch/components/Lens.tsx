@@ -5,8 +5,7 @@ import { useEffect, useId, useLayoutEffect, useRef, type ReactNode } from "react
 // Each edge has its own spring, the leading ones stiffer, so the glass stretches as it travels.
 // In Chrome-type browsers its rim also bends the letters beneath (an SVG filter as a backdrop); elsewhere it is plain
 // glass. It marks nothing by itself: the current item already says so (aria-current or aria-pressed), so it is hidden
-// from screen readers, and it never takes a click. bend: the rim bends what is beneath. follow: in a row that scrolls
-// sideways (the tabs on a phone), bring the current item into view.
+// from screen readers, and it never takes a click. bend: the rim bends what is beneath.
 // Someone who asked for less motion gets it moved at once.
 const CURRENT = '[aria-current="page"], [aria-current="true"], [aria-pressed="true"]';
 type Edges = [number, number, number, number]; // left, top, right, bottom
@@ -33,7 +32,7 @@ function rimMap(w: number, h: number, radius: number): string {
   return c.toDataURL();
 }
 
-export default function Lens({ children, bend = false, follow = false }: { children: ReactNode; bend?: boolean; follow?: boolean }) {
+export default function Lens({ children, bend = false }: { children: ReactNode; bend?: boolean }) {
   const id = `bend${useId().replace(/\W/g, "")}`;
   const box = useRef<HTMLDivElement>(null);
   const glass = useRef<HTMLSpanElement>(null);
@@ -99,8 +98,6 @@ export default function Lens({ children, bend = false, follow = false }: { child
   useEffect(() => {
     const item = box.current?.querySelector<HTMLElement>(CURRENT) ?? null;
     move.current?.to(item);
-    const row = box.current?.parentElement;
-    if (follow && item && row && row.scrollWidth > row.clientWidth) row.scrollLeft = item.offsetLeft - (row.clientWidth - item.offsetWidth) / 2;
   });
 
   return (

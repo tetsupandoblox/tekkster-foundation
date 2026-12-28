@@ -2,6 +2,14 @@
 
 One entry per release, one line per module, every time.
 
+## Ostiarch's menu: a ball in a hollow — 2026-12-27 (no new foundation version)
+  Identity:        no migration. The database is unchanged.
+  Access:          who may see or do what is unchanged. The menu's outline now makes room for a small light above the current tab; when another tab is chosen, the light hops there and the hollow goes with it. The glass that marks the current item in other lists stays.
+  Classification:  not yet
+  Security:        unchanged. Someone who asked for less motion sees the light move at once, without the hop. High contrast mode shows real lines instead, and without JavaScript the menu is a plain bar.
+  Compliance:      not yet
+  Upgrading:       nothing to run on the database, and no app changes its pin. Ostiarch redeploys when main is pushed (it rebuilds on Vercel).
+
 ## 0.9.0 — 2026-12-26
   Identity:        migration 0014, and a new version of the two sign-in functions (db/signin/chokepoints.sql), which is pasted by hand. my_verified_email(): a guest is recognised when the session began with a provider sign-in ("oauth" in the token's list of methods, amr), and when all the account's Google sign-ins carry one address, and Google has verified it on at least one of them. Anything missing or oddly shaped is nobody, without an error. forget_sign_in_records(): a leaver's sign-in records are deleted in the same transaction as the leaving; for someone who left earlier it refuses, with "that member is not a former guest". It compares email_verified as text. 0014: the sign-up hook is asked when an account is made. It lets in a Google sign-in whose address is on the guest list, and answers everyone else in 0001's words. 0001 to 0012 are unchanged. There is no 0013 here.
   Access:          unchanged for guests who sign in with Google. The providers that count are one list, COUNTED_PROVIDERS (src/db/claims.ts): Google, for now. A test holds the session rule, the sign-up hook and Ostiarch's login page to it.

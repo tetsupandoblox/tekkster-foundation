@@ -47,9 +47,17 @@ body::before { content: ""; position: fixed; inset: 0; z-index: -1; background:
 /* Page and header. */
 header.site { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem 1.5rem; max-width: 90rem; margin: 0 auto; padding: 1.3rem clamp(1rem, 2.6vw, 2.5rem) .4rem; }
 header.site > strong { display: inline-flex; align-items: center; gap: .6rem; font-size: 1.3rem; font-weight: 500; }
-header.site nav { margin-inline-start: auto; max-width: 100%; padding: 6px; border-radius: 99px; overflow-x: auto; scrollbar-width: none; }
-header.site nav .lensbox { display: flex; width: max-content; }
-header.site nav a { display: flex; align-items: center; min-height: 2.75rem; padding: 0 1.2rem; color: var(--muted); text-decoration: none; white-space: nowrap; border-radius: 99px; transition: color .4s; }
+header.site nav { margin-inline-start: auto; max-width: 100%; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+/* The bar of tabs (components/BallTabs.tsx): the room above the bar is where the ball hops. */
+.balltabs { position: relative; isolation: isolate; display: flex; width: max-content; padding: 24px 1.1rem 0; }
+.balltabs svg { position: absolute; inset: 0; z-index: -1; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.balltabs path { transform: translateX(.6px); fill: #ffffff17; stroke: #ffffff6b; stroke-width: 1.2; }
+.balltabs:not([data-ball="on"])::before { content: ""; position: absolute; inset: 24px 0 0; z-index: -1; border-radius: 99px; background: #ffffff17; box-shadow: inset 0 0 0 1.2px #ffffff6b; }
+.balltabs:not([data-ball="on"]) :is(svg, .ball) { display: none; }
+.ball { position: absolute; left: 0; top: 0; width: 17px; height: 17px; margin: -8.5px; border-radius: 50%; pointer-events: none; background: radial-gradient(circle at 36% 30%, #fff, #fbeed8 45%, #d9c6a6); box-shadow: 0 0 15px 3px #fff3dc85; }
+header.site .balltabs a:focus-visible { outline-offset: -4px; }
+.ball.trace { opacity: 0; box-shadow: none; }
+header.site nav a { display: flex; align-items: center; min-height: 3.3rem; padding: .75rem 1.2rem 0; color: var(--muted); text-decoration: none; white-space: nowrap; border-radius: 99px; transition: color .4s; }
 header.site nav a:hover, header.site nav a[aria-current="page"] { color: var(--ink); }
 main { max-width: 46rem; margin: 0 auto; padding: 1.2rem clamp(1rem, 2.6vw, 2.5rem) 3rem; }
 main.wide { max-width: 90rem; }
@@ -210,8 +218,8 @@ main:has(> .places) { max-width: 68rem; }
   header.site { height: 4.4rem; padding-block: .7rem 0; flex-wrap: nowrap; }
   header.site nav { min-width: 0; }
   header.site > :not(nav) { flex: none; }
-  header.site nav { padding: 4px; }
-  header.site nav a { min-height: 2.4rem; }
+  header.site nav { align-self: flex-end; }
+  header.site nav a { min-height: 2.8rem; padding-top: .6rem; }
   header.site nav a:focus-visible { outline-offset: 1px; }
   button, input, select { min-height: 2.5rem; }
   main { padding-block: .8rem 1.6rem; }
@@ -259,7 +267,8 @@ main:has(> .places) { max-width: 68rem; }
 /* High contrast (forced colours): the browser drops shadows and backgrounds, so edges and the current item need real lines. */
 @media (forced-colors: active) {
   button, input, select, summary, .glass, aside.panel, form.whitelist, .colfilter-list { border: 1px solid; }
-  .door, .lens { display: none; }
+  .door, .lens, .balltabs svg, .ball { display: none; }
+  .balltabs::before, .balltabs:not([data-ball="on"])::before { content: ""; position: absolute; inset: 24px 0 0; border: 1px solid; border-radius: 99px; pointer-events: none; }
   [aria-current], [aria-pressed="true"] { outline: 3px solid Highlight; outline-offset: -3px; }
   :focus-visible { outline: 3px dashed CanvasText; outline-offset: 2px; }
   .doorway .appname, .appcard h2 { margin-top: .5rem; }
